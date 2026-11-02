@@ -225,7 +225,9 @@ function project() {
   const regDir = cfg.registryDir || '.claude';
   const reg = (f) => (f.includes('/') ? path.join(root, f) : path.join(root, regDir, f));
   const read = (p) => (exists(p) ? readUtf8(p) : '');
-  return { root, arg, reg, read, sectionExists: (f, s) => read(reg(f)).split('\n').some((l) => l.trim() === s.trim()) };
+  // Solo mode (D17) ships no MEETING-LOG: the meeting folder's manifest.json is then the only ingest record.
+  const noLog = cfg.mode === 'solo' && !exists(reg('MEETING-LOG.md'));
+  return { root, arg, reg, read, noLog, sectionExists: (f, s) => read(reg(f)).split('\n').some((l) => l.trim() === s.trim()) };
 }
 const loadJSON = (p) => { const text = readUtf8(p); try { return JSON.parse(text); } catch (e) { refuse(`${p}: ${e.message}`); } };
 const schema = () => loadJSON(path.join(HERE, 'item.schema.json'));
@@ -375,7 +377,8 @@ const CMD = {
     }
     save();
     const logText = P.read(P.reg('MEETING-LOG.md')) + P.read(P.reg('MEETING-LOG-ARCHIVE.md'));
-    if (logText.includes(m.hash)) say('MEETING-LOG already has this source');
+    if (P.noLog) say('solo mode: no MEETING-LOG; manifest.json in this folder is the ingest record');
+    else if (logText.includes(m.hash)) say('MEETING-LOG already has this source');
     else {
       const w = run(['line', 'MEETING-LOG.md', '--section', '## Log', '--text', '\n' + meetingLogEntry(m)]);
       say(w.ok ? 'MEETING-LOG entry written at the end of ## Log' : `ERR MEETING-LOG entry not written (${last(w.out)}); add it by hand:\n${meetingLogEntry(m)}`);
@@ -415,7 +418,7 @@ const CMD = {
       else if (['to-mint', 'to-edit', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
     }
     const logs = P.read(P.reg('MEETING-LOG.md')) + P.read(P.reg('MEETING-LOG-ARCHIVE.md'));
-    if (!logs.includes(m.hash)) fails.push(`MEETING-LOG has no entry with ${m.hash}`);
+    if (!P.noLog && !logs.includes(m.hash)) fails.push(`MEETING-LOG has no entry with ${m.hash}`);
     const disp = path.join(path.dirname(manPath), 'dispatch.md');
     const dtext = exists(disp) ? readUtf8(disp) : (fails.push('dispatch.md missing'), '');
     for (const it of m.items.filter((x) => x.id)) if (!dtext.includes(it.id)) fails.push(`dispatch.md does not list ${it.id}`);

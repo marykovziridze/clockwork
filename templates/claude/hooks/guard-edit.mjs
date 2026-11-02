@@ -44,7 +44,7 @@ const note = (msg) => { if (!notes.includes(msg)) notes.push(msg); };
 const cfgNote = (f) => `${offloadNote(f)} (this edit was checked with the default settings: registry folder .claude)`;
 
 const EXEMPT_TOP = new Set(['.claude', 'PM', 'reports']);
-const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
+const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
 
 function readStdin(ms = 5000) {
   return new Promise((done) => {

@@ -8,6 +8,8 @@ How codes: **M** moved as is · **K** condensed, rows cite a Source (`old/file.m
 3. **Nothing invented.** Case C seeds rows only from a cited source (its table); unknowns are numbered Qs with a default.
 4. **The user decides.** Disagreeing sources or a rule of unclear status = Q, never a silent pick. Personal instructions are flagged, never put in AGENTS.md (D9). Past choices stay.
 
+Solo (D17): CLIENT/CD → DECISIONS.md D or OPEN-ASKS A rows.
+
 Sweep: items in a P document become rows citing file:line; kept or swept documents get a `documents.md` line each (extracted? authoritative?), a DOC-MAP line per folder. An old decision or design rule = OPEN-ASKS question ("still decided?"); a CD `✅ VERIFIED` row only if it names who ratified it and when. Facts in instruction files (contacts, roles, scope, stack, integrations) → FACTS/CLIENT owner tables; prices → a commercial C row, never an always-loaded file. A stale file (old ledger, brief) stays P, "not authoritative", + a Q.
 
 ## Case A: Clockwork v1

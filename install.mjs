@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Clockwork installer — seeds or upgrades a project from templates/ (CONTRACT §1, §3, §4).
 // Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"]
-//        [--registry-dir <rel>] [--site-dir <rel>] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]
+//        [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable]
+//        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]
 //        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this Mac)
 // Default is a DRY RUN: prints the plan, writes nothing. Exit 0 ok · 1 refused / conflicts left · 2 crashed.
 // Env (tests): CLOCKWORK_TEMPLATES = templates dir; CLOCKWORK_SYNCED_ROOTS = synced roots (path.delimiter-separated; replaces the defaults).
@@ -13,9 +14,14 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const STACKS = ['nextjs', 'wordpress', 'python', 'other'];
+const MODES = ['client', 'solo'];
+const AGENT_MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
+// Solo mode (decision D17): a project with no client. templates/solo/ holds the files that replace their client
+// version (same path below templates/) plus solo-only files (registries/DECISIONS.md); these are never installed solo.
+const SOLO_SKIP = new Set(['registries/CLIENT.md', 'registries/MEETING-LOG.md', 'registries/APPROVAL-QUEUE.md', 'claude/skills/pre-send/SKILL.md']);
 const GITIGNORE = ['.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-backups/', 'PM/.scratch/'];
 const MANIFEST = '.claude/.clockwork-manifest.json';
-const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]  ·  node install.mjs --global-skill [--apply]';
+const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
 
@@ -25,12 +31,12 @@ const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
 
 function parseArgs(argv) {
-  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null };
+  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
   const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (flags[a]) o[flags[a]] = true;
-    else if (a === '--stack' || a === '--project' || a === '--registry-dir' || a === '--site-dir') {
+    else if (['--stack', '--project', '--registry-dir', '--site-dir', '--mode', '--agent-model'].includes(a)) {
       const v = argv[++i];
       if (v === undefined || v.startsWith('--')) fail(`${a} needs a value. ${USAGE}`);
       o[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = v;
@@ -40,12 +46,14 @@ function parseArgs(argv) {
     else o.dir = a;
   }
   if (o.globalSkill) {
-    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'stack', 'project', 'registryDir', 'siteDir'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
+    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
     if (extra) fail(`--global-skill takes only --apply, not ${extra}. ${USAGE}`);
     return o;
   }
   if (!o.dir) fail(`no project directory given. ${USAGE}`);
   if (o.stack && !STACKS.includes(o.stack)) fail(`--stack must be one of ${STACKS.join('|')}`);
+  if (o.mode && !MODES.includes(o.mode)) fail(`--mode must be one of ${MODES.join('|')}`);
+  if (o.agentModel && !AGENT_MODELS.includes(o.agentModel)) fail(`--agent-model must be one of ${AGENT_MODELS.join('|')} (an alias, never a dated ID)`);
   return o;
 }
 
@@ -246,6 +254,12 @@ function main() {
     try { subs = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name); } catch { /* unreadable */ }
     for (const s of subs) if (REG_NAMES.some((f) => exists(path.join(dir, s, '.claude', f)))) elsewhere.push(`${s}/.claude`);
   }
+  const mode = o.mode || cfg?.mode || 'client';
+  if (!MODES.includes(mode)) fail(`mode "${mode}" in clockwork.json is not one of ${MODES.join('|')}; edit it by hand`);
+  if (o.mode && cfg && (cfg.mode || 'client') !== o.mode) notices.push(`--mode ${o.mode} differs from clockwork.json (${cfg.mode || 'client'}), which is project-owned and wins for registries and rules: edit "mode" there by hand (and the registries it implies), then re-run`);
+  const agentModel = o.agentModel || cfg?.agentModel || null;
+  if (agentModel && !AGENT_MODELS.includes(agentModel)) fail(`agentModel "${agentModel}" in clockwork.json is not one of ${AGENT_MODELS.join('|')}; edit it by hand`);
+  if (o.agentModel && cfg && cfg.agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} used for this run; clockwork.json says ${cfg.agentModel || 'nothing (kit pins)'}: set "agentModel" there by hand so upgrades keep it`);
   if (o.stack && cfg?.stack && o.stack !== cfg.stack) notices.push(`--stack ${o.stack} differs from clockwork.json (${cfg.stack}); clockwork.json is project-owned and is not changed — edit "stack" there by hand`);
 
   let manifest = null;
@@ -262,6 +276,13 @@ function main() {
   const fillCfg = (j) => {
     j.clockworkVersion = version === 'unknown' ? j.clockworkVersion : version;
     j.project = project; j.stack = stack;
+    if (mode === 'solo') {
+      j.mode = 'solo';
+      j.idPrefixes = { T: 'TASKS.md', A: 'OPEN-ASKS.md', D: 'DECISIONS.md' };
+      if (j.sizeBudgets) { delete j.sizeBudgets['CLIENT.md']; delete j.sizeBudgets['MEETING-LOG.md']; j.sizeBudgets['DECISIONS.md'] = { warn: 120000, error: 300000 }; }
+      if (j.agingDays) { delete j.agingDays.openClientAsk; delete j.agingDays.touchpoint; }
+    }
+    if (agentModel) j.agentModel = agentModel;
     if (o.registryDir) j.registryDir = registryDir;
     if (o.siteDir) j.siteDir = o.siteDir.replace(/\/+$/, '') || '.';
     if (j.overnight) j.overnight.sessionName = `${project.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-overnight`;
@@ -288,7 +309,19 @@ function main() {
   const plan = []; // { action, dest, note, write?: Buffer, mode?, backup?, hash? }
   const newFiles = {};
   const seen = new Set();
-  for (const rel of walk(TPL)) {
+  // The template list: everything outside templates/solo/; in solo mode a file in solo/ replaces its client version,
+  // solo-only files are added, and SOLO_SKIP files are left out.
+  const SOLO = path.join(TPL, 'solo');
+  const soloFiles = fs.existsSync(SOLO) ? walk(SOLO) : [];
+  const relList = mode === 'solo'
+    ? [...new Set([...walk(TPL).filter((r) => !r.startsWith('solo/') && !SOLO_SKIP.has(r)), ...soloFiles])].sort()
+    : walk(TPL).filter((r) => !r.startsWith('solo/'));
+  const srcOf = (rel) => (mode === 'solo' && soloFiles.includes(rel) ? path.join(SOLO, rel) : path.join(TPL, rel));
+  // --agent-model / clockwork.json agentModel: every kit agent's `model:` line is set to that alias at install, so the
+  // manifest records the pinned bytes and an upgrade keeps the pin.
+  const pinModel = (rel, buf) => (agentModel && /^claude\/agents\/[^/]+\.md$/.test(rel)
+    ? Buffer.from(buf.toString('utf8').replace(/^model: *[\w.-]+ *$/m, `model: ${agentModel}`)) : buf);
+  for (const rel of relList) {
     const base = path.posix.basename(rel);
     if (base === '.DS_Store') continue;
     const dupBase = dupOf(base);
@@ -297,9 +330,9 @@ function main() {
     if (!c) { plan.push({ action: 'skip', dest: `templates/${rel}`, note: 'not mapped by CONTRACT §1' }); continue; }
     if (c.kind === 'skip') { plan.push({ action: 'skip', dest: c.dest, note: c.note }); continue; }
     if (c.codex && !o.codex && !exists(P(c.dest))) { plan.push({ action: 'skip', dest: c.dest, note: 'Codex hooks: add --codex to install them' }); continue; }
-    const src = path.join(TPL, rel);
-    const mode = fs.statSync(src).mode & 0o111 ? 0o755 : null;
-    let buf = fs.readFileSync(src);
+    const src = srcOf(rel);
+    const fmode = fs.statSync(src).mode & 0o111 ? 0o755 : null;
+    let buf = pinModel(rel, fs.readFileSync(src));
     const d = P(c.dest);
     const present = exists(d);
     seen.add(c.dest);
@@ -312,7 +345,7 @@ function main() {
       }
       if (c.kind === 'config') buf = Buffer.from(JSON.stringify(fillCfg(JSON.parse(buf.toString('utf8'))), null, 2) + '\n');
       else if (rel.endsWith('.md')) buf = Buffer.from(fillText(buf.toString('utf8')));
-      plan.push({ action: 'create', dest: c.dest, note: 'project-owned', write: buf, mode, registry: rel.startsWith('registries/') });
+      plan.push({ action: 'create', dest: c.dest, note: 'project-owned', write: buf, mode: fmode, registry: rel.startsWith('registries/') });
     } else if (c.kind === 'settings') {
       if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf }); continue; }
       let cur;
@@ -331,7 +364,7 @@ function main() {
       const h = sha(buf);
       const cur = present ? sha(fs.readFileSync(d)) : null;
       const rec = manifest?.files?.[c.dest];
-      const entry = { dest: c.dest, write: buf, mode, hash: h };
+      const entry = { dest: c.dest, write: buf, mode: fmode, hash: h };
       if (cur === null) { plan.push({ ...entry, action: 'create', note: rec ? 'was deleted locally — restoring' : '' }); newFiles[c.dest] = h; }
       else if (cur === h) { plan.push({ action: 'keep', dest: c.dest, note: 'up to date' }); newFiles[c.dest] = h; }
       else if (manifest && rec && cur === rec) { plan.push({ ...entry, action: 'replace', note: 'kit update, no local edits' }); newFiles[c.dest] = h; }
@@ -405,7 +438,7 @@ function main() {
   // Report.
   const count = (a) => plan.filter((x) => x.action === a).length;
   console.log(`Clockwork ${version} → ${dir}`);
-  console.log(`project "${project}" · stack ${stack} (${stackWhy}) · registries in ${registryDir}/ · ${o.apply ? 'APPLY' : 'DRY RUN (nothing is written)'}`);
+  console.log(`project "${project}" · stack ${stack} (${stackWhy}) · mode ${mode}${agentModel ? ` · agents on ${agentModel}` : ''} · registries in ${registryDir}/ · ${o.apply ? 'APPLY' : 'DRY RUN (nothing is written)'}`);
   if (synced) {
     console.log(`\n!!! WARNING: this project is inside a synced folder (${synced}).`);
     console.log('!!! git can hang indefinitely on files iCloud/OneDrive has offloaded, and the sync creates');

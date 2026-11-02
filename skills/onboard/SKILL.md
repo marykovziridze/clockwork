@@ -31,6 +31,7 @@ node "$KIT/onboard/onboard.mjs" discover "<project>" --json > "${TMPDIR:-/tmp}/c
 ```
 The last line must start with `OK`. Read the JSON (all lines but the last). `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense); say so.
 Tell the user in at most 6 short lines: the case (A = Clockwork v1, B = other docs, C = none) and why, the stack, documents and registries, synced (iCloud) or not, every `warnings` line, anything under `notChecked`. A warning about a LINKED worktree: stop and offer the main checkout. Live sessions or files changed in the last hour: say the project will move while this runs, so apply will need `rebase` first. If more than 250 documents are listed, say the sweep reads at most 300 pieces per run and offer `--only <subfolder>`; carry on with their answer, or with the whole project if they just say go.
+Ask, then wait: client or solo project (D17, mapping.md)? One `agentModel` for all agents?
 
 ## 2. Copy to staging
 ```bash
@@ -67,10 +68,11 @@ Call the Workflow tool with `scriptPath` = `$KIT/onboard/workflows/onboard.js` (
   "date": "<output of date +%F>", "case": "<A|B|C from discover>",
   "discoverJson": "<staging>/.clockwork-onboard/discover.json",
   "censusBefore": "<staging>/.clockwork-onboard/census-before.json",
-  "mode": "<mode from discover>", "only": "<ONLY, or leave the key out>" }
+  "mode": "<mode from discover>", "only": "<ONLY, or leave the key out>",
+  "solo": <bool>, "agentModel": "<alias, or omit>" }
 ```
 It runs in the background: tell the user in one line that `/workflows` shows progress. Wait; do not edit staging while it runs. If a usage limit pauses it, it resumes by itself; if it was stopped, relaunch with the same `scriptPath` and `resumeFromRunId`.
-What it does: discovery → `<staging>/ONBOARDING-PLAN.md` → install + `migrate` → condense (originals archived verbatim; design table filled from project sources) → rows seeded and documents swept, each citing its source → checks → a fresh verifier hunts for loss, invention or silent decisions. It never applies.
+What it does: discover → plan → install + `migrate` → condense (originals archived verbatim) → rows seeded and swept, citing sources → checks → a fresh verifier. It never applies.
 
 ## 6. Check the workflow's claims yourself
 Do not trust the summary; re-run the deterministic checks and use these numbers:

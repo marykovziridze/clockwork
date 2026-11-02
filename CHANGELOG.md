@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+- Solo mode (decision D17) for a project with no client: `install.mjs --mode solo`, kept in `clockwork.json` as `"mode": "solo"`. It installs no CLIENT.md, MEETING-LOG.md or APPROVAL-QUEUE.md and no `pre-send` skill, sets `idPrefixes` to T, A and D, and adds a `DECISIONS.md` registry (`## Decisions`, D rows). OPEN-ASKS holds the user's asks and every call waiting on them. The solo AGENTS.md, CLAUDE.md and intake routing come from `templates/solo/`, so no kit-managed file is edited per project. Intake in solo mode routes decisions and design rulings to D rows and asks and commercial questions to A rows, and uses the meeting folder's `manifest.json` as its ingest record instead of a MEETING-LOG. The doctor skips client checks and runs its settled-decision check on DECISIONS.md against open A rows.
+- `install.mjs --agent-model <alias>`, kept as `agentModel`: every kit agent's `model:` line is set to that alias at install, and the manifest records the pinned bytes, so upgrades keep the pin.
+- `/clockwork-onboard` asks whether the project is solo and whether every agent should use one model; the workflow takes `solo` and `agentModel` and passes them to the installer and its own agents.
+- `test/solo-mode.test.mjs`: install, mint, check, doctor, intake plan/apply/verify and upgrade in solo mode on the real templates, and that client mode is unchanged.
+
+**Changed**
+- The guards and `rules/registries.md` treat `DECISIONS.md` as a registry (written only through `registry.mjs`), in every mode.
+
 ## 2.5.0 (2026-10-14)
 
 **Added**

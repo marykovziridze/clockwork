@@ -35,7 +35,7 @@ const DEFAULTS = {
   idPrefixes: { T: 'TASKS.md', C: 'CLIENT.md', CD: 'CLIENT.md', A: 'OPEN-ASKS.md', Q: 'APPROVAL-QUEUE.md' },
 };
 const REGISTRIES = ['TASKS.md', 'CLIENT.md', 'FACTS.md', 'MEETING-LOG.md', 'OPEN-ASKS.md', 'APPROVAL-QUEUE.md', 'DOC-MAP.md', 'ROUTING.md'];
-const FILE_SECTION = { 'TASKS.md': '## Open', 'CLIENT.md': '## Client asks', 'OPEN-ASKS.md': '## Open', 'APPROVAL-QUEUE.md': '## Queue' };
+const FILE_SECTION = { 'TASKS.md': '## Open', 'CLIENT.md': '## Client asks', 'OPEN-ASKS.md': '## Open', 'APPROVAL-QUEUE.md': '## Queue', 'DECISIONS.md': '## Decisions' };
 const PREFIX_SECTION = { CD: '## Confirmed Decisions' };
 const MARKERS = ['⬜ OPEN', '🔎 VERIFYING', '🔧 BUILT', '✅ VERIFIED', '🚀 LIVE-UNVERIFIED', '⏸ PARKED', '✖ VOID'];
 const EMOJI_CLASS = { '⬜': 'OPEN', '🔎': 'VERIFYING', '🔧': 'BUILT', '✅': 'VERIFIED', '🚀': 'LIVE-UNVERIFIED', '⏸': 'PARKED', '✖': 'VOID' };
