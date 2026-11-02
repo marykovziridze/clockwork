@@ -45,8 +45,8 @@ It validates every item against the schema, drops any item whose quote is not fo
 - new scope → a commercial question row (`C`, "Commercial question: …"), never a task. Say it needs a quote before asking the client for content.
 - a contradiction with a Confirmed Decision (solo: a D row) or FACTS, or a metric not proven producible → **held for the user**, nothing overwritten. If the user confirms a reversal, it becomes a new CD row naming the row it replaces.
 - `question_for_user` → held, answered in your reply.
-- `design_rule` → a CD row plus a task to rewrite that row of `.claude/rules/design-system.md` and list pages built under the old rule (the table is the only home of design rules). Where `.claude/` is gitignored, that row is edited in the main checkout: a worktree's copy is deleted with the worktree.
-- `client_approval` of a queued item (`ref` Q-<n>) → a CD row; apply then sets that Q row to ✅ VERIFIED.
+- `design_rule` → a CD row (solo: D) plus a task to rewrite that row of `.claude/rules/design-system.md` and list pages built under the old rule (the table is the only home of design rules). Where `.claude/` is gitignored, that row is edited in the main checkout: a worktree's copy is deleted with the worktree.
+- `client_approval` of a queued item (`ref` Q-<n>) → a CD row; apply then sets that Q row to ✅ VERIFIED (solo: a D row, no Q).
 Read the plan output. An `unroutable` item means routing.md or a registry section is wrong: fix that first.
 
 ## 5. Write the rows (serial, through the tool)
