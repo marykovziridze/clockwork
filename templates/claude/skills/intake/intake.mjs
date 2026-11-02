@@ -383,7 +383,8 @@ const CMD = {
     else if (P.noLog) {
       const lf = P.reg(P.logs[0]); fs.mkdirSync(path.dirname(lf), { recursive: true });
       const cur = P.read(lf) || '# INTAKE-LOG: every source intake routed (solo mode, written only by intake.mjs)\n';
-      fs.writeFileSync(lf, `${cur.replace(/\n*$/, '\n')}\n${meetingLogEntry(m)}\n`);
+      // One O_APPEND write: two intakes at once each land their line (no read-modify-write window).
+      fs.appendFileSync(lf, `${P.read(lf) ? '' : cur}\n${meetingLogEntry(m)}\n`);
       say(P.read(lf).includes(m.hash) ? `${P.logs[0]} entry written` : `ERR ${P.logs[0]} entry not written; add it by hand:\n${meetingLogEntry(m)}`);
     }
     else {
