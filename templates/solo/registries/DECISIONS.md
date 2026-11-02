@@ -5,7 +5,7 @@ One row per decision, written only with `node "$CLOCKWORK_TOOLS/registry.mjs"` (
 
 ## Decisions
 Append-only: a reversal is a NEW row naming the row it replaces (`replaces D-<n>`); the old row's status becomes `✖ VOID replaced by D-<n>` via `registry.mjs status`.
-Mint: `node "$CLOCKWORK_TOOLS/registry.mjs" mint D --title "<the decision>" --cells "<why>|<date>"`
+Mint: `node "$CLOCKWORK_TOOLS/registry.mjs" mint D --title "<the decision>" --cells "<why>|<date>" --status "✅ VERIFIED"`
 
 | ID | Decision | Why | Date | Status |
 |---|---|---|---|---|

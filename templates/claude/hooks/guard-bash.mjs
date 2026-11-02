@@ -658,21 +658,22 @@ function remoteWrite(e) {
 // writes it) is asked about by day and denied overnight. Returns the file, or null.
 const WRITERS = { tee: 'all', cp: 'last', mv: 'all', install: 'last', rsync: 'last', ditto: 'last', rm: 'all', unlink: 'all', truncate: 'all',
   sed: 'inplace', gsed: 'inplace', perl: 'inplace', awk: 'awk', gawk: 'awk', dd: 'of' };
-const REG_NAME_IN_CODE = /[\w./~-]*\b(?:TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(?:-ARCHIVE)?\.md\b/;
+const REG_NAME_IN_CODE = /[\w./~-]*\b(?:TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(?:-ARCHIVE)?\.md\b/;
 const CODE_WRITES = /open\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]|\.write_text\s*\(|\.write_bytes\s*\(|\bwrite(?:File|FileSync)?\s*\(|\bappendFile(?:Sync)?\s*\(|\b(?:unlink|rename|remove|truncate|rmSync|move|copy(?:file|2)?|copyFileSync)\s*\(|\bFile\.write|\bBun\.write/;
-export function registryWrite(e, cwd, regDirName = '.claude') {
+// extra = other registry file names this project's clockwork.json idPrefixes names (solo mode: DECISIONS.md).
+export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set()) {
   const isReg = (p) => {
     if (!p || /[$`]/.test(p)) return null;
     const abs = path.resolve(e.vdir || cwd || process.cwd(), p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
     const d = path.basename(path.dirname(abs));
-    return REGISTRY_FILE.test(path.basename(abs)) && (d === '.claude' || d === path.basename(regDirName)) ? p : null;
+    return (REGISTRY_FILE.test(path.basename(abs)) || extra.has(path.basename(abs))) && (d === '.claude' || d === path.basename(regDirName)) ? p : null;
   };
   for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>)$/.test(r.op) && isReg(r.target)) return r.target;
   const bn = path.basename(String(e.prog || '')), how = WRITERS[bn];
   const flags = INLINE_FLAG[bn.replace(/[\d.]+$/, '')];
   if (flags) { // python3 -c "open('.claude/TASKS.md','w')…", node -e "fs.writeFileSync('.claude/TASKS.md', …)"
     const i = e.args.findIndex((x) => flags.includes(x)), code = i >= 0 ? e.args[i + 1] || '' : '';
-    const m = REG_NAME_IN_CODE.exec(code);
+    const m = REG_NAME_IN_CODE.exec(code) || [...extra].map((n) => new RegExp(`[\\w./~-]*\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(code)).find(Boolean);
     if (m && CODE_WRITES.test(code)) return m[0];
   }
   if (!how) return null;
@@ -791,7 +792,7 @@ function checkGit(e, g, ctx) {
   }
   // Hard rule 3 also covers git: restoring a registry from a commit wipes the rows every session minted since, with or
   // without other worktrees (PM and intake sessions share the main checkout).
-  const reg = !discarded && restoresRegistry(g, effectiveDir(e, g, ctx), ctx.registryDir ? ctx.registryDir() : '.claude');
+  const reg = !discarded && restoresRegistry(g, effectiveDir(e, g, ctx), ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
   if (reg) found.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
   return found;
 }
@@ -799,7 +800,7 @@ function checkGit(e, g, ctx) {
 // Commands that throw away uncommitted work of everyone sharing a checkout. `git restore <exact file>` (your own file)
 // and `git restore --staged` (only unstages) are not; a restore of `.`/`*`/`:/`, of any folder (checked on disk, with
 // or without a trailing slash), or of a registry or PM file (every session's minted rows live there) is.
-const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
+const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
 function sharedPath(p, dir) {
   if (SWEEP.test(p) || p.endsWith('/') || /[*?[]/.test(p)) return true;
   const abs = path.resolve(dir || process.cwd(), p.replace(/^:\(top\)|^:\//, ''));
@@ -809,7 +810,7 @@ function sharedPath(p, dir) {
 // `git restore [-W] <paths>`, `git checkout [<tree>] -- <paths>` or `git checkout <path>` run in the MAIN checkout:
 // the pathspec that overwrites a committed registry file (a registry, its folder, `.`), or null. A worktree's own
 // copy is not the live one (the tools write main), and a gitignored registry (D13) is not touched by git.
-function restoresRegistry(g, dir, regDirName) {
+function restoresRegistry(g, dir, regDirName, extra = new Set()) {
   let paths;
   if (g.sub === 'restore') {
     const { flags, pos } = scanOpts(g.rest, { shortArg: 's', longArg: new Set(['--source', '--pathspec-from-file']) });
@@ -826,7 +827,7 @@ function restoresRegistry(g, dir, regDirName) {
   const regName = path.basename(String(regDirName || '.claude').replace(/\/+$/, '')) || '.claude';
   for (const p of paths) {
     const files = (git(dir, ['ls-files', '--', p]) || '').split('\n').filter(Boolean);
-    if (files.some((f) => REGISTRY_FILE.test(path.posix.basename(f)) && [regName, '.claude'].includes(path.posix.basename(path.posix.dirname(f))))) return p;
+    if (files.some((f) => (REGISTRY_FILE.test(path.posix.basename(f)) || extra.has(path.posix.basename(f))) && [regName, '.claude'].includes(path.posix.basename(path.posix.dirname(f))))) return p;
   }
   return null;
 }
@@ -882,7 +883,7 @@ export function evaluate(command, ctx) {
       if (off) findings.push({ deny: R.offloadedScript(text, off) });
       else if (why) findings.push({ deny: R.overnight(`${text} [${why}]`) });
     }
-    const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude');
+    const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
     if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it
     // or the script started with `set -e`.
@@ -1006,6 +1007,7 @@ async function main() {
   ctx.productionPatterns = () => productionPatternsOf(conf());
   ctx.previewTexts = () => previewTextsOf(conf());
   ctx.registryDir = () => (typeof conf().registryDir === 'string' ? conf().registryDir : '.claude');
+  ctx.regNames = () => new Set(Object.values(conf().idPrefixes && typeof conf().idPrefixes === 'object' ? conf().idPrefixes : {}).filter((x) => typeof x === 'string'));
   let result;
   try { result = evaluate(command, ctx); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
   const off = configOffloaded(cfg);

@@ -44,7 +44,7 @@ const note = (msg) => { if (!notes.includes(msg)) notes.push(msg); };
 const cfgNote = (f) => `${offloadNote(f)} (this edit was checked with the default settings: registry folder .claude)`;
 
 const EXEMPT_TOP = new Set(['.claude', 'PM', 'reports']);
-const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
+const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
 
 function readStdin(ms = 5000) {
   return new Promise((done) => {
@@ -121,8 +121,17 @@ async function heldByOthers(file, sessionId) {
 }
 
 // This project's registry file? (the session's own project, resolved to the main copy, or a worktree copy of it)
+// Registry files beyond the built-in names: whatever this project's clockwork.json idPrefixes names (solo: DECISIONS.md).
+function idPrefixFiles(projectDir) {
+  try {
+    const f = path.join(projectDir, '.claude', 'clockwork.json');
+    if (offloadState(f) === 'offloaded') return new Set();
+    const p = JSON.parse(fs.readFileSync(f, 'utf8')).idPrefixes;
+    return new Set(Object.values(p && typeof p === 'object' ? p : {}).filter((x) => typeof x === 'string'));
+  } catch { return new Set(); }
+}
 export function registryOfProject(file, projectDir, registryDir = '.claude') {
-  if (!REGISTRY_FILE.test(path.basename(file))) return false;
+  if (!REGISTRY_FILE.test(path.basename(file)) && !idPrefixFiles(projectDir).has(path.basename(file))) return false;
   const d = real(path.dirname(path.resolve(file)));
   const want = registryDir.replace(/\/+$/, '');
   const roots = new Set([real(projectDir)]);

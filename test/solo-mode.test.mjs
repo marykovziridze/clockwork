@@ -109,9 +109,29 @@ test('bad --mode and --agent-model values are refused', () => {
   assert.match(install(p, '--agent-model', 'claude-opus-4').out, /--agent-model must be one of/);
 });
 
-test('the guards treat DECISIONS.md as a registry', async () => {
+test('the guards treat DECISIONS.md as a registry only where clockwork.json names it', async () => {
   const { registryOfProject } = await import(path.join(solo, '.claude/hooks/guard-edit.mjs'));
   assert.equal(registryOfProject(path.join(solo, '.claude/DECISIONS.md'), solo), true);
+  const c = fresh('client guard');
+  assert.equal(install(c, '--apply').code, 0);
+  fs.writeFileSync(path.join(c, '.claude/DECISIONS.md'), '# my own notes\n');
+  assert.equal(registryOfProject(path.join(c, '.claude/DECISIONS.md'), c), false);
+  const { registryWrite } = await import(path.join(solo, '.claude/hooks/guard-bash.mjs'));
+  const sed = { prog: 'sed', args: ['-i', '', 's/a/b/', '.claude/DECISIONS.md'], redirs: [] };
+  assert.equal(registryWrite(sed, solo, '.claude', new Set(['DECISIONS.md'])), '.claude/DECISIONS.md');
+  assert.equal(registryWrite(sed, c, '.claude'), null);
+});
+
+test('--mode on an existing project is ignored: clockwork.json wins, nothing half-converted', () => {
+  const c = fresh('switch');
+  assert.equal(install(c, '--apply').code, 0);
+  const r = install(c, '--mode', 'solo', '--agent-model', 'opus', '--apply');
+  assert.match(r.out, /--mode solo ignored: clockwork.json says client/);
+  assert.match(r.out, /--agent-model opus ignored/);
+  assert.match(r.out, /mode client/);
+  assert.ok(!fs.existsSync(path.join(c, '.claude/DECISIONS.md')));
+  assert.ok(fs.existsSync(path.join(c, '.claude/skills/pre-send/SKILL.md')));
+  assert.match(read(path.join(c, '.claude/agents/builder.md')), /^model: sonnet$/m);
 });
 
 test('solo: intake routes a decision, an ask and a design rule with no client files, and verify passes without a MEETING-LOG', () => {
@@ -133,10 +153,18 @@ test('solo: intake routes a decision, an ask and a design rule with no client fi
   assert.equal(r.code, 0, r.out);
   r = node(p, [I, 'apply', path.join(folder, 'plan.json')]);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /solo mode: no MEETING-LOG/);
+  assert.match(r.out, /PM\/INTAKE-LOG.md entry written/);
   const man = JSON.parse(read(path.join(folder, 'manifest.json')));
   assert.deepEqual(man.items.map((x) => x.id), ['D-1', 'A-1', 'D-2', 'T-1']);
   r = node(p, [I, 'verify', path.join(folder, 'manifest.json')]);
   assert.equal(r.code, 0, r.out);
   for (const f of ['CLIENT.md', 'MEETING-LOG.md', 'APPROVAL-QUEUE.md']) assert.ok(!fs.existsSync(path.join(p, '.claude', f)), f);
+  assert.ok(read(path.join(p, 'PM/INTAKE-LOG.md')).includes(man.hash), 'the intake log carries the source hash');
+  // A repeat is caught, also after the meeting folder was moved away.
+  let again = node(p, [I, 'start', '--file', 'notes.md', '--date', '2026-11-03', '--topic', 'Again', '--kind', 'recap']);
+  assert.equal(again.code, 3, again.out);
+  assert.match(again.out, /ALREADY/);
+  fs.renameSync(path.join(p, 'PM/meetings'), path.join(p, 'PM/old-meetings'));
+  again = node(p, [I, 'start', '--file', 'notes.md', '--date', '2026-11-04', '--topic', 'Again', '--kind', 'recap']);
+  assert.equal(again.code, 3, again.out);
 });

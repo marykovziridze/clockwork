@@ -34,7 +34,7 @@ The paste is often one message of a longer thread. When connectors are available
 Write down what you could not pull and why; it goes into `not_covered` and the answer to the user.
 
 ## 3. Extract (quote or it did not happen)
-- **Up to ~8 KB, one source:** spawn one `extractor` agent (Agent tool, type `extractor`). Brief: the source.md path, the meeting date, "extract, then run the contradiction check against `CLIENT.md` Confirmed Decisions, `FACTS.md` and `.claude/rules/design-system.md`", and the JSON shape in `${CLAUDE_SKILL_DIR}/item.schema.json`. Save its JSON as `items.json` in the meeting folder.
+- **Up to ~8 KB, one source:** spawn one `extractor` agent (Agent tool, type `extractor`). Brief: the source.md path, the meeting date, "extract, then run the contradiction check against `CLIENT.md` Confirmed Decisions (solo: `DECISIONS.md`), `FACTS.md` and `.claude/rules/design-system.md`", and the JSON shape in `${CLAUDE_SKILL_DIR}/item.schema.json`. Save its JSON as `items.json` in the meeting folder.
 - **Bigger, or several sources:** `intake.mjs chunks <source.md>` for each, then run the `intake` workflow with `{sources: [{source, chunks}], date, context: "<what step 2 pulled>"}`. It extracts per chunk, re-checks quotes, runs a completeness critic and the contradiction check, and returns `extractions`; it writes nothing. Save each extraction as that folder's `items.json`. If it says `complete: false`, name the chunks that did not run.
 - Feedback docs: before calling a point noise or a defect, check it against the code and the served page; set `feedback_class`. A client screenshot of "the current situation" is checked against the page it claims to show.
 - A metric the client "agreed" is only agreed once you have checked the data can produce it (the table or column exists). Until then it is held as a question.
@@ -43,7 +43,7 @@ Write down what you could not pull and why; it goes into `not_covered` and the a
 `intake.mjs plan PM/meetings/<folder>/items.json`
 It validates every item against the schema, drops any item whose quote is not found verbatim in source.md (listed, never silently), and routes the rest by `routing.md`:
 - new scope → a commercial question row (`C`, "Commercial question: …"), never a task. Say it needs a quote before asking the client for content.
-- a contradiction with a Confirmed Decision or FACTS, or a metric not proven producible → **held for the user**, nothing overwritten. If the user confirms a reversal, it becomes a new CD row naming the row it replaces.
+- a contradiction with a Confirmed Decision (solo: a D row) or FACTS, or a metric not proven producible → **held for the user**, nothing overwritten. If the user confirms a reversal, it becomes a new CD row naming the row it replaces.
 - `question_for_user` → held, answered in your reply.
 - `design_rule` → a CD row plus a task to rewrite that row of `.claude/rules/design-system.md` and list pages built under the old rule (the table is the only home of design rules). Where `.claude/` is gitignored, that row is edited in the main checkout: a worktree's copy is deleted with the worktree.
 - `client_approval` of a queued item (`ref` Q-<n>) → a CD row; apply then sets that Q row to ✅ VERIFIED.

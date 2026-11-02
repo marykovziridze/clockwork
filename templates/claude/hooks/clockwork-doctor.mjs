@@ -54,7 +54,7 @@ const DEFAULTS = {
 };
 const LINE_BUDGETS = { 'AGENTS.md': 120, 'CLAUDE.md': 30 }; // CONTRACT §2; a sizeBudgets "lines" key wins
 const REGISTRY_NAMES = new Set(['TASKS.md', 'CLIENT.md', 'FACTS.md', 'MEETING-LOG.md', 'OPEN-ASKS.md',
-  'APPROVAL-QUEUE.md', 'DECISIONS.md', 'DOC-MAP.md', 'ROUTING.md', 'CLIENT-REQUESTS.md']);
+  'APPROVAL-QUEUE.md', 'DOC-MAP.md', 'ROUTING.md', 'CLIENT-REQUESTS.md']);
 const SECTIONS = { 'TASKS.md': ['Open'], 'CLIENT.md': ['Client asks', 'Confirmed Decisions', 'Standing Obligations'],
   'OPEN-ASKS.md': ['Open'], 'APPROVAL-QUEUE.md': ['Queue'], 'DECISIONS.md': ['Decisions'] }; // the sections registry.mjs writes into (§5)
 const MARKERS = [['⬜', 'OPEN'], ['🔎', 'VERIFYING'], ['🔧', 'BUILT'], ['✅', 'VERIFIED'],
@@ -821,6 +821,7 @@ function summary() {
 function runAll() {
   ROOT = findRoot();
   cfg = loadConfig();
+  for (const f of Object.values(cfg.idPrefixes || {})) if (typeof f === 'string') REGISTRY_NAMES.add(f); // solo: DECISIONS.md
   REG = resolve(ROOT, cfg.registryDir || '.claude');
   SITE = resolve(ROOT, cfg.siteDir || '.');
   if (!existsSync(REG)) throw new Error(`registryDir "${cfg.registryDir}" does not exist under ${ROOT}`);

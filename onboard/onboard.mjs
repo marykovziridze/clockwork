@@ -1503,7 +1503,8 @@ export function designCoverage(stagingArg) {
   if (!olds.size || dsNow === null) return res;
   const dsLines = dsNow.split('\n');
   const rowOf = (text, id) => text.split('\n').find((l) => l.startsWith(`| ${id} `) || l.startsWith(`|${id}|`) || l.startsWith(`| ${id}|`));
-  const client = txt(path.join(root, reg, 'CLIENT.md')) || '';
+  // Solo mode (D17): decisions are D rows in DECISIONS.md, and a retired design line may cite one.
+  const client = (txt(path.join(root, reg, 'CLIENT.md')) || '') + '\n' + (txt(path.join(root, reg, 'DECISIONS.md')) || '');
   const lineAt = (rel, n) => { for (const base of [root, pr]) { const t = txt(path.join(base, rel)); if (t !== null) { const L = t.split('\n'); return n >= 1 && n <= L.length ? L[n - 1] : null; } } return null; };
   const covered = new Map(); // "file:n" → true
   for (const r of rows) {
@@ -1522,8 +1523,8 @@ export function designCoverage(stagingArg) {
       }
     } else if (/^retired$/i.test(d)) {
       const p = r.proof, id = /^([A-Z]+-\d+)\b/.exec(p)?.[1], cite = [...p.matchAll(CITE_RE)][0];
-      if (id ? (id.startsWith('CD-') ? !rowOf(client, id) : !/reversed/i.test(rowOf(dsNow, id) || '')) : cite ? !(lineAt(cite[1].replace(/^\.\//, ''), Number(cite[2])) || '').trim() : true) {
-        res.problems.push(`${r.at}: retired needs a proof that exists: a CD row in ${reg}/CLIENT.md, a ${DS} row whose Source says "reversed", or file:line of the later decision (got "${cut(p, 60) || 'nothing'}")`); ok = false;
+      if (id ? (/^(CD|D)-/.test(id) ? !rowOf(client, id) : !/reversed/i.test(rowOf(dsNow, id) || '')) : cite ? !(lineAt(cite[1].replace(/^\.\//, ''), Number(cite[2])) || '').trim() : true) {
+        res.problems.push(`${r.at}: retired needs a proof that exists: a CD row in ${reg}/CLIENT.md (solo: a D row in ${reg}/DECISIONS.md), a ${DS} row whose Source says "reversed", or file:line of the later decision (got "${cut(p, 60) || 'nothing'}")`); ok = false;
       }
     } else if (/^kept\s+/i.test(d)) {
       const m = /^kept\s+`?(.+?):(\d+)`?$/i.exec(d);
