@@ -1,0 +1,142 @@
+// Solo mode (decision D17) and --agent-model, end to end on the real templates: install, mint, check, doctor,
+// intake routing, upgrade. Offline; projects in os.tmpdir().
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw solo test ')));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const read = (p) => fs.readFileSync(p, 'utf8');
+const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+const env = (root) => { const e = { ...process.env, CLOCKWORK_SYNCED_ROOTS: '', CLOCKWORK_ROOT: root }; delete e.CLAUDE_PROJECT_DIR; delete e.CLOCKWORK_TEMPLATES; return e; };
+const node = (root, args) => { const r = spawnSync(process.execPath, args, { cwd: root, env: env(root), encoding: 'utf8', timeout: 60000 }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
+const install = (dir, ...a) => node(dir, [path.join(KIT, 'install.mjs'), dir, '--stack', 'nextjs', ...a]);
+let n = 0;
+function fresh(name) {
+  const p = path.join(TMP, `${name} ${++n}`);
+  fs.mkdirSync(p, { recursive: true });
+  spawnSync('git', ['init', '-q', '-b', 'main', p]);
+  return p;
+}
+
+const solo = fresh('solo');
+const soloRun = install(solo, '--mode', 'solo', '--agent-model', 'opus', '--apply');
+
+test('solo install applies cleanly', () => {
+  assert.equal(soloRun.code, 0, soloRun.out);
+  assert.match(soloRun.out, /mode solo · agents on opus/);
+});
+
+test('solo: no client files, a DECISIONS registry, no pre-send skill', () => {
+  for (const f of ['CLIENT.md', 'MEETING-LOG.md', 'APPROVAL-QUEUE.md']) assert.ok(!fs.existsSync(path.join(solo, '.claude', f)), `${f} must not exist`);
+  assert.ok(!fs.existsSync(path.join(solo, '.claude/skills/pre-send')), 'pre-send skill must not be installed');
+  assert.match(read(path.join(solo, '.claude/DECISIONS.md')), /next free: `D-1`/);
+  assert.match(read(path.join(solo, '.claude/OPEN-ASKS.md')), /waiting on the user/);
+});
+
+test('solo: clockwork.json records mode, prefixes, budgets and the agent model', () => {
+  const c = JSON.parse(read(path.join(solo, '.claude/clockwork.json')));
+  assert.equal(c.mode, 'solo');
+  assert.equal(c.agentModel, 'opus');
+  assert.deepEqual(c.idPrefixes, { T: 'TASKS.md', A: 'OPEN-ASKS.md', D: 'DECISIONS.md' });
+  assert.ok(!c.sizeBudgets['CLIENT.md'] && c.sizeBudgets['DECISIONS.md']);
+});
+
+test('solo: AGENTS.md, CLAUDE.md and intake routing never send work to client files', () => {
+  const agents = read(path.join(solo, 'AGENTS.md'));
+  assert.equal(agents.split('\n').filter((l) => /client/i.test(l)).length, 1, 'only the "no client" line');
+  assert.ok(!/APPROVAL-QUEUE|pre-send/.test(agents));
+  assert.ok(!/pre-send|client/i.test(read(path.join(solo, 'CLAUDE.md'))));
+  const routing = read(path.join(solo, '.claude/skills/intake/routing.md'));
+  for (const l of routing.split('\n').filter((x) => /^\| [a-z_]+ \|/.test(x))) assert.ok(!/CLIENT\.md|MEETING-LOG|APPROVAL-QUEUE/.test(l), l);
+  const r = node(solo, [path.join(solo, '.claude/skills/intake/intake.mjs'), 'routes']);
+  assert.equal(r.code, 0, r.out);
+});
+
+test('agentModel pins every kit agent, and the manifest records the pinned bytes', () => {
+  const man = JSON.parse(read(path.join(solo, '.claude/.clockwork-manifest.json')));
+  const dir = path.join(solo, '.claude/agents');
+  for (const f of fs.readdirSync(dir)) {
+    assert.match(read(path.join(dir, f)), /^model: opus$/m, f);
+    assert.equal(man.files[`.claude/agents/${f}`], sha(path.join(dir, f)), f);
+  }
+});
+
+test('solo: registry.mjs mints D rows and the check passes', () => {
+  const T = path.join(solo, '.claude/tools/registry.mjs');
+  const m = node(solo, [T, 'mint', 'D', '--title', 'Core product is invite + RSVP', '--cells', 'cheapest to run free|2026-11-02', '--status', '✅ VERIFIED']);
+  assert.match(m.out, /OK D-1/, m.out);
+  const c = node(solo, [T, 'check']);
+  assert.equal(c.code, 0, c.out);
+});
+
+test('solo: the doctor reports no errors and no client-shaped gaps', () => {
+  const r = node(solo, [path.join(solo, '.claude/hooks/clockwork-doctor.mjs'), '--report', '--root', solo]);
+  assert.doesNotMatch(r.out, /ERRORS \(/, r.out);
+  assert.doesNotMatch(r.out, /client touchpoint|Client-ask|no client registry/i, r.out);
+  assert.match(r.out, /settled decisions: 1 decision rows/, r.out);
+});
+
+test('solo: a re-run keeps every file (mode and pin come from clockwork.json, no conflicts)', () => {
+  const r = install(solo, '--apply');
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /^(conflict|replace|create) /m, r.out);
+});
+
+test('client mode is unchanged by default: client files, no DECISIONS, kit pins kept', () => {
+  const p = fresh('client');
+  const r = install(p, '--apply');
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(p, '.claude/CLIENT.md')));
+  assert.ok(!fs.existsSync(path.join(p, '.claude/DECISIONS.md')));
+  assert.ok(fs.existsSync(path.join(p, '.claude/skills/pre-send/SKILL.md')));
+  assert.match(read(path.join(p, '.claude/agents/builder.md')), /^model: sonnet$/m);
+  const c = JSON.parse(read(path.join(p, '.claude/clockwork.json')));
+  assert.equal(c.mode, undefined);
+  assert.ok(c.idPrefixes.CD);
+});
+
+test('bad --mode and --agent-model values are refused', () => {
+  const p = fresh('bad');
+  assert.match(install(p, '--mode', 'team').out, /--mode must be one of client\|solo/);
+  assert.match(install(p, '--agent-model', 'claude-opus-4').out, /--agent-model must be one of/);
+});
+
+test('the guards treat DECISIONS.md as a registry', async () => {
+  const { registryOfProject } = await import(path.join(solo, '.claude/hooks/guard-edit.mjs'));
+  assert.equal(registryOfProject(path.join(solo, '.claude/DECISIONS.md'), solo), true);
+});
+
+test('solo: intake routes a decision, an ask and a design rule with no client files, and verify passes without a MEETING-LOG', () => {
+  const p = fresh('solo intake');
+  assert.equal(install(p, '--mode', 'solo', '--apply').code, 0);
+  const I = path.join(p, '.claude/skills/intake/intake.mjs');
+  fs.writeFileSync(path.join(p, 'notes.md'), 'Mary   10:02 We decided the invite stays free forever.\nMary   10:04 Can you add a Turkish date picker?\nMary   10:06 Design rule: buttons never span the full width.\n');
+  const start = node(p, [I, 'start', '--file', 'notes.md', '--date', '2026-11-02', '--topic', 'Notes', '--kind', 'recap']);
+  assert.equal(start.code, 0, start.out);
+  const info = JSON.parse(start.out.trim().split('\n')[0]);
+  const folder = path.join(p, path.dirname(info.source));
+  const it = (o) => ({ n: 1, type: 'task', summary: 's', quote: 'q', speaker: 'Mary', where: '10:02', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [], ...o });
+  fs.writeFileSync(path.join(folder, 'items.json'), JSON.stringify({ source: info.source, coverage: { speakers: ['Mary'], attachments: [], pages: [], lines: '1-3' }, not_covered: [], items: [
+    it({ n: 1, type: 'decision', summary: 'The invite stays free', quote: 'We decided the invite stays free forever.' }),
+    it({ n: 2, type: 'client_ask', summary: 'Turkish date picker', quote: 'Can you add a Turkish date picker?', where: '10:04' }),
+    it({ n: 3, type: 'design_rule', summary: 'Buttons never span the full width', quote: 'Design rule: buttons never span the full width.', ref: 'SP-12', where: '10:06' }),
+  ] }));
+  let r = node(p, [I, 'plan', path.join(folder, 'items.json')]);
+  assert.equal(r.code, 0, r.out);
+  r = node(p, [I, 'apply', path.join(folder, 'plan.json')]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /solo mode: no MEETING-LOG/);
+  const man = JSON.parse(read(path.join(folder, 'manifest.json')));
+  assert.deepEqual(man.items.map((x) => x.id), ['D-1', 'A-1', 'D-2', 'T-1']);
+  r = node(p, [I, 'verify', path.join(folder, 'manifest.json')]);
+  assert.equal(r.code, 0, r.out);
+  for (const f of ['CLIENT.md', 'MEETING-LOG.md', 'APPROVAL-QUEUE.md']) assert.ok(!fs.existsSync(path.join(p, '.claude', f)), f);
+});

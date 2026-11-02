@@ -54,9 +54,9 @@ const DEFAULTS = {
 };
 const LINE_BUDGETS = { 'AGENTS.md': 120, 'CLAUDE.md': 30 }; // CONTRACT §2; a sizeBudgets "lines" key wins
 const REGISTRY_NAMES = new Set(['TASKS.md', 'CLIENT.md', 'FACTS.md', 'MEETING-LOG.md', 'OPEN-ASKS.md',
-  'APPROVAL-QUEUE.md', 'DOC-MAP.md', 'ROUTING.md', 'CLIENT-REQUESTS.md']);
+  'APPROVAL-QUEUE.md', 'DECISIONS.md', 'DOC-MAP.md', 'ROUTING.md', 'CLIENT-REQUESTS.md']);
 const SECTIONS = { 'TASKS.md': ['Open'], 'CLIENT.md': ['Client asks', 'Confirmed Decisions', 'Standing Obligations'],
-  'OPEN-ASKS.md': ['Open'], 'APPROVAL-QUEUE.md': ['Queue'] }; // the sections registry.mjs writes into (§5)
+  'OPEN-ASKS.md': ['Open'], 'APPROVAL-QUEUE.md': ['Queue'], 'DECISIONS.md': ['Decisions'] }; // the sections registry.mjs writes into (§5)
 const MARKERS = [['⬜', 'OPEN'], ['🔎', 'VERIFYING'], ['🔧', 'BUILT'], ['✅', 'VERIFIED'],
   ['🚀', 'LIVE-UNVERIFIED'], ['⏸', 'PARKED'], ['✖', 'VOID']];
 const CLOSED = new Set(['VERIFIED', 'VOID', 'PARKED', 'LIVE-UNVERIFIED']);
@@ -481,11 +481,12 @@ function checkAging() {
     }
     if (undated) notChecked.push(`Age of ${undated} of ${open} open C- rows: no "opened YYYY-MM-DD" date in the row.`);
     ran.push(`client-ask aging: ${open - undated} of ${open} open C- rows dated`);
-  } else notChecked.push(!cfg.idPrefixes.C ? 'Client-ask aging: no C- prefix configured.' : `Client-ask aging: ${cfg.idPrefixes.C} ${unreadReg(cfg.idPrefixes.C) ? 'not read' : 'not found'}.`);
+  } else if (cfg.mode !== 'solo') notChecked.push(!cfg.idPrefixes.C ? 'Client-ask aging: no C- prefix configured.' : `Client-ask aging: ${cfg.idPrefixes.C} ${unreadReg(cfg.idPrefixes.C) ? 'not read' : 'not found'}.`);
 
   const mlog = reg('MEETING-LOG.md');
   const dates = mlog ? [...mlog.body.matchAll(DATE)].map((m) => m[1]).filter((x) => x <= TODAY).sort() : [];
-  if (!mlog) notChecked.push(`Days since last client touchpoint: MEETING-LOG.md ${unreadReg('MEETING-LOG.md') ? 'not read' : 'not found'}.`);
+  if (!mlog && cfg.mode === 'solo') { /* solo mode (D17): no client, so no touchpoint to age */ }
+  else if (!mlog) notChecked.push(`Days since last client touchpoint: MEETING-LOG.md ${unreadReg('MEETING-LOG.md') ? 'not read' : 'not found'}.`);
   else if (!dates.length) notChecked.push(`Days since last client touchpoint: no dated entries in ${mlog.f.rel}.`);
   else {
     const last = dates[dates.length - 1];
@@ -558,7 +559,7 @@ function checkUncommitted() {
 
 function checkClientAsks() {
   const cName = cfg.idPrefixes.C;
-  if (!cName) { notChecked.push('Client-ask ownership: no C- prefix configured.'); return; }
+  if (!cName) { if (cfg.mode !== 'solo') notChecked.push('Client-ask ownership: no C- prefix configured.'); return; }
   const client = reg(cName), carch = reg(archiveOf(cName)), creq = reg('CLIENT-REQUESTS.md');
   const unread = [cName, archiveOf(cName), 'CLIENT-REQUESTS.md', 'MEETING-LOG.md', 'MEETING-LOG-ARCHIVE.md'].filter(unreadReg);
   if (unread.length) { notChecked.push(`Client-ask ownership: ${unread.join(', ')} not read.`); return; } // half the record would mean false orphans
@@ -594,11 +595,15 @@ const STOP = new Set('the and for not but with from this that only never also bo
 const flat = (s) => s.toLowerCase().replace(/[`~*_]/g, '').replace(/[^a-z0-9/\- ]/g, ' ').replace(/\s+/g, ' ');
 function checkDecisions() {
   const own = new Set(flat(String(cfg.project || '')).split(' ').filter(Boolean)); // the project's own name is in every row
-  const cName = cfg.idPrefixes.C || cfg.idPrefixes.CD;
+  // Solo mode (D17): decisions are D rows in ## Decisions, and the open rows that must not re-ask them are A rows.
+  const solo = cfg.mode === 'solo';
+  const cName = solo ? cfg.idPrefixes.D : cfg.idPrefixes.C || cfg.idPrefixes.CD;
   const client = cName ? reg(cName) : null;
-  if (!client) { notChecked.push(cName && unreadReg(cName) ? `Settled-decision checks: ${cName} not read.` : 'Settled-decision checks: no client registry.'); return; }
-  const i = client.f.lines.findIndex((l) => l.startsWith('## ') && /^confirmed decisions/i.test(l.slice(3).replace(/^[^A-Za-z]+/, '')));
-  if (i < 0) { notChecked.push(`Settled-decision checks: no "## Confirmed Decisions" section in ${client.f.rel}.`); return; }
+  if (!client) { notChecked.push(cName && unreadReg(cName) ? `Settled-decision checks: ${cName} not read.` : solo ? 'Settled-decision checks: no D- prefix configured, or its file was not found.' : 'Settled-decision checks: no client registry.'); return; }
+  const secName = solo ? 'Decisions' : 'Confirmed Decisions';
+  const i = client.f.lines.findIndex((l) => l.startsWith('## ') && new RegExp(`^${secName}`, 'i').test(l.slice(3).replace(/^[^A-Za-z]+/, '')));
+  if (i < 0) { notChecked.push(`Settled-decision checks: no "## ${secName}" section in ${client.f.rel}.`); return; }
+  const askFile = solo ? (cfg.idPrefixes.A ? reg(cfg.idPrefixes.A) : null) : client, askPre = solo ? 'A' : 'C';
   const end = client.f.lines.findIndex((l, j) => j > i && l.startsWith('## '));
   const block = client.f.lines.slice(i + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('|') && !/^\|\s*:?-+/.test(l));
   for (const ln of block) { // struck text is the cure for an append-only table, so it never counts
@@ -613,7 +618,7 @@ function checkDecisions() {
     if (w.length >= 2 && w.length <= 7 && w.join(' ').length >= 14) phrases.add(w.join(' '));
   }
   let open = 0;
-  for (const r of rowsOf(client, 'C')) {
+  for (const r of askFile ? rowsOf(askFile, askPre) : []) {
     if (r.stub || /^\s*~~/.test(r.cells[0])) continue;
     const low = r.ln.toLowerCase(); // an explicit open marker wins over a ✅ elsewhere in a half-closed row
     const looksOpen = r.status === 'OPEN' || /🔴|🟠|🔵/.test(r.ln) || /\bstill open\b|\bremainder\b|\bhalf-?closed\b/.test(low);
@@ -621,9 +626,9 @@ function checkDecisions() {
     open++;
     const hay = flat(r.ln);
     const hit = [...phrases].find((p) => hay.includes(p));
-    if (hit) warn('REOPENED', r.ids[0].raw, `open C- rows that restate a phrase the Confirmed Decisions table already settled — check the table before asking the user again`, `${r.ids[0].raw} "${hit}"`);
+    if (hit) warn('REOPENED', r.ids[0].raw, `open ${askPre}- rows that restate a phrase the ${secName} table already settled — check the table before asking the user again`, `${r.ids[0].raw} "${hit}"`);
   }
-  ran.push(`settled decisions: ${block.filter((l) => /^\|\s*(?:\*\*)?[A-Z]+-\d+/.test(l)).length} decision rows, ${phrases.size} bolded phrases, ${open} open C- rows compared`);
+  ran.push(`settled decisions: ${block.filter((l) => /^\|\s*(?:\*\*)?[A-Z]+-\d+/.test(l)).length} decision rows, ${phrases.size} bolded phrases, ${open} open ${askPre}- rows compared`);
 }
 
 function checkDeadRefs() {

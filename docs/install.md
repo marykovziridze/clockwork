@@ -11,6 +11,8 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | Upgrade | `node "$K" "<project>" --apply`. Unedited kit files are replaced; edited ones are kept as conflicts (`--force-managed` backs up, then replaces) |
 | Existing project | "Bring an existing project in" below; `--apply` refuses a project with its own records (decision D15 in WHY.md) |
 | Registries in a sub-folder | add `--registry-dir "site/.claude"` and `--site-dir site` |
+| No client (solo) | add `--mode solo`: no client registries, decisions in `DECISIONS.md` (decision D17 in WHY.md). Onboarding asks |
+| One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel` |
 | Codex hooks too | add `--codex`: writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
 | Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may |
 | `/clockwork-onboard` in every project | `node "$K" --global-skill --apply` (copies `onboard/` to `~/.claude/skills/`; backs up a changed one) |

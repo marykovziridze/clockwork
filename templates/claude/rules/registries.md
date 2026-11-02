@@ -1,13 +1,13 @@
 ---
 # Loads only when a registry file is read. Format: https://code.claude.com/docs/en/memory#path-specific-rules
 paths:
-  - "**/{TASKS,CLIENT,FACTS,MEETING-LOG,OPEN-ASKS,APPROVAL-QUEUE,DOC-MAP,ROUTING}.md"
+  - "**/{TASKS,CLIENT,FACTS,MEETING-LOG,OPEN-ASKS,APPROVAL-QUEUE,DECISIONS,DOC-MAP,ROUTING}.md"
   - "**/*-ARCHIVE.md"
 ---
 
-# Registries: format and how to write them
+# Registries: format and writing
 
-Managed by Clockwork; the doctor checks them.
+Managed by Clockwork; the doctor checks.
 
 ## Format
 - Header (above the first `## `): title, one-line purpose, `**Last updated:** YYYY-MM-DD`, one `next free` counter per ID prefix. Nothing else.

@@ -23,4 +23,4 @@ Assumption: unmeasured starting points, not measured rules.
 | Routine implementation | `sonnet` |
 | Planning, review, fresh verifier | `opus` (or `fable` if the project prefers) |
 | Multi-hour work where `opus` at higher effort falls short | `fable` |
-Change effort before changing model. The kit's agents ship with these unmeasured pins; re-pin after measuring on this project. Never hard-code dated model IDs.
+Change effort before changing model. Kit agents ship with these unmeasured pins; `agentModel` in clockwork.json overrides all of them at install. Never hard-code dated model IDs.

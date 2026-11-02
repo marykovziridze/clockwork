@@ -658,7 +658,7 @@ function remoteWrite(e) {
 // writes it) is asked about by day and denied overnight. Returns the file, or null.
 const WRITERS = { tee: 'all', cp: 'last', mv: 'all', install: 'last', rsync: 'last', ditto: 'last', rm: 'all', unlink: 'all', truncate: 'all',
   sed: 'inplace', gsed: 'inplace', perl: 'inplace', awk: 'awk', gawk: 'awk', dd: 'of' };
-const REG_NAME_IN_CODE = /[\w./~-]*\b(?:TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(?:-ARCHIVE)?\.md\b/;
+const REG_NAME_IN_CODE = /[\w./~-]*\b(?:TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(?:-ARCHIVE)?\.md\b/;
 const CODE_WRITES = /open\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]|\.write_text\s*\(|\.write_bytes\s*\(|\bwrite(?:File|FileSync)?\s*\(|\bappendFile(?:Sync)?\s*\(|\b(?:unlink|rename|remove|truncate|rmSync|move|copy(?:file|2)?|copyFileSync)\s*\(|\bFile\.write|\bBun\.write/;
 export function registryWrite(e, cwd, regDirName = '.claude') {
   const isReg = (p) => {
@@ -799,7 +799,7 @@ function checkGit(e, g, ctx) {
 // Commands that throw away uncommitted work of everyone sharing a checkout. `git restore <exact file>` (your own file)
 // and `git restore --staged` (only unstages) are not; a restore of `.`/`*`/`:/`, of any folder (checked on disk, with
 // or without a trailing slash), or of a registry or PM file (every session's minted rows live there) is.
-const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
+const REGISTRY_FILE = /^(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DECISIONS|DOC-MAP|ROUTING)(-ARCHIVE)?\.md$/;
 function sharedPath(p, dir) {
   if (SWEEP.test(p) || p.endsWith('/') || /[*?[]/.test(p)) return true;
   const abs = path.resolve(dir || process.cwd(), p.replace(/^:\(top\)|^:\//, ''));
