@@ -254,12 +254,14 @@ function main() {
     try { subs = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name); } catch { /* unreadable */ }
     for (const s of subs) if (REG_NAMES.some((f) => exists(path.join(dir, s, '.claude', f)))) elsewhere.push(`${s}/.claude`);
   }
-  const mode = o.mode || cfg?.mode || 'client';
+  // An existing clockwork.json is project-owned and always wins: a flag only seeds a new one (mode and pin must not
+  // flip on one run and back on the next upgrade).
+  const mode = cfg ? cfg.mode || 'client' : o.mode || 'client';
   if (!MODES.includes(mode)) fail(`mode "${mode}" in clockwork.json is not one of ${MODES.join('|')}; edit it by hand`);
-  if (o.mode && cfg && (cfg.mode || 'client') !== o.mode) notices.push(`--mode ${o.mode} differs from clockwork.json (${cfg.mode || 'client'}), which is project-owned and wins for registries and rules: edit "mode" there by hand (and the registries it implies), then re-run`);
-  const agentModel = o.agentModel || cfg?.agentModel || null;
+  if (o.mode && cfg && mode !== o.mode) notices.push(`--mode ${o.mode} ignored: clockwork.json says ${mode} and is project-owned. Switching an existing project is a migration, not a flag: ${o.mode === 'solo' ? 'set "mode": "solo" and "idPrefixes" {T, A, D: "DECISIONS.md"} in clockwork.json, create DECISIONS.md from the kit\'s templates/solo/registries/, move CLIENT/MEETING-LOG/APPROVAL-QUEUE rows where they belong, and reword AGENTS.md and CLAUDE.md (project-owned, never rewritten)' : 'remove "mode" and restore the client idPrefixes in clockwork.json; the client registries are then created on the next run'}. Then re-run`);
+  const agentModel = cfg ? cfg.agentModel || null : o.agentModel || null;
   if (agentModel && !AGENT_MODELS.includes(agentModel)) fail(`agentModel "${agentModel}" in clockwork.json is not one of ${AGENT_MODELS.join('|')}; edit it by hand`);
-  if (o.agentModel && cfg && cfg.agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} used for this run; clockwork.json says ${cfg.agentModel || 'nothing (kit pins)'}: set "agentModel" there by hand so upgrades keep it`);
+  if (o.agentModel && cfg && agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} ignored: clockwork.json is project-owned and says ${agentModel || 'nothing (kit pins)'}. Set "agentModel" there by hand, then re-run`);
   if (o.stack && cfg?.stack && o.stack !== cfg.stack) notices.push(`--stack ${o.stack} differs from clockwork.json (${cfg.stack}); clockwork.json is project-owned and is not changed — edit "stack" there by hand`);
 
   let manifest = null;
@@ -280,7 +282,6 @@ function main() {
       j.mode = 'solo';
       j.idPrefixes = { T: 'TASKS.md', A: 'OPEN-ASKS.md', D: 'DECISIONS.md' };
       if (j.sizeBudgets) { delete j.sizeBudgets['CLIENT.md']; delete j.sizeBudgets['MEETING-LOG.md']; j.sizeBudgets['DECISIONS.md'] = { warn: 120000, error: 300000 }; }
-      if (j.agingDays) { delete j.agingDays.openClientAsk; delete j.agingDays.touchpoint; }
     }
     if (agentModel) j.agentModel = agentModel;
     if (o.registryDir) j.registryDir = registryDir;
@@ -319,8 +320,14 @@ function main() {
   const srcOf = (rel) => (mode === 'solo' && soloFiles.includes(rel) ? path.join(SOLO, rel) : path.join(TPL, rel));
   // --agent-model / clockwork.json agentModel: every kit agent's `model:` line is set to that alias at install, so the
   // manifest records the pinned bytes and an upgrade keeps the pin.
-  const pinModel = (rel, buf) => (agentModel && /^claude\/agents\/[^/]+\.md$/.test(rel)
-    ? Buffer.from(buf.toString('utf8').replace(/^model: *[\w.-]+ *$/m, `model: ${agentModel}`)) : buf);
+  // Only the frontmatter's own model line is touched; a file without one is left as it is.
+  const pinModel = (rel, buf) => {
+    if (!agentModel || !/^claude\/agents\/[^/]+\.md$/.test(rel)) return buf;
+    const t = buf.toString('utf8'), fm = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(t);
+    if (!fm) return buf;
+    const head = fm[0].replace(/^model:[^\r\n]*$/m, `model: ${agentModel}`);
+    return Buffer.from(head + t.slice(fm[0].length));
+  };
   for (const rel of relList) {
     const base = path.posix.basename(rel);
     if (base === '.DS_Store') continue;

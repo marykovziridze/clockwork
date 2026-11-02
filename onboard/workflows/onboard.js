@@ -211,7 +211,7 @@ Sources: ${JSON.stringify(j.sources)} → targets: ${JSON.stringify(j.targets)}.
 Run: ${OB} coverage "${S}" --json. Return exit (its exit code), required, unmapped (the count), problems (every problem verbatim, then the first 40 unmapped lines), last (its last line).`,
     { label, phase: 'Condense', schema: COVCHECK, model: M('sonnet'), effort: 'low' })
     const semantic = (label) => agent(`${READONLY}
-You are a FRESH design-coverage checker: you did not condense. Read "${REPORTS}/design-coverage.md", "${S}/.claude/rules/design-system.md", "## Confirmed Decisions" in "${S}/${REG}/CLIENT.md", and each old design file in the before-copy "${WD}/pristine/". For EVERY coverage line:
+You are a FRESH design-coverage checker: you did not condense. Read "${REPORTS}/design-coverage.md", "${S}/.claude/rules/design-system.md", "## Confirmed Decisions" in "${S}/${REG}/CLIENT.md"${SOLO ? ` (solo mode: "## Decisions" in "${S}/${REG}/DECISIONS.md")` : ''}, and each old design file in the before-copy "${WD}/pristine/". For EVERY coverage line:
 - a row ID: the row says the same as its old line(s): same number, unit, scope, condition, exception and strength ("must" is not "should", "never" is not "avoid"). Anything dropped or weakened is a mismatch.
 - retired: the proof really reverses that line and is later, or names who decided and when; otherwise a mismatch.
 - kept: verbatim and still binding; nothing to judge.
@@ -295,7 +295,8 @@ Left out by condense: ${JSON.stringify(leftOut)}`,
 - decision → OPEN-ASKS (prefix A, section "## Open", title "Still decided? <summary> (from <path>:<line>)", status "⬜ OPEN"). ONLY when the quoted text itself names who ratified it AND when: CLIENT "## Confirmed Decisions" (prefix CD, status "✅ VERIFIED", cells "<date> · <who>|<path>:<line>"), and list it in ratified[] with who, when and the quote.
 - design_rule → OPEN-ASKS (prefix A, title "Design rule still current? <summary> (from <path>:<line>)"), never a CD row and never a TASKS row; a rule that is ratified as above → the CD row plus the design-system.md question stays with the user.
 - contact → FACTS "## Facts" row "Client contact" (no prefix); access_location → DOC-MAP line with the location only; open_question and question_for_user → OPEN-ASKS (prefix A, title "Open question from <path>: …"); meeting → MEETING-LOG entry (no prefix) naming the document path, which stays where it is; fact → FACTS line; deadline → CLIENT "## Standing Obligations" line; new scope or a price → routing.md "commercial".
-Every title or cells carries the source as path:line.`
+Every title or cells carries the source as path:line.${SOLO ? `
+SOLO MODE overrides the routes above: a decision or design_rule whose quoted text names the user deciding it (with a date, or inside the project's existing decision log) → DECISIONS.md "## Decisions" (prefix D, status "✅ VERIFIED", cells "<why>|<date>", source path:line), listed in ratified[]; one already in the decision log is SKIPPED (it is already a D row), never re-asked. Any other decision or design_rule → OPEN-ASKS as above. contact → FACTS "## Facts" (a person's role, not "Client contact"); meeting → no row (the document stays, with its DOC-MAP line); deadline → FACTS line; new scope or a price → OPEN-ASKS (prefix A, title "Commercial question: …"). Never CLIENT, CD, C, Q or MEETING-LOG.` : ''}`
   const sweepSet = new Set(map.sweepSources)
   const sweepSrc = inv.sources.filter((s) => sweepSet.has(s.path) && s.reader !== 'not-read')
   const unknownSweep = map.sweepSources.filter((p) => !inv.sources.some((s) => s.path === p))

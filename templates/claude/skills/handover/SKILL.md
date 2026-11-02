@@ -22,8 +22,8 @@ Commit finished work now, by explicit path (a work-in-progress commit is fine). 
 ## 2. Registry rows first
 The handover points at IDs; it does not restate them.
 - Each task you touched: `node "$CLOCKWORK_TOOLS/registry.mjs" status T-<n> "<marker> <one evidence line>"` or `append T-<n> --text "…"`.
-- New findings, owed follow-ups and out-of-scope defects: mint rows now (`mint T`, `mint C`, `mint A`).
-- Verified client-facing work: a `Q` row in APPROVAL-QUEUE.
+- New findings, owed follow-ups and out-of-scope defects: mint rows now (`mint T`, `mint C`, `mint A`; solo mode has no C).
+- Verified client-facing work: a `Q` row in APPROVAL-QUEUE (solo mode: none).
 - Run `node "$CLOCKWORK_TOOLS/registry.mjs" check`; fix what it reports.
 
 ## 3. Write the file

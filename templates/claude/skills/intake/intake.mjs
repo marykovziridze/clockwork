@@ -225,9 +225,11 @@ function project() {
   const regDir = cfg.registryDir || '.claude';
   const reg = (f) => (f.includes('/') ? path.join(root, f) : path.join(root, regDir, f));
   const read = (p) => (exists(p) ? readUtf8(p) : '');
-  // Solo mode (D17) ships no MEETING-LOG: the meeting folder's manifest.json is then the only ingest record.
+  // Solo mode (D17) ships no MEETING-LOG registry: the ingest record is then PM/INTAKE-LOG.md, a plain log (no IDs)
+  // that only this tool appends to. It carries each source hash, so a repeat is caught even after a folder moves.
   const noLog = cfg.mode === 'solo' && !exists(reg('MEETING-LOG.md'));
-  return { root, arg, reg, read, noLog, sectionExists: (f, s) => read(reg(f)).split('\n').some((l) => l.trim() === s.trim()) };
+  const logs = noLog ? ['PM/INTAKE-LOG.md'] : ['MEETING-LOG.md', 'MEETING-LOG-ARCHIVE.md'];
+  return { root, arg, reg, read, noLog, logs, sectionExists: (f, s) => read(reg(f)).split('\n').some((l) => l.trim() === s.trim()) };
 }
 const loadJSON = (p) => { const text = readUtf8(p); try { return JSON.parse(text); } catch (e) { refuse(`${p}: ${e.message}`); } };
 const schema = () => loadJSON(path.join(HERE, 'item.schema.json'));
@@ -240,7 +242,7 @@ function routesOrRefuse() {
 // Ingested = routed: the MEETING-LOG carries the hash, or its folder has a manifest.json (apply ran). A saved source
 // with neither is a session that stopped between steps: { resume } says where to pick it up.
 function findIngested(P, hash) {
-  for (const f of ['MEETING-LOG.md', 'MEETING-LOG-ARCHIVE.md']) {
+  for (const f of P.logs) {
     let date = '?';
     for (const l of P.read(P.reg(f)).split('\n')) {
       const h = /^###\s+(\d{4}-\d{2}-\d{2})/.exec(l); if (h) date = h[1];
@@ -251,7 +253,7 @@ function findIngested(P, hash) {
   for (const d of exists(dir) ? fs.readdirSync(dir) : []) {
     const sub = path.join(dir, d); if (!fs.statSync(sub).isDirectory()) continue;
     for (const f of fs.readdirSync(sub).filter((x) => /^source(-\d+)?\.md$/.test(x))) {
-      // An older saved source that iCloud offloaded is skipped, never read; the MEETING-LOG hash above still catches a repeat.
+      // An older saved source that iCloud offloaded is skipped, never read; the log hash above (MEETING-LOG, or PM/INTAKE-LOG.md in solo mode) still catches a repeat.
       if (offloadState(path.join(sub, f)) === 'offloaded') { console.error(`NOTE ${offloadNote(path.join(sub, f))} (needed only to resume an unfinished intake of that source)`); continue; } // stderr: stdout's first line stays the JSON
       const head = splitSource(fs.readFileSync(path.join(sub, f), 'utf8')).header;
       if (!head.includes(hash)) continue;
@@ -376,9 +378,14 @@ const CMD = {
       save();
     }
     save();
-    const logText = P.read(P.reg('MEETING-LOG.md')) + P.read(P.reg('MEETING-LOG-ARCHIVE.md'));
-    if (P.noLog) say('solo mode: no MEETING-LOG; manifest.json in this folder is the ingest record');
-    else if (logText.includes(m.hash)) say('MEETING-LOG already has this source');
+    const logText = P.logs.map((f) => P.read(P.reg(f))).join('\n');
+    if (logText.includes(m.hash)) say(`${P.logs[0]} already has this source`);
+    else if (P.noLog) {
+      const lf = P.reg(P.logs[0]); fs.mkdirSync(path.dirname(lf), { recursive: true });
+      const cur = P.read(lf) || '# INTAKE-LOG: every source intake routed (solo mode, written only by intake.mjs)\n';
+      fs.writeFileSync(lf, `${cur.replace(/\n*$/, '\n')}\n${meetingLogEntry(m)}\n`);
+      say(P.read(lf).includes(m.hash) ? `${P.logs[0]} entry written` : `ERR ${P.logs[0]} entry not written; add it by hand:\n${meetingLogEntry(m)}`);
+    }
     else {
       const w = run(['line', 'MEETING-LOG.md', '--section', '## Log', '--text', '\n' + meetingLogEntry(m)]);
       say(w.ok ? 'MEETING-LOG entry written at the end of ## Log' : `ERR MEETING-LOG entry not written (${last(w.out)}); add it by hand:\n${meetingLogEntry(m)}`);
@@ -417,8 +424,8 @@ const CMD = {
       } else if (it.state === 'landed') { if (!P.read(P.reg(it.file)).includes(it.line)) fails.push(`#${it.n} line no longer in ${it.file}`); }
       else if (['to-mint', 'to-edit', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
     }
-    const logs = P.read(P.reg('MEETING-LOG.md')) + P.read(P.reg('MEETING-LOG-ARCHIVE.md'));
-    if (!P.noLog && !logs.includes(m.hash)) fails.push(`MEETING-LOG has no entry with ${m.hash}`);
+    const logs = P.logs.map((f) => P.read(P.reg(f))).join('\n');
+    if (!logs.includes(m.hash)) fails.push(`${P.logs[0]} has no entry with ${m.hash}`);
     const disp = path.join(path.dirname(manPath), 'dispatch.md');
     const dtext = exists(disp) ? readUtf8(disp) : (fails.push('dispatch.md missing'), '');
     for (const it of m.items.filter((x) => x.id)) if (!dtext.includes(it.id)) fails.push(`dispatch.md does not list ${it.id}`);
