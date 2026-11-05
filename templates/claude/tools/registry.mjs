@@ -16,6 +16,8 @@
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
+//   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
+//        overwritten) and leaves "· history reports/T-12-history.md"; status/append over rowBudget name this command
 // Exit 0 ok · 1 refused/invalid · 2 crash. Last stdout line: "OK <ID>" or "ERR <reason>".
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,6 +70,7 @@ const LEGACY_SEP_RE = /^(?:·|,|\/|&|\+|\band\b)[\s*`]*(?:next[ -]?free(?:\s+IDs
 const LOCK_STALE_MS = 60_000;
 // ✅ VERIFIED on a task needs a fresh verifier's evidence: a report path, a commit sha or a URL (AGENTS.md hard rule 8).
 const EVIDENCE_RE = /https?:\/\/\S+|\b[0-9a-f]{7,40}\b|[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/i;
+const HISTORY_FILE_RE = /(?:^|\/)[A-Z]+-\d+-history\.md$/;
 
 // ---------- small helpers ----------
 const exists = (p) => fs.existsSync(p);
@@ -330,11 +333,12 @@ function bumpLastUpdated(lines, headerEnd) {
     if (/\*\*Last updated:\*\*\s*\d{4}-\d{2}-\d{2}/.test(lines[i])) { lines[i] = lines[i].replace(/(\*\*Last updated:\*\*\s*)\d{4}-\d{2}-\d{2}/, `$1${today()}`); return; }
   }
 }
-function budgetCheck(ctx, id, before, after) {
+// `hint` (status and append): what to run instead, worked out by editStatus from what compact would leave.
+function budgetCheck(ctx, id, before, after, hint = '') {
   const b = ctx.cfg.rowBudget, n = chars(after);
   if (n <= b) return;
-  if (before !== null && chars(before) > b) { say(`WARN: ${id} row is ${n} chars (rowBudget ${b}); move detail to reports/${id}-<slug>.md and link it`); return; }
-  refuse(`${id} row would be ${n} chars (rowBudget ${b}); put the detail in reports/${id}-<slug>.md and link it`);
+  if (before !== null && chars(before) > b) { say(`WARN: ${id} row is ${n} chars (rowBudget ${b}); ${hint || `move detail to reports/${id}-<slug>.md and link it`}`); return; }
+  refuse(`${id} row would be ${n} chars (rowBudget ${b}); ${hint || `put the detail in reports/${id}-<slug>.md and link it`}`);
 }
 
 function branchCheck(ctx, prefix, num, id, claim) {
@@ -439,20 +443,111 @@ function findRow(ctx, a) {
   return { live, row: rows[0], id: rows[0].id };
 }
 
+// The row with its status cell replaced; every other cell byte-identical.
+function withStatus(text, cell, next) {
+  const lead = cell.text.match(/^\s*/)[0], trail = cell.text.match(/\s*$/)[0];
+  const line = text.replace(/\s+$/, '');
+  return line.slice(0, cell.s) + lead + next + (trail || (cell.e < line.length ? ' ' : '')) + line.slice(cell.e);
+}
+const toolCmd = (ctx) => `node "${path.join(ctx.root, '.claude', 'tools', 'registry.mjs')}"`;
 function editStatus(ctx, a, change) {
   return locked(ctx, () => {
     const { live, row, id } = findRow(ctx, a);
     const cell = statusOf(row.text);
     if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
-    const lead = cell.text.match(/^\s*/)[0], trail = cell.text.match(/\s*$/)[0];
-    const next = change(cell.text.trim());
-    const line = row.text.replace(/\s+$/, '');
-    const newLine = line.slice(0, cell.s) + lead + next + (trail || (cell.e < line.length ? ' ' : '')) + line.slice(cell.e);
-    budgetCheck(ctx, id, row.text, newLine);
+    const newLine = withStatus(row.text, cell, change(cell.text.trim()));
+    if (chars(newLine) > ctx.cfg.rowBudget) {
+      // Over budget: say whether compact makes room, so the caller runs one exact command instead of hand-editing.
+      const plan = planCompact(cell.text.trim(), 1, historyPointer(id));
+      let fits = false;
+      try { fits = plan.moved.length > 0 && chars(withStatus(row.text, cell, change(plan.status))) <= ctx.cfg.rowBudget; } catch { /* change refused on the compacted text */ }
+      budgetCheck(ctx, id, row.text, newLine, fits
+        ? `run ${toolCmd(ctx)} compact ${id} (moves the older status text to ${ctx.cfg.registryDir}/reports/${id}-history.md), then run this command again`
+        : `${plan.moved.length ? `even after compact ${id} it would not fit; ` : ''}shorten the text: put the detail in reports/${id}-<slug>.md and link it`);
+    }
     live.p.lines[row.line] = newLine;
     writeChecked(live, live.p.lines.join('\n'));
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
     if (after.length !== 1 || after[0].text !== newLine) throw new Error(`${live.name}: verify after write failed for ${id}`);
+    return id;
+  });
+}
+
+// ---------- compact: move a row's older status text to reports/<ID>-history.md (decision D-32 in the project that asked) ----------
+// Why: status and append only ever add to the status cell, so a long-running row reaches rowBudget and then no status
+// can be written, not even ✅ VERIFIED. Rows are written only by this tool, so the tool has to make the room.
+// THE segment rule: the status cell splits on " · " (space, U+00B7, space). append writes that separator, and so do
+// mint (before "opened YYYY-MM-DD") and status on a cell with no marker. status on a cell WITH a marker writes no
+// separator: the new marker and text are glued to the text that followed the old marker, so they share one segment.
+// Segment 1 opens with the current marker. --keep N keeps the first N segments (default 1). Always kept, wherever
+// they stand: a bare "opened YYYY-MM-DD" or "due YYYY-MM-DD" (the doctor ages rows by them) and the history pointer.
+// Everything else moves, verbatim, in row order. A " · " typed inside one note also splits it; nothing is lost either way.
+const SEG_SEP = ' · ';
+const STAMP_RE = /^(?:opened|due):?\s*20\d\d-[01]\d-[0-3]\d$/i;
+const historyPointer = (id) => `history reports/${id}-history.md`;
+function planCompact(status, keep, pointer) {
+  const segs = status.split(SEG_SEP);
+  const kept = [], moved = [];
+  segs.forEach((s, i) => ((i < keep || STAMP_RE.test(s.trim()) || s.trim() === pointer) ? kept : moved).push(s));
+  if (moved.length && !kept.some((s) => s.trim() === pointer)) kept.push(pointer);
+  return { segs, kept, moved, status: kept.join(SEG_SEP) };
+}
+function cmdCompact(ctx, a) {
+  const keep = a.keep === undefined ? 1 : Number(a.keep);
+  if (!Number.isInteger(keep) || keep < 1) refuse('--keep takes a whole number, 1 or more (how many leading status segments stay in the row)');
+  return locked(ctx, () => {
+    const { live, row, id } = findRow(ctx, a);
+    const cell = statusOf(row.text);
+    if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
+    const status = cell.text.trim(), pointer = historyPointer(id);
+    const plan = planCompact(status, keep, pointer);
+    if (!plan.moved.length) return `${id} (nothing to compact: ${plan.segs.length} status segment(s), ${chars(row.text)} chars)`;
+    // A ✅ VERIFIED task row keeps its evidence in the row: the pointer must never stand in for it (doctor NOEVIDENCE).
+    const keptText = plan.kept.filter((s) => s.trim() !== pointer).join(SEG_SEP);
+    const isTasks = !!ctx.cfg.idPrefixes.T && live.name === ctx.cfg.idPrefixes.T;
+    if (isTasks && classify(status) === 'VERIFIED' && !EVIDENCE_RE.test(keptText.replace(LEAD_RE, '')))
+      refuse(`${id} is ✅ VERIFIED and its evidence is not in the first ${keep} status segment(s); compact with a larger --keep so the evidence stays in the row`);
+    const newLine = withStatus(row.text, cell, plan.status);
+    if (chars(newLine) >= chars(row.text)) refuse(`${id}: compacting with --keep ${keep} would not shorten the row (${chars(row.text)} → ${chars(newLine)} chars)`);
+    // Nothing lost: every segment is either still in the row or in the moved list, in order.
+    const added = plan.segs.some((s) => s.trim() === pointer) ? 0 : 1;
+    if (plan.kept.length + plan.moved.length !== plan.segs.length + added) throw new Error(`${id}: segment count mismatch while compacting`);
+
+    const dir = path.join(ctx.root, ctx.cfg.registryDir, 'reports');
+    fs.mkdirSync(dir, { recursive: true });
+    const hfile = path.join(dir, `${id}-history.md`), hname = path.relative(ctx.root, hfile);
+    let old = null, hstat = null;
+    if (exists(hfile)) {
+      mustBeLocal(hfile);
+      hstat = fs.statSync(hfile); old = fs.readFileSync(hfile, 'utf8');
+      const st2 = fs.statSync(hfile);
+      if (st2.mtimeMs !== hstat.mtimeMs || st2.size !== hstat.size) throw new Conflict(`${hname} changed while it was being read`);
+    }
+    const body = [row.text, ...plan.moved].join('\n');
+    const fence = '`'.repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    const block = `\n## ${stampNow().replace(/-(\d\d)(\d\d)$/, ' $1:$2')}, compact ${id} in ${live.name} (kept ${keep} segment${keep === 1 ? '' : 's'})\n\n`
+      + `Moved out of the status cell, verbatim, one segment per line, in row order:\n\n${fence}text\n${plan.moved.join('\n')}\n${fence}\n\n`
+      + `The whole row before compaction, verbatim:\n\n${fence}text\n${row.text}\n${fence}\n`;
+    const base = old ?? `# ${id} status history\n\nStatus text moved out of the ${id} row in ${live.name} by \`registry.mjs compact\`, verbatim. Append-only: each compaction adds a dated section.\n`;
+    const content = base + (base.endsWith('\n') ? '' : '\n') + block;
+    const hreg = { file: hfile, name: hname, stat: hstat, text: old };
+    writeChecked(hreg, content);
+    try {
+      live.p.lines[row.line] = newLine;
+      writeChecked(live, live.p.lines.join('\n'));
+    } catch (e) {
+      // The row was not written: take the history section back out, so a retry does not add it twice.
+      if (old === null) fs.rmSync(hfile, { force: true }); else fs.writeFileSync(hfile, old);
+      throw e;
+    }
+    const reHist = fs.readFileSync(hfile, 'utf8');
+    if ((old !== null && !reHist.startsWith(old)) || !reHist.includes(row.text) || plan.moved.some((s) => !reHist.includes(s)))
+      throw new Error(`${hname}: verify after write failed (earlier history kept, row and moved text present)`);
+    const after = live.p.rows.filter((r) => r.key === row.key && r.full);
+    if (after.length !== 1 || after[0].text !== newLine) throw new Error(`${live.name}: verify after write failed for ${id}`);
+    const open = plan.moved.filter((s) => LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s));
+    if (open.length) say(`NOTICE: ${open.length} moved segment(s) named open work (owed, awaiting, a look …); if any is still open, append it again: ${open.map((s) => `"${s.slice(0, 60)}${chars(s) > 60 ? '…' : ''}"`).join(', ')}`);
+    say(`compact ${id}: ${chars(row.text)} → ${chars(newLine)} chars; ${plan.moved.length} segment(s) moved to ${hname}`);
     return id;
   });
 }
@@ -470,11 +565,12 @@ function evidenceFound(ctx, text) {
   const paths = [...text.matchAll(/[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/gi)].map((m) => m[0]);
   const shas = [...paths.reduce((t, p) => t.split(p).join(' '), text).matchAll(/\b[0-9a-f]{7,40}\b/gi)].map((m) => m[0]);
   const bases = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()];
-  if (paths.some((p) => bases.some((b) => exists(path.resolve(b, p))))) return { ok: true };
+  // The file compact writes (reports/<ID>-history.md) exists for every compacted row; it is never a verifier's evidence.
+  if (paths.some((p) => !HISTORY_FILE_RE.test(p) && bases.some((b) => exists(path.resolve(b, p))))) return { ok: true };
   let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
   if (shas.length && !repo) return { ok: true };
   for (const x of shas) { try { git(ctx.root, ['cat-file', '-e', `${x}^{commit}`]); return { ok: true }; } catch { /* not a commit here */ } }
-  return { ok: false, tried: [...paths, ...shas] };
+  return { ok: false, tried: [...paths.map((p) => (HISTORY_FILE_RE.test(p) ? `${p} (compact's history file, not evidence)` : p)), ...shas] };
 }
 function cmdStatus(ctx, a) {
   const next = normStatus(a._[2] || '');
@@ -873,7 +969,7 @@ function cmdClaims(ctx) {
 
 // ---------- main ----------
 const COMMANDS = { mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
-  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe };
+  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
 function main() {
   const ctx = { lock: null };
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
