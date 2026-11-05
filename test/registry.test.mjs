@@ -529,6 +529,15 @@ test('offloaded clockwork.json (faked): the tool refuses before reading anything
 const hist = (root, id) => path.join(root, '.claude', 'reports', `${id}-history.md`);
 const rowOf = (root, id) => fs.readFileSync(tasks(root), 'utf8').split('\n').find((l) => l.startsWith(`| ${id} |`));
 const LONG = ['round 1 builder note '.repeat(20).trim(), 'fresh verifier BLOCK 2026-10-02 '.repeat(12).trim(), 'fix round abc1234 '.repeat(15).trim()];
+// Paste the command an over-budget refusal names into a shell started OUTSIDE the project, as a session would.
+// The tool is installed at <root>/.claude/tools/registry.mjs in a real project, so it is copied there first.
+function pasteHint(root, errLine) {
+  const cmd = /`([^`]+)`/.exec(errLine)?.[1];
+  assert.ok(cmd, `no command in: ${errLine}`);
+  fs.mkdirSync(path.join(root, '.claude', 'tools'), { recursive: true });
+  fs.copyFileSync(TOOL, path.join(root, '.claude', 'tools', 'registry.mjs'));
+  return spawnSync('/bin/sh', ['-c', cmd], { cwd: os.tmpdir(), env: ENV, encoding: 'utf8' });
+}
 
 test('compact: a long row keeps ID, title, other cells, the current status and its opened date; the rest moves verbatim', () => {
   const status = `🔧 BUILT round 3 abc1234 · ${LONG[0]} · opened 2026-10-01 · ${LONG[1]} · ${LONG[2]}`;
@@ -536,7 +545,7 @@ test('compact: a long row keeps ID, title, other cells, the current status and i
   const before = rowOf(root, 'T-2');
   const r = run(root, ['compact', 'T-2']);
   assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK T-2');
-  assert.equal(rowOf(root, 'T-2'), '| T-2 | second \\| piped | closes when x | 🔧 BUILT round 3 abc1234 · opened 2026-10-01 · history reports/T-2-history.md |');
+  assert.equal(rowOf(root, 'T-2'), '| T-2 | second \\| piped | closes when x | 🔧 BUILT round 3 abc1234 · opened 2026-10-01 · history reports/T-2-history.md (latest 2026-10-02) |');
   assert.equal(rowOf(root, 'T-1'), '| T-1 | first | ⬜ OPEN |', 'other rows untouched');
   const h = fs.readFileSync(hist(root, 'T-2'), 'utf8');
   assert.match(h, /^# T-2 status history\n/);
@@ -565,7 +574,7 @@ test('compact twice adds nothing; a later compaction appends a new section and n
   const twice = fs.readFileSync(hist(root, 'T-1'), 'utf8');
   assert.ok(twice.startsWith(once), 'second compaction appends after the first');
   assert.equal(twice.match(/^## .*compact T-1/gm).length, 2);
-  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT x · history reports/T-1-history.md |', 'one pointer, never two');
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT x · history reports/T-1-history.md (latest 2026-10-02) |', 'one pointer, never two, still carrying the latest moved date');
 });
 
 test('compact refuses an unknown ID, a pointer row and a bad --keep, and writes nothing', () => {
@@ -588,15 +597,20 @@ test('status over rowBudget names the exact compact command; after compact the s
   const before = sha(tasks(root));
   const full = run(root, ['status', 'T-2', verified]);
   assert.equal(full.code, 1, full.out);
-  assert.match(full.last, /T-2 row would be \d+ chars \(rowBudget 1500\); run node ".+registry\.mjs" compact T-2 .*then run this command again/);
+  assert.match(full.last, /T-2 row would be \d+ chars \(rowBudget 1500\); run `cd '.+' && node '.+\/\.claude\/tools\/registry\.mjs' compact T-2` .*then run this command again/);
   const app = run(root, ['append', 'T-2', '--text', 'x'.repeat(200)]);
   assert.equal(app.code, 1); assert.match(app.last, /compact T-2/);
   assert.equal(sha(tasks(root)), before, 'refusals write nothing');
-  assert.equal(run(root, ['compact', 'T-2']).last, 'OK T-2');
+  const pasted = pasteHint(root, full.last);
+  assert.equal(pasted.status, 0, pasted.stdout + pasted.stderr); assert.match(pasted.stdout, /OK T-2\n$/);
   const ghost = run(root, ['status', 'T-2', verified.replace('T-2-verify.md', 'T-2-missing.md')]);
   assert.equal(ghost.code, 1, 'compact does not weaken the evidence check'); assert.match(ghost.last, /evidence not found: reports\/T-2-missing\.md/);
   const hp = run(root, ['status', 'T-2', '✅ VERIFIED history reports/T-2-history.md']);
-  assert.equal(hp.code, 1, 'the history file compact wrote is not verifier evidence'); assert.match(hp.last, /evidence not found: reports\/T-2-history\.md/);
+  assert.equal(hp.code, 1, 'the history file compact wrote is not verifier evidence');
+  assert.match(hp.last, /evidence refused: reports\/T-2-history\.md is a status history file that registry\.mjs compact writes/); assert.doesNotMatch(hp.last, /no such file/);
+  for (const v of ['reports/T-2-HISTORY.md', 'reports/t-2-history.MD', '.claude/reports/T-2-History.md']) {
+    const r = run(root, ['status', 'T-2', `✅ VERIFIED ${v}`]); assert.equal(r.code, 1, `${v}: ${r.last}`);
+  }
   const ok = run(root, ['status', 'T-2', verified]);
   assert.equal(ok.code, 0, ok.out);
   assert.equal(rowOf(root, 'T-2'), `| T-2 | b | closes when x | ${verified} 1a2b3c4 · opened 2026-10-01 · history reports/T-2-history.md |`);
@@ -626,8 +640,97 @@ test('compact from inside a git worktree writes the MAIN copy and the main repor
   const r = run(path.join(wt, '.claude'), ['compact', 'T-1']);
   assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK T-1');
   assert.match(r.out, /registry writes go to the main copy/);
-  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT · history reports/T-1-history.md |');
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT · history reports/T-1-history.md (latest 2026-10-02) |');
   assert.ok(fs.readFileSync(hist(root, 'T-1'), 'utf8').includes(LONG[1]));
   assert.equal(sha(wtTasks), wtBefore, 'worktree copy untouched');
   assert.ok(!fs.existsSync(hist(wt, 'T-1')), 'no history file in the worktree');
+});
+
+test('over-budget hint on a ✅ VERIFIED row with its evidence in segment 2 names the --keep that works; pasted from outside the project it runs', () => {
+  const root = project({ rows: [`| T-1 | a | ✅ VERIFIED · reports/T-1-verify.md PASS · ${'later note '.repeat(120).trim()} |`] });
+  const r = run(root, ['append', 'T-1', '--text', 'z'.repeat(200)]);
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /compact T-1 --keep 2`/);
+  const pasted = pasteHint(root, r.last);
+  assert.equal(pasted.status, 0, pasted.stdout + pasted.stderr); assert.match(pasted.stdout, /OK T-1\n$/);
+  assert.equal(run(root, ['append', 'T-1', '--text', 'z'.repeat(200)]).code, 0, 'the same append then fits');
+  assert.match(rowOf(root, 'T-1'), /^\| T-1 \| a \| ✅ VERIFIED · reports\/T-1-verify\.md PASS · history reports\/T-1-history\.md · z{200} \|$/);
+});
+
+const UNIQUE = 'UNIQUE-OLD-TEXT '.repeat(10).trim();
+test('a registry write that fails AFTER the new TASKS.md was swapped in keeps the history section: the moved text is never lost', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_REGISTRY_FAULT: 'compact-after-swap' });
+  assert.equal(r.code, 2, r.out); assert.match(r.out, /injected fault after TASKS\.md was swapped in/);
+  assert.match(r.out, /NOTICE: \.claude\/reports\/T-1-history\.md keeps its new section/);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT seg1 · history reports/T-1-history.md |', 'the swapped-in row is on disk');
+  assert.ok(fs.existsSync(hist(root, 'T-1')), 'history file kept');
+  assert.ok(fs.readFileSync(hist(root, 'T-1'), 'utf8').includes(UNIQUE), 'the moved text is in the history file');
+});
+
+test('a registry write that fails BEFORE the swap takes the new section back out (the old row still holds the text), byte for byte', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`, `| T-2 | b | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const before = sha(tasks(root));
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_REGISTRY_FAULT: 'compact-before-swap' });
+  assert.equal(r.code, 2, r.out); assert.match(r.out, /injected fault before writing TASKS\.md/);
+  assert.equal(sha(tasks(root)), before, 'registry unchanged');
+  assert.ok(!fs.existsSync(hist(root, 'T-1')), 'a history file that did not exist before is gone again');
+  const prior = '# T-2 notes\nkept as they were\n';
+  fs.writeFileSync(hist(root, 'T-2'), prior);
+  assert.equal(run(root, ['compact', 'T-2'], { CLOCKWORK_REGISTRY_FAULT: 'compact-before-swap' }).code, 2);
+  assert.equal(fs.readFileSync(hist(root, 'T-2'), 'utf8'), prior, 'an existing history file is restored exactly');
+  assert.equal(run(root, ['compact', 'T-2']).last, 'OK T-2', 'control: works without the fault');
+});
+
+test('compact takes the registry lock: while another process holds it, compact waits, then refuses and writes nothing', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
+  fs.mkdirSync(lock, { recursive: true });
+  fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'held-by-test', cmd: 'test', since: new Date().toISOString() }));
+  const before = sha(tasks(root));
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /registry lock busy/);
+  assert.equal(sha(tasks(root)), before);
+  assert.ok(!fs.existsSync(hist(root, 'T-1')), 'no history written without the lock');
+  fs.rmSync(lock, { recursive: true });
+  assert.equal(run(root, ['compact', 'T-1']).last, 'OK T-1');
+});
+
+test('compact and append in parallel on one row: no text lost in 8 rounds', async () => {
+  const root = project({ rows: ['| T-1 | a | 🔧 BUILT start |'] });
+  const seen = [];
+  for (let i = 0; i < 8; i++) {
+    const add = [`old-A-${i} `.repeat(8).trim(), `old-B-${i} `.repeat(8).trim()];
+    for (const t of add) assert.equal(run(root, ['append', 'T-1', '--text', t]).code, 0);
+    const news = [`new-1-${i} `.repeat(8).trim(), `new-2-${i} `.repeat(8).trim()];
+    const out = await Promise.all([runAsync(root, ['compact', 'T-1']), runAsync(root, ['append', 'T-1', '--text', news[0]]), runAsync(root, ['compact', 'T-1']), runAsync(root, ['append', 'T-1', '--text', news[1]])]);
+    for (const o of out) assert.ok(o.code === 0 || (o.code === 1 && /would not shorten/.test(o.last)), o.out);
+    seen.push(...add, ...news);
+    const all = fs.readFileSync(tasks(root), 'utf8') + (fs.existsSync(hist(root, 'T-1')) ? fs.readFileSync(hist(root, 'T-1'), 'utf8') : '');
+    for (const t of seen) assert.ok(all.includes(t), `round ${i}: lost "${t}"`);
+  }
+  assert.equal(run(root, ['check']).code, 0);
+});
+
+test('compact keeps every date the doctor reads: BUILT age, a BUILT row whose only date moves, and due inside a longer note', () => {
+  const DOCTOR = path.resolve(path.dirname(TOOL), '..', 'hooks', 'clockwork-doctor.mjs');
+  const note = 'x'.repeat(200);
+  const root = project({ counter: 'T-4', rows: [
+    `| T-1 | a | 🔧 BUILT abc1234 · opened 2026-08-01 · checked on 2026-09-10 ${note} · ${note} |`,
+    `| T-2 | b | 🔧 BUILT · ${note} checked 2026-09-05 ${note} |`,
+    `| T-3 | c | ⬜ OPEN · ${note} · ask: due 2026-09-20 for the launch, ${note} |`,
+  ] });
+  const doctor = () => {
+    const env = { ...ENV, CLAUDE_PROJECT_DIR: root, CLOCKWORK_TODAY: '2026-09-30' };
+    const r = spawnSync(process.execPath, [DOCTOR, '--report', '--json'], { cwd: os.tmpdir(), env, encoding: 'utf8', timeout: 30000 });
+    const j = JSON.parse(r.stdout);
+    return JSON.stringify({ w: j.warns.filter((f) => /^(AGE_BUILT|DUE):/.test(f.key)), n: j.notChecked.filter((x) => /BUILT rows/.test(x)) });
+  };
+  const before = doctor();
+  assert.match(before, /AGE_BUILT:T-1/); assert.match(before, /AGE_BUILT:T-2/); assert.match(before, /DUE:T-3/);
+  assert.match(before, /T-1 \(20 d\)/); assert.match(before, /T-2 \(25 d\)/);
+  for (const id of ['T-1', 'T-2', 'T-3']) assert.equal(run(root, ['compact', id]).last, `OK ${id}`);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT abc1234 · opened 2026-08-01 · history reports/T-1-history.md (latest 2026-09-10) |');
+  assert.equal(rowOf(root, 'T-2'), '| T-2 | b | 🔧 BUILT · history reports/T-2-history.md (latest 2026-09-05) |');
+  assert.equal(rowOf(root, 'T-3'), `| T-3 | c | ⬜ OPEN · ask: due 2026-09-20 for the launch, ${note} · history reports/T-3-history.md |`);
+  assert.equal(doctor(), before, 'the doctor reads the same ages, due dates and undated counts after compact');
 });
