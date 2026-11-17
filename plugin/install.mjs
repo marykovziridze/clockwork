@@ -31,6 +31,11 @@ const MANIFEST = '.claude/.clockwork-manifest.json';
 // wrote and nobody changed. An edited one: 'move' = backed up first, then removed (it must go: a project skill named
 // verify is run by Claude Code before every commit, https://code.claude.com/docs/en/skills "Run your checks before
 // each commit", read 2026-11-17); 'keep' = left in place and named. A file the manifest does not list is never touched.
+// Permission rules an earlier kit build added and this one does not ship. An upgrade removes each one the manifest
+// says the kit added (the user's own rules with the same text stay). The Read(.env) denies were on the branch only:
+// they blocked the user's own reads and edits of env files and overrode their hooks (verify-g3 N6); the extractor's
+// protection is its own tool list.
+const RETIRED_PERMS = { '.claude/settings.json': { deny: ['Read(.env)', 'Read(.env.*)', 'Read(!.env.example)', 'Read(!.env.sample)', 'Read(!.env.template)'] } };
 const RETIRED = {
   '.claude/skills/verify/SKILL.md': { why: 'renamed to .claude/skills/verify-task/ (Claude Code runs a project skill named verify before every commit)', edited: 'move' },
   '.claude/skills/verify/craft-audit.md': { why: 'moved to .claude/skills/verify-task/', edited: 'move' },
@@ -547,8 +552,18 @@ function main() {
       try { cur = readJson(d); } catch (e) { plan.push({ action: 'conflict', dest: c.dest, note: `not valid JSON (${e.message}) — fix by hand, then re-run` }); continue; }
       const { out, added, updated, differs, perms } = mergeSettings(cur, JSON.parse(buf.toString('utf8')), hookHistory[c.codex ? 'codex' : 'settings'] || []);
       notices.push(...differs.map((x) => `${path.posix.basename(c.dest)}: ${x}`));
-      const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : ''].filter(Boolean).join('; ');
-      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms });
+      const dropped = [];
+      for (const [pk, rules] of Object.entries(RETIRED_PERMS[c.dest] || {})) {
+        const ours = manifest?.permissions?.[c.dest]?.[pk] || [];
+        if (!Array.isArray(out.permissions?.[pk])) continue;
+        const keep = out.permissions[pk].filter((r) => !(rules.includes(r) && ours.includes(r)));
+        if (keep.length === out.permissions[pk].length) continue;
+        dropped.push(...out.permissions[pk].filter((r) => !keep.includes(r)).map((r) => [pk, r]));
+        if (keep.length) out.permissions[pk] = keep; else delete out.permissions[pk];
+      }
+      if (out.permissions && !Object.keys(out.permissions).length) delete out.permissions;
+      const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : '', dropped.length ? `removes the kit's ${dropped.map(([, r]) => r).join(', ')} (no longer shipped)` : ''].filter(Boolean).join('; ');
+      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms, droppedPerms: dropped });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
       if (c.dest !== '.worktreeinclude') { /* only .worktreeinclude has the env opt-in */ } else if (worktreeEnv) buf = Buffer.from(`${buf.toString('utf8').replace(/\n?$/, '\n')}# Env files, by opt-in (--worktree-env, D13)\n${WORKTREE_ENV.join('\n')}\n`);
@@ -713,6 +728,7 @@ function main() {
   for (const x of todo) {
     if (x.owned) owned[x.dest] = { hash: textHash(x.write), ...(x.registry ? { registry: true } : {}) };
     if (x.lines?.length) lines[x.dest] = [...new Set([...(lines[x.dest] || []), ...x.lines])];
+    for (const [pk, r] of x.droppedPerms || []) { const l = permissions[x.dest]?.[pk]; if (l) { permissions[x.dest][pk] = l.filter((y) => y !== r); if (!permissions[x.dest][pk].length) delete permissions[x.dest][pk]; if (!Object.keys(permissions[x.dest]).length) delete permissions[x.dest]; } }
     if (x.perms?.length) { permissions[x.dest] ??= {}; for (const [pk, r] of x.perms) permissions[x.dest][pk] = [...new Set([...(permissions[x.dest][pk] || []), r])]; }
   }
   const sortKeys = (obj) => Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
