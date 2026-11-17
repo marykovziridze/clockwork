@@ -15,7 +15,7 @@ No outcome ends a session as prose only: it leaves as a row with an ID, a FACTS 
 | Defect outside the current task | TASKS, its own row | mint T, report it |
 | Launch-day switch (DEV endpoint, mail recipient, noindex) | TASKS, own row next to the cutover | mint T |
 | Client-facing work verified | APPROVAL-QUEUE | mint Q |
-| Client approves | CD row; close the Q row | mint CD |
+| Client approves | CD row; once the user confirms, close the Q row | mint CD |
 | Detail too long for a row | reports/, linked from the row | |
 | Client files and media | DOC-MAP location; media never in git | |
 | Writing to the client | draft → `pre-send` skill → the user sends | |

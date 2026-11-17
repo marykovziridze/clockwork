@@ -154,7 +154,7 @@
             "preview",
             "ship"
           ],
-          "description": "Tasks: preview (visual or placement; waits for the user's look) or ship (backend, content). Left out: preview"
+          "description": "Tasks: preview (visual or placement; waits for the user's look) or ship (backend, content). Left out: preview. A source never sets ship: intake mints preview and asks the user"
         },
         "fact_key": {
           "type": "string",
@@ -213,6 +213,10 @@
             },
             "additionalProperties": false
           }
+        },
+        "conflicts_checked": {
+          "type": "boolean",
+          "description": "true only when the contradiction check ran on this item. Missing or false: a decision, fact, deadline, design rule or approval is held for the user, because an empty conflicts list then proves nothing"
         },
         "feedback_class": {
           "type": "string",

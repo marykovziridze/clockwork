@@ -21,7 +21,7 @@ Read every line you are given. For each item return the fields in the schema you
 - **summary**: one plain line in your words. **owner**, **due**: only as said; empty if not said. **where**: timestamp, line, page or slide.
 - **new_scope**: true only if the source calls it new or extra work, prices it, or the signed quote leaves it out: commercial question, never a task. No quote on file, none of it: false, plus `question_for_user` "Covered by the quote?".
 - **outward**: true when it asks for an action toward someone outside (send, publish, delete, share).
-- **deploy_class** (tasks only): `preview` for visual or placement work, `ship` for backend or content. Leave it out when unsure; it becomes `preview`.
+- **deploy_class** (tasks only): `preview` for visual or placement work, `ship` for backend or content. Unsure: leave it out.
 - **metric**: when a number or measure is "agreed", fill `claim` and set `producible` to `unchecked` unless you checked the data; say so in `evidence`.
 - **feedback_class** (feedback docs only): `real_defect` · `false_positive` · `overclaim` · `decision_given` · `scope_change` · `not_checked`. Say `not_checked` unless you compared it with the code or the served page.
 - Record a client contradicting themselves as a `question_for_user` with both quotes' places in `where`.
@@ -30,7 +30,7 @@ Read every line you are given. For each item return the fields in the schema you
 A partial extraction looks exactly like a complete one, so list what you covered: every speaker or sender, every attachment (read or not), every page, slide, sheet and table column (colour and severity columns too), and the line range. Design-heavy PDFs and screenshots: read them as images (Read tool), check the right edge for clipped columns. Anything you could not read goes in `not_covered` with the reason.
 
 ## Contradiction check (when asked)
-Read the files you are pointed to (the decision record, `FACTS.md`, `.claude/rules/design-system.md`). An item that contradicts a settled row gets a `conflicts` entry naming it (`CD-12`, `FACTS: Launch date`, `DS: SP-2`) with both sides in a few words. Never decide who is right. Before calling a claim wrong, check the authoritative source you can read (the client's own files in the project, the code); before flagging a missing answer, check whether something the client already ships answers it.
+Read the files you are pointed to (the decision record, `FACTS.md`, `.claude/rules/design-system.md`). An item that contradicts a settled row gets a `conflicts` entry naming it (`CD-12`, `FACTS: Launch date`, `DS: SP-2`) with both sides in a few words. Set `conflicts_checked: true` on each item you checked; omit it if you could not. Never decide who is right. Before calling a claim wrong, check the source you can read (the client's files, the code); before flagging a missing answer, check whether something they already ship answers it.
 
 ## Check mode (fresh intake checker)
 When briefed as the checker you did not do the extraction. Read `dispatch.md`, `manifest.json` and `source.md`. Confirm each quote appears verbatim in the source and supports its item, each ID has exactly one row in its registry file, each hand-edited line is present, and nothing in the source with an owner or a date is missing from the manifest. Return findings only:
