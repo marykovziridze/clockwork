@@ -60,7 +60,9 @@ export const COUNTER_RE = /next free: `([A-Z]+)-(\d+)`/g;
 // 3. A row whose status opens with "✖ VOID — duplicate of …" (what onboarding writes, CONTRACT-ONBOARD §3) is the
 //    same: taken, not a second row, not edited.
 const ID_TOKEN_RE = /(?<![A-Za-z0-9])([A-Z]+)-(\d+)(?!\d)/g;
-const POINTER_RE = /→\s*archived|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md/i;
+// A pointer cell STARTS with the arrow (rotate writes "→ archived <date> (<FILE>)"): a title that merely mentions
+// "→ archived" somewhere ("Move 2019 news → archived section") is a row like any other (cross-check B-12).
+const POINTER_RE = /^\s*(?:→\s*archived|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md)/i;
 const VOID_DUP_RE = /^✖️?\s*VOID\s*[—–-]+\s*duplicate of\b/i;
 // Old counter lines onboarding has not converted yet ("> **Next free: T-31**", "Next free IDs: C-9 · CD-3",
 // "> Next free: **C-9**"). next and check read them; mint refuses until the line is in the format above.
@@ -253,7 +255,9 @@ function lockOwner(lock) { try { return JSON.parse(fs.readFileSync(path.join(loc
 function staleReason(lock) {
   const o = lockOwner(lock);
   if (o && o.host === os.hostname() && Number.isInteger(o.pid)) {
-    try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; }
+    // A holder alive on this machine is never broken, however old its lock (cross-check B-9): a slow git call or a
+    // long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
+    try { process.kill(o.pid, 0); return null; } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; return null; }
   }
   let mt = 0;
   for (const p of [lock, path.join(lock, 'owner.json')]) { try { mt = Math.max(mt, fs.statSync(p).mtimeMs); } catch {} }
@@ -315,9 +319,15 @@ function writeChecked(reg, content, fault = '') {
   // Keep the file's own line endings: a registry checked out with CRLF (Windows) stays CRLF instead of ending up with
   // both kinds after one write (cross-check B-7).
   if (/\r\n/.test(reg.text || '')) content = content.replace(/\r?\n/g, '\r\n');
-  fs.writeFileSync(tmp, content);
-  if (now) fs.chmodSync(tmp, now.mode & 0o777);
-  fs.renameSync(tmp, reg.file);
+  // The temp copy never outlives a failed write (cross-check B-13), and a rename refused for a moment (a virus scanner
+  // or indexer holding the file on Windows: EPERM, EBUSY, EACCES) is tried again a few times before giving up.
+  try {
+    fs.writeFileSync(tmp, content);
+    if (now) fs.chmodSync(tmp, now.mode & 0o777);
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, reg.file); break; } catch (e) { if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; sleep(50 * (i + 1)); }
+    }
+  } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ } }
   if (fault === 'after') throw new Error(`injected fault after ${reg.name} was swapped in`);
   if (fs.readFileSync(reg.file, 'utf8') !== content) throw new Error(`${reg.name}: re-read after write does not match what was written`);
   reg.text = content; reg.stat = fs.statSync(reg.file); reg.p = parse(content);
@@ -461,7 +471,10 @@ function withStatus(text, cell, next) {
 // A command that works pasted from any folder: cd into the main copy (root resolution starts there), then the tool by
 // its absolute path (a relative one fails in a worktree of a project that gitignores .claude/, D13).
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-const compactCmd = (ctx, id, keep) => `cd ${shq(ctx.root)} && node ${shq(path.join(ctx.root, '.claude', 'tools', 'registry.mjs'))} compact ${id}${keep > 1 ? ` --keep ${keep}` : ''}`;
+// From a linked worktree the `cd` is left out (cross-check B-11): Claude Code blocks a command whose working folder is
+// the main checkout, and the tool, given by its absolute path, finds the main copy from the worktree by itself.
+const inLinkedWorktree = (ctx) => { try { return real(git(process.cwd(), ['rev-parse', '--show-toplevel'])) !== real(ctx.root); } catch { return false; } };
+const compactCmd = (ctx, id, keep) => `${inLinkedWorktree(ctx) ? '' : `cd ${shq(ctx.root)} && `}node ${shq(path.join(ctx.root, '.claude', 'tools', 'registry.mjs'))} compact ${id}${keep > 1 ? ` --keep ${keep}` : ''}`;
 function editStatus(ctx, a, change) {
   return locked(ctx, () => {
     const { live, row, id } = findRow(ctx, a);
@@ -514,7 +527,8 @@ function planCompact(status, keep, id) {
   const kept = [], moved = []; let at = -1;
   segs.forEach((s, i) => {
     if (at < 0 && isPointer.test(s.trim())) { at = kept.length; kept.push(s); return; }
-    (i < keep || KEEP_DATE_RE.test(s) ? kept : moved).push(s);
+    // Open work stays in the row (cross-check B-10): rotate holds a ✅ row back by these words in its status cell.
+    (i < keep || KEEP_DATE_RE.test(s) || LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s) ? kept : moved).push(s);
   });
   if (!moved.length) return { segs, kept, moved, status, at, added: 0 };
   const latest = [...moved, at >= 0 ? kept[at] : ''].flatMap((s) => [...s.matchAll(DOCTOR_DATE_RE)].map((m) => m[1])).sort().pop();
@@ -590,8 +604,6 @@ function cmdCompact(ctx, a) {
       throw new Error(`${hname}: verify after write failed (earlier history kept, row and moved text present)`);
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
     if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
-    const open = plan.moved.filter((s) => LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s));
-    if (open.length) say(`NOTICE: ${open.length} moved segment(s) named open work (owed, awaiting, a look …); if any is still open, append it again: ${open.map((s) => `"${s.slice(0, 60)}${chars(s) > 60 ? '…' : ''}"`).join(', ')}`);
     say(`compact ${id}: ${chars(row.text)} → ${chars(newLine)} chars; ${plan.moved.length} segment(s) moved to ${hname}`);
     return id;
   });
@@ -758,6 +770,8 @@ function cmdRotate(ctx, a) {
   return locked(ctx, () => {
     const live = readReg(ctx, name), arch = readReg(ctx, archName, { mustExist: false });
     const archKeys = new Set(arch.p.rows.map((r) => r.key));
+    const archTexts = new Set(arch.p.rows.map((r) => r.text.replace(/\r$/, '')));
+    const repaired = [];
     const recent = new Set();
     for (const pre of new Set(live.p.rows.map((r) => r.prefix))) {
       [...new Set(live.p.rows.filter((r) => r.prefix === pre).map((r) => r.num))].sort((x, y) => y - x).slice(0, keep).forEach((n) => recent.add(keyOf(pre, n)));
@@ -766,16 +780,21 @@ function cmdRotate(ctx, a) {
     for (const r of live.p.rows) {
       const st = statusOf(r.text)?.text || '', cls = classify(st);
       if (cls !== 'VERIFIED' && cls !== 'VOID') continue;
-      if (r.combined || recent.has(r.key) || archKeys.has(r.key) || isStub(r.text) || cellsOf(r.text).length < 3) continue;
+      if (r.combined || isStub(r.text) || cellsOf(r.text).length < 3) continue;
+      // A rotation stopped between its two writes leaves the row in the archive AND in full here (cross-check B-14):
+      // the archive already holds it word for word, so only the stub is written now.
+      if (archKeys.has(r.key)) { if (archTexts.has(r.text.replace(/\r$/, ''))) repaired.push({ ...r, stub: `| ${r.id} | → archived ${today()} (${path.basename(archName)}) | ${cls === 'VOID' ? '✖ VOID' : '✅ VERIFIED'} |` }); continue; }
+      if (recent.has(r.key)) continue;
       if (LIVE_SIGNAL.test(st) || NAMED_LOOK.test(st)) { held.push(r.id); continue; }
       moved.push({ ...r, stub: `| ${r.id} | → archived ${today()} (${path.basename(archName)}) | ${cls === 'VOID' ? '✖ VOID' : '✅ VERIFIED'} |` });
     }
     if (held.length) say(`held back (✅ but status still names open work): ${held.join(', ')}`);
+    if (repaired.length) say(`repair: ${repaired.map((m) => m.id).join(', ')} already in ${path.basename(archName)} word for word (an earlier rotate stopped halfway); only the stub is written`);
     say(`${name}: ${live.p.rows.length} rows · ${moved.length} to archive · newest ${keep} per prefix kept`);
-    if (!moved.length) return 'rotate 0 rows';
-    say(`to archive: ${moved.map((m) => m.id).join(', ')}`);
+    if (!moved.length && !repaired.length) return 'rotate 0 rows';
+    if (moved.length) say(`to archive: ${moved.map((m) => m.id).join(', ')}`);
     const newLiveLines = [...live.p.lines];
-    for (const m of moved) newLiveLines[m.line] = m.stub;
+    for (const m of [...moved, ...repaired]) newLiveLines[m.line] = m.stub;
     const byTable = new Map();
     for (const m of moved) {
       const hdr = m.table >= 0 && m.table + 1 < m.line ? [live.p.lines[m.table], live.p.lines[m.table + 1]] : ['| ID | Row | Status |', '|---|---|---|'];
@@ -784,20 +803,20 @@ function cmdRotate(ctx, a) {
     let block = `\n## Rotated ${today()} from ${path.basename(name)}\n`;
     for (const [hdr, rows] of byTable) block += `\n${hdr}\n${rows.join('\n')}\n`;
     const archBase = arch.text ?? `# ${path.basename(archName, '.md')}\n\nRows moved out of ${path.basename(name)} by registry.mjs rotate, verbatim. Append-only.\n`;
-    let newArch = archBase.replace(/\n*$/, '\n') + block;
+    let newArch = moved.length ? archBase.replace(/\n*$/, '\n') + block : arch.text;
     let newLive = newLiveLines.join('\n');
     if (fault === 'rotate-pre-gate') newArch = newArch.replace(moved[0].text + '\n', '');
-    const pre = gate([live.text, arch.text], [newLive, newArch], moved, newLive, newArch);
+    const pre = gate([live.text, arch.text], [newLive, newArch], [...moved, ...repaired], newLive, newArch);
     if (pre.length) refuse(`integrity gate failed; nothing written: ${pre.join('; ')}`);
-    if (a['dry-run']) return `rotate dry-run ${moved.length} rows`;
+    if (a['dry-run']) return `rotate dry-run ${moved.length} rows${repaired.length ? `, ${repaired.length} repaired` : ''}`;
     const backup = doBackup(ctx, `rotate-${path.basename(name, '.md').toLowerCase()}`, { suffix: true });
     heartbeat(ctx);
     const orig = { live: live.text, arch: arch.text };
-    writeChecked(arch, newArch);
+    if (moved.length) writeChecked(arch, newArch);
     writeChecked(live, newLive);
     if (fault === 'rotate-post-write') fs.writeFileSync(arch.file, newArch.replace(moved[0].text + '\n', ''));
     const reLive = fs.readFileSync(live.file, 'utf8'), reArch = fs.readFileSync(arch.file, 'utf8');
-    const post = gate([orig.live, orig.arch], [reLive, reArch], moved, reLive, reArch);
+    const post = gate([orig.live, orig.arch], [reLive, reArch], [...moved, ...repaired], reLive, reArch);
     if (reLive !== newLive || reArch !== newArch) post.push('re-read differs from what was written');
     if (post.length) {
       fs.writeFileSync(live.file, orig.live);
@@ -807,7 +826,7 @@ function cmdRotate(ctx, a) {
       say(`RESTORED ${name} and ${archName} byte-identical to before (backup also at ${backup})`);
       refuse(`integrity gate failed after writing; originals restored: ${post.join('; ')}`);
     }
-    return `rotate ${moved.length} rows`;
+    return `rotate ${moved.length} rows${repaired.length ? `, ${repaired.length} repaired` : ''}`;
   });
 }
 
@@ -899,6 +918,13 @@ function cmdLine(ctx, a) {
       const want = String(a.replace).replace(/\r$/, '');
       const at = lines.map((l, i) => (l.replace(/\r$/, '') === want && i > sec.start && i < sec.end ? i : -1)).filter((i) => i >= 0);
       if (at.length !== 1) refuse(`--replace text matches ${at.length} lines in ${a.section} of ${name}; it must match exactly one, copied exactly`);
+      // A row with an ID, a table header or its separator is never replaced by line (cross-check B-2): that deleted a
+      // task row with no backup and nothing noticed. Rows change through append/status; a wrong row gets a ✖ VOID.
+      const old = lines[at[0]].replace(/\r$/, '');
+      if (rowIdsOf(old)) refuse(`--replace names the row of ${rowIdsOf(old).map((x) => x.id).join(', ')}: a row with an ID is changed only with append or status (a row that should not exist gets status "✖ VOID <why>"), never replaced`);
+      const sep = (l) => /^\|[\s:|-]+\|?$/.test(String(l || '').replace(/\r$/, ''));
+      if (old.startsWith('|') && (sep(old) || (at[0] + 1 < sec.end && sep(lines[at[0] + 1]))))
+        refuse('--replace names a table header or its separator line; those are never replaced (the rows under them would lose their columns)');
       lines.splice(at[0], 1, ...text.split('\n'));
     } else {
       // A section that holds a table (FACTS, Standing Obligations) takes table rows only, added at the end of
@@ -1037,6 +1063,17 @@ function cmdClaims(ctx) {
 // ---------- main ----------
 const COMMANDS = { mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
+// The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
+// only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
+function denied(ctx, e) {
+  const regDir = path.join(ctx.root, ctx.cfg?.registryDir || '.claude'), state = path.join(ctx.root, '.claude', '.state');
+  // https://code.claude.com/docs/en/sandboxing (read 2026-11-17): sandboxed commands write the working folder, added
+  // folders and the temp folder; "sandbox.filesystem.allowWrite" adds paths.
+  return `${e.code}: ${e.path || 'a file'} could not be written (${e.syscall || 'write'}); that write did not happen. `
+    + `Registry writes always go to the main copy (${ctx.root}). If Claude Code's sandbox is on, a session may write only its own folder: `
+    + `add "sandbox": {"filesystem": {"allowWrite": ["${regDir}", "${state}"]}} to .claude/settings.local.json and restart the session, or run this command from a session in the main checkout. `
+    + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
+}
 function main() {
   const ctx = { lock: null };
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
@@ -1049,6 +1086,7 @@ function main() {
     process.exitCode = 0;
   } catch (e) {
     if (e instanceof Refusal || e instanceof Conflict) { say(`ERR ${e.message}`); process.exitCode = 1; }
+    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) { say(`ERR ${denied(ctx, e)}`); process.exitCode = 1; }
     else { console.error(e?.stack || e); say(`ERR crash: ${e?.message || e}`); process.exitCode = 2; }
   }
 }
