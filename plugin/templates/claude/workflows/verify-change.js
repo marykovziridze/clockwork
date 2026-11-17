@@ -1,7 +1,7 @@
 export const meta = {
   name: 'verify-change',
   description: 'Fresh multi-lens verification of one deployed change at a pinned URL + sha: design-system rows (one agent per rule group, Baseline floors included), craft review by eye, design fidelity against the Figma frame or reference, screenshot review, flows, widths x locales, accessibility, adversarial refuter. Returns PASS / BLOCK / PARTIAL with evidence and a not-measured list.',
-  whenToUse: 'Closing a BUILT row that touches several pages or needs more than one lens. Args: {url, sha, pages, rulesPath, rows, maxAgents, flows, design?: {<page>: <Figma frame URL or reference>}, groups?: ["SP","TY"], widths?, locales?, date?, scratchDir?, browserAgents?}. rows and maxAgents come from .claude/tools/verify-plan.mjs; maxAgents is the count the user said yes to. At most 40 lens agents and 10 refuters per run. One page, one lens: use the verifier agent directly.',
+  whenToUse: 'Closing a BUILT row that touches several pages or needs more than one lens. Args: {url, sha, task, pages, rulesPath, rows, maxAgents, flows, design?: {<page>: <Figma frame URL or reference>}, groups?: ["SP","TY"], widths?, locales?, date?, scratchDir?, browserAgents?}. rows and maxAgents come from .claude/tools/verify-plan.mjs; maxAgents is the count the user said yes to. At most 40 lens agents and 10 refuters per run. One page, one lens: use the verifier agent directly.',
   phases: [
     { title: 'Pin', detail: 'confirm the URL serves the sha' },
     { title: 'Measure', detail: 'one fresh verifier per lens and page' },
@@ -234,8 +234,24 @@ const verdict = confirmed.length ? 'BLOCK' : (notMeasured.length || unconfirmed.
 const scopeNote = onlyGroups && verdict === 'PASS' ? ` (scoped to ${onlyGroups.join(', ')}${outOfScope.length ? `; not measured in this run: ${outOfScope.join(', ')}` : ''})` : ''
 const verdictLine = `${verdict}${scopeNote}${unfilled.length ? ` · not measurable (unfilled, no baseline): ${unfilled.map((u) => u.id).join(', ')}` : ''}${heldToBaseline.length ? ` · held to Baseline: ${heldToBaseline.map((h) => `${h.id}→${h.via}`).join(', ')}` : ''}`
 log(`verify-change ${verdictLine} · ${confirmed.length} confirmed BLOCK, ${unconfirmed.length} unconfirmed, ${refuted.length} refuted, ${notMeasured.length} not measured`)
+// The verdict file the ✅ VERIFIED gate reads (registry.mjs verdictFound): <registryDir>/reports/<ID>-verify-<sha7>.md
+// with a line "VERDICT: PASS · <url> · <sha> · <date>" (the verifier's return format). The script cannot write files:
+// the main session writes this text there; only a PASS line can close the task.
+const sha7 = String(A.sha).slice(0, 7).toLowerCase()
+const verdictFile = {
+  name: `${A.task || '<ID>'}-verify-${sha7}.md`,
+  text: [`# Verify ${A.task || ''} · verify-change`.trimEnd(), '',
+    `VERDICT: ${verdictLine.split(' · ')[0]} · ${A.url} · ${String(A.sha).toLowerCase()} · ${A.date || 'date not given'}`,
+    `BLOCK findings: ${confirmed.length ? confirmed.map((b) => `${b.rule} · ${b.page || ''} · ${b.width || ''} · expected ${b.expected} · measured ${b.measured} · ${b.method} · ${b.evidence}`).join(' | ') : 'none'}`,
+    `Passes: ${passes}`,
+    `Unconfirmed BLOCKs: ${unconfirmed.length ? unconfirmed.map((b) => `${b.rule}: ${b.why}`).join(' | ') : 'none'}`,
+    `NOT MEASURED: ${notMeasured.length ? notMeasured.map((n) => `${n.what} · ${n.why}`).join(' | ') : 'none'}`,
+    ...(outOfScope.length ? [`OUT OF SCOPE: ${outOfScope.join(', ')}`] : []),
+    ...(unfilled.length ? [`NOT MEASURABLE: ${unfilled.map((u) => u.id).join(', ')}`] : []),
+    `Detail: ${scratch}/`, ''].join('\n'),
+}
 return {
-  verdict, verdict_line: verdictLine, url: A.url, sha: A.sha, date: A.date || null, served_sha_evidence: pin.served_sha_evidence,
+  verdict, verdict_line: verdictLine, verdict_file: verdictFile, url: A.url, sha: A.sha, date: A.date || null, served_sha_evidence: pin.served_sha_evidence,
   widths, locales, pages, confirmed_blocks: confirmed, unconfirmed_blocks: unconfirmed, refuted, warnings,
   passes, not_measured: notMeasured, unfilled_rows: unfilled, scoped: !!onlyGroups, out_of_scope: outOfScope.map((g) => `design-system rows ${g}`),
   baseline: { held: heldToBaseline, superseded: superseded.map((b) => b.id), applied: activeBase.map((b) => b.id) }, lenses, scratch,

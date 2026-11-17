@@ -36,11 +36,11 @@ Known instrument hangs: <networkidle0, full-page screenshots, ...>.
 Flows: <steps> · proof = <downstream record> · test data <wf-test-… marker> · cleanup <how>.
 Widths and locales: from .claude/rules/design-system.md (or: <override>).
 Design source per page: <Figma frame URL, or the reference>. Visual work without one can only be PARTIAL.
-Time box: <minutes>. Report: reports/T-<n>-verify-<sha7>.md, written as you go.
+Time box: <minutes>. Report: <registryDir>/reports/T-<n>-verify-<sha7>.md, written as you go, ending with your VERDICT block.
 ```
 Workflow call (args pass as JSON, as verify-plan.mjs printed them; dates come in args, the script cannot read the clock):
 ```
-verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/about"], "rows": [...], "maxAgents": <n>,
+verify-change args: {"url": "<preview URL>", "sha": "<sha>", "task": "T-<n>", "pages": ["/", "/about"], "rows": [...], "maxAgents": <n>,
   "rulesPath": ".claude/rules/design-system.md",
   "flows": [{"name": "contact form", "steps": "…", "downstream": "lead in CRM with email wf-test-…", "cleanup": "delete that lead"}],
   "design": {"/about": "<Figma frame URL>"}, "groups": ["SP", "TY"],
@@ -49,6 +49,7 @@ verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/ab
 The workflow pins the build, runs one fresh verifier per lens and page (design-system rows by group plus the Baseline floors, a craft review by eye at 390/768/1440, design fidelity against the `design` frame, screenshot review for rows judged by eye, responsive + locales, accessibility, each flow, an adversarial refuter), gives every BLOCK a second independent reader, and computes the verdict in code. A visual change with no `design` entry for a page gets no fidelity check there: report it as PARTIAL, naming the page.
 
 ## 4. Read the verdict
+The ✅ VERIFIED gate accepts only `<registryDir>/reports/T-<n>-verify-<sha7>.md` holding a line `VERDICT: PASS · <url> · <sha> · <date>` for a real commit. The verifier agent writes that file itself. After the workflow, you (the main session) write its `verdict_file.text` to `<registryDir>/reports/<verdict_file.name>`: its VERDICT line says PASS, PARTIAL or BLOCK as computed, and only PASS closes.
 - **Re-derive before acting.** A BLOCK, a cleanup claim or a named cause from a verifier is a claim. The workflow already ran a second reader; for a single verifier's BLOCK, check it against the source of truth (design file, rules row, served HTML) yourself or run a refuter.
 - **Check the not-measured list first.** PASS with anything unmeasured is PARTIAL, whatever the headline says.
 - **A scoped run** (`groups`) returns `PASS (scoped to SP; not measured in this run: TY, CO)` when everything in scope passed: a pass for the rows the change touches. Write that verdict line into the row as it is, so the scope stays visible. No design rule read at all is PARTIAL.
