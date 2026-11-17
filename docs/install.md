@@ -1,6 +1,6 @@
 # Install and upgrade
 
-Needs Claude Code 2.1.295 or later (older versions ignore the hooks' `onFailure` setting, so a guard that cannot start lets the command through), git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
+Needs Claude Code 2.1.295 or later, for two hook settings (Claude Code CHANGELOG.md, read 2026-11-17): `onFailure` (2.1.295; older versions ignore it, so a guard that cannot start or times out lets the command through) and the exec-form `args` every kit hook uses (2.1.139; older versions drop it and no kit hook runs at all). The overnight preflight refuses older versions. Also git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
