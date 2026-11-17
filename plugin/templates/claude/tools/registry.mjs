@@ -967,8 +967,9 @@ export function overlaps(x, y) {
 }
 // Live claims of OTHER sessions that cover this file. "Other" = a different session id, or (for a claim written
 // without one) a different worktree.
-export function claimsHolding(root, cfg, file, { sessionId = '', worktree = '' } = {}) {
-  const roots = worktreeRoots(root, cfg);
+// roots: the worktree roots when the caller already has them (guard-edit, on its own time budget: verify-g1 N4).
+export function claimsHolding(root, cfg, file, { sessionId = '', worktree = '', roots: given = null } = {}) {
+  const roots = Array.isArray(given) && given.length ? given : worktreeRoots(root, cfg);
   const key = claimPath(file, roots);
   if (!key) return [];
   const mine = (c) => (c.sessionId ? c.sessionId === sessionId : !!c.worktree && !!worktree && real(c.worktree) === real(worktree));

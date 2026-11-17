@@ -90,9 +90,58 @@ function realish(abs) {
   }
 }
 export const isGuardFile = (abs) => [path.resolve(abs), realish(path.resolve(abs))].some((p) => GUARD_FILE.test(p.split(path.sep).join('/')));
+// Time budget (verify-g1 N4). The hook's own limit is 10 s (settings.json) and a timeout BLOCKS the edit (onFailure
+// "block"), with Claude Code's text that names no cause. So git is asked as little as possible (one rev-parse per
+// folder, one worktree list per repository, both cached for this run) and all git calls together get GIT_BUDGET_MS.
+// When git has not answered within it: by day the edit goes ahead with a visible notice (a person is there, and a
+// slow git must not block every edit); overnight it is refused with this guard's own reason.
+const HOOK_START = Date.now();
+const GIT_BUDGET_MS = Number(process.env.CLOCKWORK_GIT_BUDGET_MS) > 0 ? Number(process.env.CLOCKWORK_GIT_BUDGET_MS) : 6000;
+let gitSlow = null; // set when the budget ran out: the checks that needed git are incomplete
+const gitCache = new Map();
 function git(cwd, args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 3000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
-  return r.status === 0 ? r.stdout.trim() : null;
+  const key = `${cwd}\0${args.join('\0')}`;
+  if (gitCache.has(key)) return gitCache.get(key);
+  const left = GIT_BUDGET_MS - (Date.now() - HOOK_START);
+  let v = null;
+  const slow = (what) => `git did not answer in time (${GIT_BUDGET_MS / 1000} s for all its calls in this check; stuck on git ${what})`;
+  if (left < 100) gitSlow = gitSlow || slow(args[0]);
+  else {
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: Math.min(3000, left), env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } });
+    if (r.error && r.error.code === 'ETIMEDOUT') gitSlow = gitSlow || slow(args[0]);
+    v = r.status === 0 ? r.stdout.trim() : null;
+  }
+  gitCache.set(key, v);
+  return v;
+}
+// One git call per repository: { top, gitdir, common } (absolute), or null outside a repository. A folder inside a
+// checkout already asked about (no .git of its own on the way up) reuses that answer.
+const probes = new Map();
+function probe(dir) {
+  const d = real(dir);
+  if (probes.has(d)) return probes.get(d);
+  for (const p of probes.values()) {
+    if (!p || !(d === p.top || d.startsWith(p.top + path.sep))) continue;
+    let nested = false;
+    for (let x = d; x !== p.top && path.dirname(x) !== x; x = path.dirname(x)) if (fs.existsSync(path.join(x, '.git'))) { nested = true; break; }
+    if (!nested) { probes.set(d, p); return p; }
+  }
+  const info = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']);
+  const [top, gitdir, common] = (info || '').split('\n');
+  const p = info ? { top: real(top), gitdir, common } : null;
+  probes.set(d, p);
+  return p;
+}
+// One worktree list per repository (keyed by its common git dir): the worktree paths, main checkout first.
+const wtCache = new Map();
+function worktrees(dir) {
+  const p = probe(dir);
+  if (!p) return [];
+  if (!wtCache.has(p.common)) {
+    const list = git(p.top, ['worktree', 'list', '--porcelain']) || '';
+    wtCache.set(p.common, list.split(/\n\s*\n/).filter((b) => b.startsWith('worktree ')).map((b) => ({ path: b.split('\n')[0].slice(9), prunable: /^prunable/m.test(b) })));
+  }
+  return wtCache.get(p.common);
 }
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
@@ -100,17 +149,15 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return path.res
 export function mainCheckoutEdit(file, registryDir = '.claude') {
   let dir = path.dirname(path.resolve(file));
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-  const info = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']);
-  if (!info) return null; // not in a repository
-  const [top, gitdir, common] = info.split('\n');
+  const p = probe(dir);
+  if (!p) return null; // not in a repository
+  const { top, gitdir, common } = p;
   if (gitdir !== common) return null; // a linked worktree: this is the right place for code
   const rel = path.relative(real(top), path.join(real(dir), path.basename(file)));
   if (rel.startsWith('..')) return null;
   const first = rel.split(path.sep)[0];
   if (EXEMPT_TOP.has(first) || rel.startsWith(registryDir.replace(/\/+$/, '') + path.sep)) return null;
-  const list = git(top, ['worktree', 'list', '--porcelain']) || '';
-  const others = list.split(/\n\s*\n/).filter((b) => b.startsWith('worktree ') && !/^prunable/m.test(b))
-    .map((b) => b.split('\n')[0].slice(9)).filter((p) => real(p) !== real(top));
+  const others = worktrees(dir).filter((w) => !w.prunable).map((w) => w.path).filter((x) => real(x) !== real(top));
   return others.length ? { others, rel } : null;
 }
 
@@ -121,15 +168,15 @@ const KIT_COPY = /(^|\/)\.claude\/(settings\.json|clockwork\.json|(hooks|tools|r
 export function worktreeKitCopy(file) {
   let dir = path.dirname(path.resolve(file));
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-  const info = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']);
-  if (!info) return null;
-  const [top, gitdir, common] = info.split('\n');
+  const p = probe(dir);
+  if (!p) return null;
+  const { top, gitdir, common } = p;
   if (gitdir === common) return null; // the main checkout
   const rel = path.relative(real(top), path.join(real(dir), path.relative(dir, path.resolve(file)))).split(path.sep).join('/');
   if (rel.startsWith('..') || !KIT_COPY.test(rel)) return null;
-  if (spawnSync('git', ['-C', top, 'check-ignore', '-q', '--', rel], { timeout: 3000 }).status !== 0) return null; // committed: merged like code
-  const first = (git(top, ['worktree', 'list', '--porcelain']) || '').split('\n').find((l) => l.startsWith('worktree '));
-  return first ? { rel, main: path.join(first.slice(9), rel) } : null;
+  if (git(top, ['check-ignore', '--', rel]) === null) return null; // committed: merged like code
+  const first = worktrees(dir)[0];
+  return first ? { rel, main: path.join(first.path, rel) } : null;
 }
 
 // Claims of other sessions covering this file. The helpers live in registry.mjs next to this hook's folder.
@@ -138,16 +185,32 @@ async function heldByOthers(file, sessionId) {
   if (!R) { if (bareOffload(REG_TOOL) === 'offloaded') note(`${offloadNote(REG_TOOL)} (claims were not checked)`); return []; }
   let dir = path.dirname(path.resolve(file));
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-  let root;
-  try { root = R.resolveRoot(dir, { quiet: true }); } catch { return []; } // not in a Clockwork project
-  const worktree = git(dir, ['rev-parse', '--show-toplevel']) || '';
+  const root = clockworkRoot(dir);
+  if (!root) return []; // not in a Clockwork project
+  const worktree = probe(dir)?.top || '';
   // registry.mjs loadConfig refuses an offloaded clockwork.json; the claims then use its defaults (siteDir '.').
   const cfgFile = path.join(root, '.claude', 'clockwork.json');
   const off = offloadState(cfgFile) === 'offloaded';
   if (off) note(cfgNote(cfgFile));
   let cfg = {};
   if (!off) try { cfg = R.loadConfig(root); } catch { /* broken: main() already named it; claims use the defaults */ }
-  return R.claimsHolding(root, cfg, file, { sessionId, worktree });
+  // The worktree roots from this run's cached git answers (registry.mjs would ask git again, with its own 10 s limit).
+  const roots = new Set([real(root)]);
+  for (const d of new Set([root, path.resolve(root, typeof cfg.siteDir === 'string' ? cfg.siteDir : '.')])) for (const w of fs.existsSync(d) ? worktrees(d) : []) roots.add(real(w.path));
+  return R.claimsHolding(root, cfg, file, { sessionId, worktree, roots: [...roots].sort((x, y) => y.length - x.length) });
+}
+// registry.mjs resolveRoot, on this run's cached git answers: the folder with .claude/clockwork.json, mapped from a
+// linked worktree to the main checkout. null outside a Clockwork project.
+function clockworkRoot(start) {
+  if (process.env.CLOCKWORK_ROOT) { const r = path.resolve(process.env.CLOCKWORK_ROOT); return fs.existsSync(path.join(r, '.claude', 'clockwork.json')) ? r : null; }
+  let d = real(start);
+  while (!fs.existsSync(path.join(d, '.claude', 'clockwork.json'))) { const up = path.dirname(d); if (up === d) return null; d = up; }
+  const p = probe(d);
+  if (!p || p.gitdir === p.common) return d;
+  const main = worktrees(d)[0];
+  if (!main) return null;
+  const mapped = path.join(real(main.path), path.relative(real(p.top), d));
+  return fs.existsSync(path.join(mapped, '.claude', 'clockwork.json')) ? mapped : null;
 }
 
 // This project's registry file? (the session's own project, resolved to the main copy, or a worktree copy of it)
@@ -165,9 +228,8 @@ export function registryOfProject(file, projectDir, registryDir = '.claude') {
   const d = real(path.dirname(path.resolve(file)));
   const want = registryDir.replace(/\/+$/, '');
   const roots = new Set([real(projectDir)]);
-  const list = git(projectDir, ['worktree', 'list', '--porcelain']) || '';
-  for (const l of list.split('\n')) if (l.startsWith('worktree ')) roots.add(real(l.slice(9)));
-  const top = git(projectDir, ['rev-parse', '--show-toplevel']);
+  for (const w of worktrees(projectDir)) roots.add(real(w.path));
+  const top = probe(projectDir)?.top;
   const sub = top ? path.relative(real(top), real(projectDir)) : '';
   return [...roots].some((r) => d === real(path.join(r, want)) || d === real(path.join(r, sub, want)));
 }
@@ -255,13 +317,15 @@ async function main() {
       if (!regFile) wtCopy = worktreeKitCopy(abs);
       if (t.added && !fs.existsSync(abs)) {
         let dir = path.dirname(abs); while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-        const top = git(dir, ['rev-parse', '--show-toplevel']) || projectDir;
+        const top = probe(dir)?.top || projectDir;
         const rulesDir = [path.join(top, '.claude', 'rules'), path.join(projectDir, '.claude', 'rules')].find((d) => fs.existsSync(d));
         const skipped = [];
         if (rulesDir) rules = rulesFor(path.relative(real(top), path.join(real(dir), path.relative(dir, abs))).split(path.sep).join('/'), rulesDir, skipped).map((n) => path.join(rulesDir, n));
         for (const p of skipped) note(`${offloadNote(p)} (its path rules were not checked for this new file)`);
       }
     } catch (e) { return warn(`internal error (${e && e.message})`); }
+    if (gitSlow && overnight) return deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit because ${gitSlow} (the hook has 10 s in all). Overnight nobody can review it, so it does not happen. Queue it for the user with node "$CLOCKWORK_TOOLS/registry.mjs" mint A, then carry on with other work.`);
+    if (gitSlow) note(`${gitSlow}, so this edit was NOT fully checked (main checkout, claims, worktree copies); it goes ahead. A git this slow is often iCloud fetching files: run git status in the project to see. Overnight such an edit is refused`);
     if (regFile) {
       decide(`${path.basename(abs)} is a registry file: registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). `
         + 'Use node "$CLOCKWORK_TOOLS/registry.mjs" mint/append/status for rows, line <FILE> --section "## …" --text "…" [--replace "<old line>"] for other lines, dedupe <ID> for a duplicate. Approve only a hand edit the user asked for.', overnight);
