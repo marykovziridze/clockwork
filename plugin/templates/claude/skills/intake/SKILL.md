@@ -43,7 +43,7 @@ Write down what you could not pull and why; it goes into `not_covered` and the a
 `intake.mjs plan PM/meetings/<folder>/items.json` (writes `plan.json`; `items-2.json` → `plan-2.json`)
 It validates every item against the schema, drops any item whose quote is not found verbatim in source.md (listed, never silently), and routes the rest by `routing.md`:
 - new scope → a commercial question row (`C`; solo: `A`), never a task. Say it needs a quote before asking the client for content.
-- a contradiction with a Confirmed Decision (solo: a D row) or FACTS, a metric not proven producible, or a decision, fact or approval the contradiction check never ran on (`conflicts_checked` not true) → **held for the user**, nothing overwritten. If the user confirms a reversal, it becomes a new CD row naming the row it replaces.
+- a contradiction with a Confirmed Decision (solo: a D row) or FACTS, a metric not proven producible, or a decision, fact or approval the contradiction check never ran on (`conflicts_checked` not true) → **held for the user**, nothing overwritten. If the user confirms a reversal, it becomes a new CD row (solo: D) naming the row it replaces.
 - `question_for_user` → held, answered in your reply.
 - `design_rule` → a CD row (solo: D) plus a task to rewrite that row of `.claude/rules/design-system.md` and list pages built under the old rule (the table is the only home of design rules). Where `.claude/` is gitignored, that row is edited in the main checkout: a worktree's copy is deleted with the worktree.
 - `client_approval` of a queued item (`ref` Q-<n>) → a CD row to confirm (solo: a D row); the Q row is left as it is.
@@ -52,17 +52,17 @@ Read the plan output; `to confirm with the user` lines are for step 7. An `unrou
 ## 5. Write the rows (serial, through the tool)
 `intake.mjs apply PM/meetings/<folder>/plan.json` (or `plan-2.json` …)
 It takes a registry backup, then mints each row with `node "$CLOCKWORK_TOOLS/registry.mjs" mint …`, one at a time, and records every `OK <ID>` in `manifest.json` and `dispatch.md` (item → file → ID → quote). Never run two applies or mints in parallel. Re-running apply retries only failed rows; after a re-plan it keeps the rows already written and mints the new items.
-Apply also writes the log entry (MEETING-LOG `## Log`; solo: PM/INTAKE-LOG.md; it carries the source hash that makes step 1's repeat check work). Then, for each listed FACTS line or Standing Obligation, one line each:
-`intake.mjs landed <manifest.json> <n> --write --line "<new line>" [--replace "<exact old line>"]` (writes it through `registry.mjs line` and records it; the old line must match exactly once). FACTS `## Facts` and `## Standing Obligations` are tables: the line is a table row (`| Launch date | 2026-12-01 | <as of> | <source> |`), and a blank row for that fact is filled with `--replace "<the blank row>"`, never added again. `plan` and `apply` print the exact form for each item.
-A decision the user gave verbally that overrides a rule: its CD row names who decided, what it replaces and how to revert; update code comments that restate the old rule.
+Apply also writes the log entry (MEETING-LOG `## Log`; solo: PM/INTAKE-LOG.md; it carries the source hash that makes step 1's repeat check work). A FACTS line or Standing Obligation from a source waits for the user's yes (step 7), then one each:
+`intake.mjs landed <manifest.json> <n> --confirmed --write --line "<new line>" [--replace "<exact old line>"]` (through `registry.mjs line`; the old line must match exactly once; on no: `landed <manifest.json> <n> --declined`). FACTS `## Facts` and `## Standing Obligations` are tables: the line is a table row (`| Launch date | 2026-12-01 | <as of> | <source> |`), and a blank row for that fact is filled with `--replace "<the blank row>"`, never added again. `plan` prints the exact form.
+A decision the user gave verbally that overrides a rule: its CD row (solo: D) names who decided, what it replaces and how to revert; update code comments that restate the old rule.
 
 ## 6. Fresh check
-1. `intake.mjs verify PM/meetings/<folder>/manifest.json` must end `OK`. It checks every quote against source.md, every ID has exactly one row, every line edit is present, and the log has the hash.
+1. `intake.mjs verify PM/meetings/<folder>/manifest.json` must end `OK`. It checks every quote, that every ID has one row, every confirmed line edit is present, and the log has the hash.
 2. Spawn a **new** `extractor` agent in check mode (it did not extract this): "Check mode. Read <folder>/dispatch.md, manifest.json and source.md. Report per your check-mode format." Fix what it finds and re-run verify.
 3. `node .claude/hooks/clockwork-doctor.mjs --report`. Fix any ERROR this intake introduced.
 
 ## 7. Tell the user (short)
-Ask first, for each `to confirm` row in dispatch.md: "<source> says <summary>. Is that settled?" Only on the user's yes run the command the line gives (`registry.mjs status <ID> "✅ VERIFIED confirmed by the user <date>"`; for a Q row the same with `approved`); a ship request becomes ship only on their go. Then one line per group: rows minted (IDs), FACTS lines changed, held for the user (each with the question), dropped items (no quote), what was not pulled or not covered, attribution to confirm (from a recap or merged speakers). If any check did not run, say which. Nothing is sent from this skill; a client reply goes through `pre-send` (client mode).
+Ask first, for each `to confirm` line in dispatch.md (rows and FACTS lines): "<source> says <summary>. Is that settled?" Only on the user's yes run the command it gives (`registry.mjs status <ID> "✅ VERIFIED confirmed by the user <date>"`; for a Q row the same with `approved`); a ship request becomes ship only on their go. Then one line per group: rows minted (IDs), FACTS lines changed, held for the user (each with the question), dropped items (no quote), what was not pulled or not covered, attribution to confirm (from a recap or merged speakers). If any check did not run, say which. Nothing is sent from this skill; a client reply goes through `pre-send` (client mode).
 
 ## Files
 - `routing.md`: item type → file, section, prefix, title and cells. Project-owned; `intake.mjs routes` checks it.

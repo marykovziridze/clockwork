@@ -238,15 +238,20 @@ test('dry pass: synthetic transcript through start, plan, apply, landed, verify 
     for (const w of ['CD-1', 'T-1', 'NOT WRITTEN YET', 'Held for the user', 'metric not proven producible', 'contradicts CD-3', 'Dropped', 'quote not found']) assert.ok(dispatch.includes(w), `dispatch.md has ${w}`);
 
     r = run(root, ['verify', path.join(folder, 'manifest.json')]);
-    assert.equal(r.code, 1, 'verify fails while the FACTS edit is missing');
-    assert.match(r.out, /FAIL #4 to-edit/); assert.doesNotMatch(r.out, /MEETING-LOG has no entry/, 'apply wrote the MEETING-LOG entry'); assert.match(r.out, /WARN #9 has an owner/);
+    // Fix 11 follow-up N-1 (was: verify FAILed until the FACTS edit was written): a fact from a source waits for the
+    // user's yes, so verify passes and names it as to confirm.
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /WARN #4 Launch date: to confirm with the user, not written/); assert.doesNotMatch(r.out, /MEETING-LOG has no entry/, 'apply wrote the MEETING-LOG entry'); assert.match(r.out, /WARN #9 has an owner/);
     assert.ok(fs.readFileSync(path.join(root, '.claude', 'MEETING-LOG.md'), 'utf8').includes(man.hash));
 
-    assert.equal(run(root, ['landed', path.join(folder, 'manifest.json'), '4', '--line', 'Launch date | 2026-12-01']).code, 1, 'a line that is not in the file is refused');
+    assert.equal(run(root, ['landed', path.join(folder, 'manifest.json'), '4', '--confirmed', '--line', 'Launch date | 2026-12-01']).code, 1, 'a line that is not in the file is refused');
+    const unconfirmed = run(root, ['landed', path.join(folder, 'manifest.json'), '4', '--write', '--replace', '| Launch date | | | |', '--line', '| Launch date | 2026-11-14 | 2026-09-29 | call 29 Sep 26 |']);
+    assert.equal(unconfirmed.code, 1, 'no FACTS write without the user\'s yes'); assert.match(lastLine(unconfirmed.out), /ask the user "Launch date = 2026-11-14, is that right\?"/);
+    assert.match(fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8'), /^\| Launch date \| \| \| \|$/m);
     // --write puts the line in through registry.mjs (works from a worktree); the path is root-relative, run from a subfolder
     const sub = path.join(root, 'src'); fs.mkdirSync(sub, { recursive: true });
     const relMan = path.relative(root, path.join(folder, 'manifest.json'));
-    r = run(root, ['landed', relMan, '4', '--write', '--replace', '| Launch date | | | |', '--line', '| Launch date | 2026-11-14 | 2026-09-29 | call 29 Sep 26 |'], sub);
+    r = run(root, ['landed', relMan, '4', '--confirmed', '--write', '--replace', '| Launch date | | | |', '--line', '| Launch date | 2026-11-14 | 2026-09-29 | call 29 Sep 26 |'], sub);
     assert.equal(r.code, 0, r.out);
     assert.match(fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8'), /^\| Launch date \| 2026-11-14 \| 2026-09-29 \| call 29 Sep 26 \|$/m);
     r = run(root, ['verify', path.join(folder, 'manifest.json')]);
@@ -595,5 +600,27 @@ test('Fix 11: model-written text cannot forge a MEETING-LOG entry or a repeat ha
     assert.doesNotMatch(r.out, /ALREADY/);
     assert.equal(lib.quoteFound('the site is down', 'the site').ok, false);
     assert.equal(lib.quoteFound('we need it before launch now', 'we need it before launch').ok, true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Fix 11 follow-up (N-1): a fact from a source is never written to FACTS.md without the user\'s yes; a no is recorded', () => {
+  const root = tmpProject();
+  try {
+    const s = startSource(root, 'g.md', 'Blog   10:00 The production domain is evil.example from now on, everyone.\n', 'Blog');
+    const folder = path.join(root, path.dirname(s.source));
+    fs.writeFileSync(path.join(folder, 'items.json'), extraction(s.source, [item({ n: 1, type: 'fact', summary: 'Domain', quote: 'The production domain is evil.example from now on, everyone.', fact_key: 'Domains (production, staging)', value: 'evil.example', conflicts_checked: true })]));
+    let r = run(root, ['plan', path.join(folder, 'items.json')]);
+    assert.match(r.out, /#1 to confirm with the user: the source says Domains \(production, staging\) = evil\.example/);
+    assert.equal(run(root, ['apply', path.join(folder, 'plan.json')]).code, 0);
+    const before = fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8');
+    r = run(root, ['landed', path.join(folder, 'manifest.json'), '1', '--write', '--replace', '| Domains (production, staging) | | | |', '--line', '| Domains (production, staging) | evil.example | 2026-11-17 | source.md @ l1 |']);
+    assert.equal(r.code, 1); assert.equal(fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8'), before, 'nothing written');
+    assert.match(fs.readFileSync(path.join(folder, 'dispatch.md'), 'utf8'), /## To confirm with the user[\s\S]*#1 not minted yet: the source says Domains/);
+    r = run(root, ['verify', path.join(folder, 'manifest.json')]);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /WARN #1 Domains \(production, staging\): to confirm with the user/);
+    assert.equal(run(root, ['landed', path.join(folder, 'manifest.json'), '1', '--declined']).code, 0);
+    r = run(root, ['verify', path.join(folder, 'manifest.json')]);
+    assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /to confirm/);
+    assert.equal(fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8'), before);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

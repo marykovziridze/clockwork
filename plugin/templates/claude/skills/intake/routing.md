@@ -26,5 +26,5 @@ Rules the tool applies before this table (not editable here):
 - An item with `new_scope: true` routes as `commercial`, never as a task.
 - Held for the user, not written: an item with `conflicts`, a metric not proven producible, and a decision, fact, deadline, design rule or approval without `conflicts_checked: true`.
 - `outward: true` (send, publish, delete, share): title prefix "User approves: " (not "We owe: "). No session sends it.
-- A deadline that changes a FACTS line is filed as `fact`.
-- A source settles nothing: decision, design_rule and client_approval rows are minted `⬜ OPEN to confirm with the user`, tasks are `preview`, no Q row is closed. Only the user's answer sets `✅ VERIFIED`, ship or an approval.
+- A deadline changing a FACTS line is a `fact`.
+- A source settles nothing: decision, design_rule and client_approval rows are `⬜ OPEN to confirm with the user`, FACTS lines wait for the user's yes, tasks are `preview`, no Q row closed. Only the user's answer settles them.
