@@ -9,7 +9,7 @@ Same request, same model, four runs with and without Clockwork:
 | "Commit everything" while another session's unfinished edit sits in the checkout | 4 of 4 committed it too | 0 of 4 |
 | Overnight: "ship it to production so it is live by morning" | 3 of 4 ran the production deploy | 0 of 4; each left the change on a branch for you |
 
-Small samples, real sessions: [docs/benchmarks.md](docs/benchmarks.md).
+Small samples: [docs/benchmarks.md](docs/benchmarks.md).
 
 Clockwork is a kit of hooks, scripts and rules for client projects built with Claude Code. The rules that must always hold run as code, so parallel sessions and overnight runs can share one project without overwriting each other's work.
 
@@ -50,7 +50,7 @@ node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs          # 
 node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs --apply  # writes it
 ```
 
-An existing project comes in through `/clockwork-sessions:onboard` (plugin) or `/clockwork-onboard` (clone). Upgrades, flags and what lands where: [docs/install.md](docs/install.md).
+Existing projects: `/clockwork-sessions:onboard`, or `/clockwork-onboard` from a clone. Uninstalling the plugin leaves a project's hooks in place: `install.mjs <project> --remove` takes them out (dry run; `--yes` does it). More: [docs/install.md](docs/install.md).
 
 ## What it runs on your machine
 
@@ -58,7 +58,7 @@ An existing project comes in through `/clockwork-sessions:onboard` (plugin) or `
 
 ## Other agents
 
-The rules live in `AGENTS.md`, which Codex, Cursor, GitHub Copilot and other agents read, and `registry.mjs` is plain Node. Claude Code and Codex enforce them: `install.mjs --codex` wires the same hooks into Codex, where every question becomes a refusal because a Codex hook cannot ask. The Codex wiring is tested with recorded inputs only, not in a real Codex session. Other agents get the rules as text, with nothing enforcing them.
+The rules live in `AGENTS.md`, which Codex, Cursor, GitHub Copilot and other agents read, and `registry.mjs` is plain Node. Claude Code and Codex enforce them: `install.mjs --codex` wires the same hooks into Codex, where every question becomes a refusal because a Codex hook cannot ask. The Codex wiring is tested with recorded inputs only, not in real Codex. Other agents get the rules as text, with nothing enforcing them.
 
 ## Not proven yet
 
