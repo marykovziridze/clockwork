@@ -30,7 +30,7 @@ The `prompt-intake` hook spots a pasted transcript or email. The `intake` skill 
 
 ## Unattended runs
 
-`/overnight` runs an interactive Claude Code session in auto mode on a Mac on mains power, with the overnight guard settings. It builds only what has a pass/fail check, proposes judgement calls with their cost, and queues anything touching production, main, client messages or billing for the user.
+`/overnight` runs an interactive Claude Code session in auto mode on a Mac on mains power, with the overnight guard settings. It builds only what has a pass/fail check, proposes judgement calls with their cost, and queues anything touching production, main, client messages or billing for the user. Its limits are enforced in code: the guard refuses agent and workflow launches past the plan's launch cap, and new work after the stop time. There is no money cap: set a spending limit in your account if the night runs on usage credits or API billing.
 
 ## Other agents
 

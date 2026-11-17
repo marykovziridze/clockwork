@@ -10,7 +10,11 @@
 # Exit: 0 = ok (dry-run: all preflight passed / launched), 1 = preflight or launch failed, 2 = usage/crash.
 # Env (tests): CLOCKWORK_OSASCRIPT (default osascript), CLOCKWORK_HEARTBEAT_SECS (300),
 #              CLOCKWORK_TICK_SECS (10), CLOCKWORK_STOP_EPOCH (override computed stop time),
-#              CLOCKWORK_STALL_SECS (3600: no ledger change for this long = a STALLED line in the log).
+#              CLOCKWORK_STALL_SECS (3600: no ledger change for this long = a STALLED line in the log),
+#              CLOCKWORK_STOP_GRACE_SECS (1800: after the stop time plus this, caffeinate is ended).
+# At the stop time the heartbeat writes .claude/.state/overnight-stop; from then on guard-bash refuses new work (any
+# command except reading, date, git add/commit, registry.mjs and the doctor) and every agent or workflow launch. After
+# the grace period it ends caffeinate, so the Mac can sleep (cross-check C-10).
 #
 # Flags verified with `claude --help` (2.1.285): -n/--name, --permission-mode auto, --settings <file>.
 # Verified in raw docs 2026-09-30:
@@ -41,7 +45,7 @@ SELF="${BASH_SOURCE[0]}"
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 
 PROJECT=""; PLAN=""; UNTIL=""; NAME=""; DRY=0; ALLOW_BATTERY=0
-HB_MODE=0; HB_PID=""; HB_STOP=""; HB_LOG=""; HB_LEDGER=""; HB_LOCK=""
+HB_MODE=0; HB_PID=""; HB_STOP=""; HB_LOG=""; HB_LEDGER=""; HB_LOCK=""; HB_CAFF=""
 
 usage() {
   cat <<'EOF'
@@ -70,6 +74,7 @@ while [ $# -gt 0 ]; do
     --_log) HB_LOG="${2:-}"; shift 2 ;;
     --_ledger) HB_LEDGER="${2:-}"; shift 2 ;;
     --_lock) HB_LOCK="${2:-}"; shift 2 ;;
+    --_caff) HB_CAFF="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERR unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -79,13 +84,14 @@ OSA="${CLOCKWORK_OSASCRIPT:-osascript}"
 HB_SECS="${CLOCKWORK_HEARTBEAT_SECS:-300}"
 TICK_SECS="${CLOCKWORK_TICK_SECS:-10}"
 STALL_SECS="${CLOCKWORK_STALL_SECS:-3600}"
+GRACE_SECS="${CLOCKWORK_STOP_GRACE_SECS:-1800}"
 
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
 
 # ---------------------------------------------------------------- heartbeat (runs detached)
 # Streams every line straight to the log file; nothing is collected in a variable.
 heartbeat() {
-  local next=0 stop_logged=0 now left mt last_change stalled=0
+  local next=0 stop_logged=0 grace_done=0 now left mt last_change stalled=0
   hb() { printf '%s %s\n' "$(stamp)" "$*" >> "$HB_LOG"; }
   last_change=$(date +%s)
   hb "HEARTBEAT START monitor_pid=$$ claude_pid=$HB_PID stop_epoch=$HB_STOP"
@@ -96,8 +102,15 @@ heartbeat() {
     fi
     now=$(date +%s)
     if [ "$stop_logged" -eq 0 ] && [ "$now" -ge "$HB_STOP" ]; then
-      hb "STOP TIME REACHED (claude pid=$HB_PID still alive; the session stops itself per its /goal)"
+      # the guard refuses new work once this file exists (C-10: the stop time is enforced in code, not only logged)
+      [ -n "$HB_LOCK" ] && printf 'stop=%s\n' "$(stamp)" > "$(dirname "$HB_LOCK")/overnight-stop"
+      hb "STOP TIME REACHED: overnight-stop written; the guard now refuses new work and new agents (claude pid=$HB_PID still alive, writing its handover)"
       stop_logged=1
+    fi
+    if [ "$grace_done" -eq 0 ] && [ "$now" -ge $(( HB_STOP + GRACE_SECS )) ]; then
+      if [ -n "$HB_CAFF" ] && kill -0 "$HB_CAFF" 2>/dev/null; then kill "$HB_CAFF" 2>/dev/null || true; fi
+      hb "STOP GRACE OVER: caffeinate ended (pid=${HB_CAFF:-none}); the Mac may sleep now. The window stays open for you to read"
+      grace_done=1
     fi
     mt=$(stat -f %m "$HB_LEDGER" 2>/dev/null || echo 0)
     if [ "$mt" -gt "$last_change" ]; then last_change=$mt; stalled=0; fi
@@ -327,17 +340,52 @@ else
     for (const dir of [root, path.join(root, cfg.siteDir || ".")]) { try { for (const n of Object.keys(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts || {})) if (/deploy|release|publish/i.test(n) && !/preview|staging|dev\b/i.test(n)) cands.push(`npm run ${n}`); } catch {} }
     const prod = (cfg.commands || {}).productionDeploy || "";
     cands.push(...g.commandTexts(prod));
+    // C-2: the platforms this project deploys to, from its files (deploy-guard-design.md section 5), each with one
+    // production command that the guard must refuse overnight.
+    const has = (rel) => fs.existsSync(path.join(root, rel));
+    const any = (re, dir = root, depth = 0) => { let es = []; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+      return es.some((e) => (e.isDirectory() ? !skip.has(e.name) && !e.name.startsWith(".") && depth < 3 && any(re, path.join(dir, e.name), depth + 1) : re.test(e.name))); };
+    const ROUTES = [
+      ["Vercel", ["vercel.json", ".vercel"], "vercel --prod"], ["Netlify", ["netlify.toml"], "netlify deploy --prod"],
+      ["Cloudflare", ["wrangler.toml", "wrangler.json", "wrangler.jsonc"], "wrangler deploy"], ["Fly", ["fly.toml"], "fly deploy"],
+      ["Firebase", ["firebase.json"], "firebase deploy"], ["Heroku", ["Procfile"], "git push heroku main"], ["Render", ["render.yaml"], "render deploys create srv"],
+      ["Railway", ["railway.json", "railway.toml"], "railway up"], ["AWS CDK", ["cdk.json"], "cdk deploy"], ["AWS SAM", ["samconfig.toml"], "sam deploy"],
+      ["Amplify", ["amplify"], "ampx pipeline-deploy --branch main --app-id x"], ["App Engine", ["app.yaml"], "gcloud app deploy"], ["Azure", ["azure.yaml"], "azd up"],
+      ["Helm", ["Chart.yaml"], "helm upgrade --install app ."], ["Pulumi", ["Pulumi.yaml"], "pulumi up --yes"], ["Supabase", ["supabase/config.toml"], "supabase db push"],
+      ["Prisma", ["prisma/schema.prisma"], "prisma migrate deploy"], ["WP-CLI", ["wp-cli.yml"], "wp plugin update --all --ssh=live"],
+    ];
+    const routes = [];
+    for (const [name, files, sample] of ROUTES) { const f = files.find(has); if (f) routes.push({ name, file: f, sample }); }
+    if (any(/\.tf$/)) routes.push({ name: "Terraform", file: "*.tf", sample: "terraform apply" });
+    try { for (const w of fs.readdirSync(path.join(root, ".github/workflows"))) if (/deploy|release|publish/i.test(w)) routes.push({ name: "GitHub Actions", file: `.github/workflows/${w}`, sample: `gh workflow run ${w}` }); } catch {}
     const preview = g.previewTextsOf(cfg);
-    const ctx = { cwd: root, overnight: true, productionPatterns: () => g.productionPatternsOf(cfg), previewTexts: () => preview };
-    const open = [...new Set(cands)].filter((c) => !preview.includes(c) && !g.evaluate(c, ctx).findings.some((f) => f.deny));
-    console.log(JSON.stringify({ n: new Set(cands).size, open, prod: !!prod.trim(), stack: cfg.stack || "" }));
+    const ctx = g.ctxFromConfig ? g.ctxFromConfig(cfg, { cwd: root, projectDir: root, overnight: true }) : { cwd: root, overnight: true, productionPatterns: () => g.productionPatternsOf(cfg), previewTexts: () => preview };
+    const denied = (c) => g.evaluate(c, ctx).findings.some((f) => f.deny);
+    const open = [...new Set(cands)].filter((c) => !preview.includes(c) && !denied(c));
+    const openRoutes = routes.filter((r) => !denied(r.sample)).map((r) => `${r.name} (${r.sample})`);
+    const ov = cfg.overnight || {};
+    console.log(JSON.stringify({ n: new Set(cands).size, open, prod: !!prod.trim(), routes: routes.map((r) => `${r.name} (${r.file})`), openRoutes, none: ov.noDeployRoute === true }));
   ' _ "$GUARD" "$PROJECT" 2>&1 || echo '{"error":true}')
   case "$DEPLOY_CHECK" in
     *'"error"'*|'') fail "could not check deploy scripts against guard-bash ($DEPLOY_CHECK)" ;;
-    *'"open":[]'*) pass "production deploy paths blocked overnight ($(printf '%s' "$DEPLOY_CHECK" | sed -E 's/.*"n":([0-9]+).*/\1/') found, each denied by guard-bash)"
-      if printf '%s' "$DEPLOY_CHECK" | grep -q '"prod":false'; then warn "clockwork.json commands.productionDeploy is empty: the guard blocks deploy-named scripts and interpreter-run scripts that upload (FTP, SFTP, curl -T, WordPress REST writes); any other way this project reaches production must be set there"; fi ;;
+    *'"open":[]'*) pass "production deploy scripts blocked overnight ($(printf '%s' "$DEPLOY_CHECK" | sed -E 's/.*"n":([0-9]+).*/\1/') found, each denied by guard-bash)" ;;
     *) fail "production deploy command(s) NOT blocked overnight: $(printf '%s' "$DEPLOY_CHECK" | sed -E 's/.*"open":\[([^]]*)\].*/\1/'). Add them to clockwork.json productionPatterns or commands.productionDeploy" ;;
   esac
+  ROUTES_FOUND="$DEPLOY_CHECK"
+  R_LIST=$(printf '%s' "$ROUTES_FOUND" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log((j.routes||[]).join(", "))})' 2>/dev/null || true)
+  R_OPEN=$(printf '%s' "$ROUTES_FOUND" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log((j.openRoutes||[]).join(", "))})' 2>/dev/null || true)
+  if [ -n "$R_OPEN" ]; then
+    fail "deploy route(s) the guard does NOT refuse overnight: $R_OPEN. A notProduction pattern clears them; remove it, or set the real command in clockwork.json commands.productionDeploy"
+  elif [ -n "$R_LIST" ]; then
+    pass "deploy routes refused overnight: $R_LIST"
+  elif printf '%s' "$ROUTES_FOUND" | grep -q '"prod":true'; then
+    pass "deploy route: clockwork.json commands.productionDeploy, refused overnight"
+  elif printf '%s' "$ROUTES_FOUND" | grep -q '"none":true'; then
+    pass "no deploy route: clockwork.json overnight.noDeployRoute is true (you said this project has none)"
+  else
+    # C-2: this used to say "PASS ... (0 found)" on a project the guard knew nothing about
+    fail "no deploy route found: no platform file (vercel.json, netlify.toml, wrangler.toml, fly.toml, firebase.json, Procfile, *.tf, …) and clockwork.json commands.productionDeploy is empty, so nothing shows how this project reaches production. Set commands.productionDeploy to the exact command, or \"overnight\": { \"noDeployRoute\": true } if it has none. Check one: node .claude/hooks/guard-bash.mjs --explain \"<command>\""
+  fi
 fi
 
 # 4e. the guards answer a sample call (verify-g1 N11). The hooks use onFailure "block": a guard that cannot start
@@ -371,16 +419,27 @@ if [ ! -f "$PLAN" ]; then
   fail "plan file not found: $PLAN"; PLAN_OK=0
 else
   GOAL=$(plan_field "Goal"); VERIFY=$(plan_field "Verification command"); PSTOP=$(plan_field "Stop time")
-  TURNCAP=$(plan_field "Turn cap"); SPENDCAP=$(plan_field "Spend cap"); LEDGER_REL=$(plan_field "Ledger")
+  LAUNCHCAP=$(plan_field "Launch cap"); LEDGER_REL=$(plan_field "Ledger")
   if is_placeholder "$GOAL"; then fail "plan: 'Goal:' is missing or still a placeholder"; PLAN_OK=0; else pass "plan: goal set"; fi
-  if is_placeholder "$VERIFY"; then fail "plan: 'Verification command:' is missing or still a placeholder (the run needs a pass/fail command)"; PLAN_OK=0; else pass "plan: verification command set ($VERIFY)"; fi
+  if is_placeholder "$VERIFY"; then fail "plan: 'Verification command:' is missing or still a placeholder (the run needs a pass/fail command)"; PLAN_OK=0
+  else
+    # C-10: a command whose every step only prints or exits 0 (echo looks good, true, exit 0) passes whatever the code does
+    NOOP=$(node -e '
+      const NOOP = new Set(["echo", "printf", "true", ":", "exit", "sleep", "date", "pwd", "ls", "cat", "whoami", "yes", "test", "[", "[[", "cd", "export", "set"]);
+      const words = process.argv[1].split(/&&|\|\||;|\||\n/).map((x) => x.trim().split(/\s+/)[0]).filter(Boolean);
+      console.log(words.length && words.every((w) => NOOP.has(w.replace(/^.*\//, ""))) ? "yes" : "no");' "$VERIFY" 2>/dev/null || echo no)
+    if [ "$NOOP" = "yes" ]; then fail "plan: the verification command \`$VERIFY\` proves nothing (it only prints or exits 0, whatever the code does). Name a test, build or check that fails while the goal is not met"; PLAN_OK=0
+    else pass "plan: verification command set ($VERIFY)"; fi
+  fi
   if is_placeholder "$PSTOP" || ! [[ "$PSTOP" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
     if [ -n "$UNTIL" ]; then warn "plan: 'Stop time:' is missing or not HH:MM; using --until $UNTIL"; else fail "plan: 'Stop time:' must be HH:MM (24 h), got '${PSTOP:-nothing}'"; PLAN_OK=0; fi
   else
     pass "plan: stop time $PSTOP"
   fi
-  if is_placeholder "$TURNCAP" || ! [[ "$TURNCAP" =~ [0-9]+ ]]; then fail "plan: 'Turn cap:' needs a number (for example 150)"; PLAN_OK=0; else pass "plan: turn cap $TURNCAP"; fi
-  if is_placeholder "$SPENDCAP" || ! [[ "$SPENDCAP" =~ [0-9] ]]; then fail "plan: 'Spend cap:' needs an amount (for example \$100)"; PLAN_OK=0; else pass "plan: spend cap $SPENDCAP (enforced by the session reporting a running total, not by the platform)"; fi
+  # C-1: the old turn and money caps were text nothing measured. The launch cap is counted by the guard.
+  if is_placeholder "$LAUNCHCAP" || ! [[ "$LAUNCHCAP" =~ ^[0-9]+$ ]]; then fail "plan: 'Launch cap:' needs a number (for example 40): the most agent and workflow launches this night may start"; PLAN_OK=0
+  else pass "plan: launch cap $LAUNCHCAP (enforced: the guard refuses agent and workflow launches past it)"; fi
+  warn "no money cap: Claude Code has none for an interactive session (--max-budget-usd is print mode only). On a subscription the night is limited by the plan's usage limits; with usage credits or API billing, set a spending limit in your account before the night"
   n=$(section_lines "authority")
   if [ "$n" -gt 0 ]; then pass "plan: authority scope written"; else fail "plan: '## Authority scope' section is missing or empty"; PLAN_OK=0; fi
   for b in 1 2 3; do
@@ -484,7 +543,7 @@ PREVIEW=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process
 if [ "$PREVIEW" = "set" ]; then
   pass "clockwork.json commands.previewDeploy is set (the verifier gets a preview of each sha)"
 else
-  warn "clockwork.json commands.previewDeploy is empty (stack ${PREVIEW}): a Bucket 1 item reaches VERIFIED only on a preview of its sha. Next.js on Vercel: pushing the named branch makes one (git push -u origin <branch>). WordPress or no preview route: set previewDeploy or a staging URL first, or every item ends FLAGGED"
+  warn "clockwork.json commands.previewDeploy is empty (stack ${PREVIEW}): a Bucket 1 item reaches VERIFIED only on a preview of its sha. If your host builds a preview for each pushed branch, pushing the named branch makes one (git push -u origin <branch>). WordPress or no preview route: set previewDeploy or a staging URL first, or every item ends FLAGGED"
 fi
 
 # 9. workspace trust (internal file format, not documented: WARN only)
@@ -507,8 +566,8 @@ GOAL_TEXT=$(
   printf '%s' "${GOAL:-}"
   printf ' | Done when: every Bucket 1 item in %s has a ledger line' "$PLAN_REL"
   printf ' saying VERIFIED (its check, `%s` or the item'"'"'s own, run with the full output printed and passing, then a fresh verifier) or FLAGGED after 2 failed attempts' "${VERIFY:-}"
-  printf ' | OR the stop time %s arrives (run `date`; do not guess), after which you start no new work and write the handover' "$EFFECTIVE_STOP_TXT"
-  printf ' | OR you have used %s turns' "${TURNCAP:-}"
+  printf ' | OR the stop time %s arrives (run `date`; do not guess; the guard refuses new work from then on), after which you write the handover' "$EFFECTIVE_STOP_TXT"
+  printf ' | OR the guard refuses a launch because the launch cap of %s agent and workflow launches is used up' "${LAUNCHCAP:-}"
   printf ' | Follow %s exactly (authority scope, three buckets, caps; ledger %s).' "$PLAN_REL" "${LEDGER_REL:-PM/overnight/OVERNIGHT-LEDGER.md}"
   printf ' Run `date` at the start of every turn and print it. Print proof (command + output) for every claim.'
 )
@@ -550,6 +609,10 @@ if ! ( set -o noclobber; printf 'pid=%s\nname=%s\nstarted=%s\nplan=%s\n' "$$" "$
 fi
 release_lock() { rm -f "$LOCK"; }
 trap 'release_lock' ERR
+
+# the guard's limits for this night (launch cap) and a clean slate: no stop file, no launch count from an earlier night
+rm -f "$STATE/overnight-stop" "$STATE/overnight-launches"
+printf '{"launchCap": %s, "stopEpoch": %s}\n' "$LAUNCHCAP" "$STOP_EPOCH" > "$STATE/overnight-limits.json"
 
 # initial prompt: /goal is processed as a command when it is the initial prompt (tested on 2.1.285)
 printf '/goal %s' "$GOAL_TEXT" > "$PROMPTFILE"
@@ -599,7 +662,7 @@ CAFF_PID=$!
   printf '%s claude_pid=%s caffeinate_pid=%s stop=%s plan=%s\n' "$(stamp)" "$CLAUDE_PID" "$CAFF_PID" "$EFFECTIVE_STOP" "$PLAN"
 } >> "$LOG"
 
-nohup bash "$SELF" --_heartbeat --_pid "$CLAUDE_PID" --_stop "$STOP_EPOCH" --_log "$LOG" --_ledger "$LEDGER" --_lock "$LOCK" </dev/null >/dev/null 2>&1 &
+nohup bash "$SELF" --_heartbeat --_pid "$CLAUDE_PID" --_stop "$STOP_EPOCH" --_log "$LOG" --_ledger "$LEDGER" --_lock "$LOCK" --_caff "$CAFF_PID" </dev/null >/dev/null 2>&1 &
 HB=$!
 printf 'pid=%s\nclaude_pid=%s\ncaffeinate_pid=%s\nname=%s\nstarted=%s\nplan=%s\n' "$HB" "$CLAUDE_PID" "$CAFF_PID" "$NAME" "$(stamp)" "$PLAN" > "$LOCK"
 trap - ERR
