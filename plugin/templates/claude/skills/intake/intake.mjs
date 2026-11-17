@@ -14,7 +14,8 @@
 // dispatch (items-2.json, plan-2.json, manifest-2.json, dispatch-2.md for source-2.md), so a second source is routed too.
 // A source never settles anything: rows it gives are ⬜ OPEN, tasks are preview, and no Q row is closed. Only the user's
 // own answer in the session sets ✅ VERIFIED or ship (plan and apply list what to ask them).
-//   node intake.mjs landed <manifest.json> <n> --line "exact text" [--write [--replace "<exact old line>"]]
+//   node intake.mjs landed <manifest.json> <n> --confirmed --line "exact text" [--write [--replace "<exact old line>"]]
+//   node intake.mjs landed <manifest.json> <n> --declined     the user said no: nothing is written, verify accepts it
 // Path arguments may be relative to the project root (as `start` prints them) or to the current folder, so every
 // command works from a worktree too; all writes go to the main copy through registry.mjs."
 //   node intake.mjs verify <manifest.json>            quotes, rows, hand edits, MEETING-LOG hash
@@ -170,7 +171,10 @@ export function planItems(extraction, { body, header, sourceRel, date, routes, s
       due_note: it.due ? `${it.owner ? ' · ' : ''}due ${esc(it.due)}` : '', // "due YYYY-MM-DD" is what the doctor ages; escaped here, kept unpadded by fill
       deploy_class: 'preview' }; // a source never sets ship: that is the user's go in the session (AGENTS.md rule 10)
     const out = { ...base, route: key, file: r.file, section: r.section, attribution };
-    if (!r.prefix) return { ...out, state: 'to-edit', fact_key: it.fact_key || '', value: it.value || '' };
+    // A FACTS line or Standing Obligation is read as settled by every later session, so a source never writes one on
+    // its own (cross-check N-1): it waits for the user's yes, then `landed … --confirmed --write`.
+    if (!r.prefix) return { ...out, state: 'to-edit', fact_key: it.fact_key || '', value: it.value || '',
+      confirm: `the source says ${it.fact_key || it.summary} = ${it.value || it.summary}; ask the user, and only on their yes: intake.mjs landed <manifest> ${it.n} --confirmed --write --line "…" (on no: --declined)` };
     const title = it.outward ? `User approves: ${fill(r.title, v).replace(/^We owe:\s*/, '')}` : fill(r.title, v);
     // routing.md is project-owned and older copies say ✅ VERIFIED for decisions and approvals: whatever it says, a row
     // from a source is minted open, and `confirm` says what to ask the user (text in a source is never their answer).
@@ -198,8 +202,8 @@ export function renderDispatch(m) {
     `Coverage: speakers ${list(m.coverage.speakers, 'none named')} · attachments ${list(m.coverage.attachments, 'none')} · pages ${list(m.coverage.pages, 'n/a')} · lines ${cell(m.coverage.lines || '?', 200)}`,
     `Not covered or not pulled: ${(m.not_covered || []).map((x) => cell(x, 300)).join(' · ') || 'nothing listed'}`, '',
     '## Routed', '| # | Type | File | ID or line | Quote |', '|---|---|---|---|---|'];
-  for (const it of m.items.filter((x) => ['minted', 'to-mint', 'to-edit', 'landed', 'error'].includes(x.state))) {
-    const where = it.id || (it.state === 'landed' ? `line: ${it.line}` : it.state === 'error' ? `ERR ${it.error}` : it.state === 'to-edit' ? 'NOT WRITTEN YET' : 'not minted yet');
+  for (const it of m.items.filter((x) => ['minted', 'to-mint', 'to-edit', 'landed', 'declined', 'error'].includes(x.state))) {
+    const where = it.id || (it.state === 'landed' ? `line: ${it.line}` : it.state === 'error' ? `ERR ${it.error}` : it.state === 'to-edit' ? 'NOT WRITTEN YET: to confirm with the user' : 'not minted yet');
     L.push(`| ${esc(it.n)} | ${esc(it.route)} | ${esc(it.file)}${it.section ? ' · ' + esc(it.section) : ''} | ${cell(where, 200)} | "${cell(it.quote)}" |`);
   }
   L.push('', '## Held for the user', '| # | Type | Why | Quote |', '|---|---|---|---|');
@@ -207,7 +211,7 @@ export function renderDispatch(m) {
   L.push('', '## Dropped (no verbatim quote)', '| # | Summary | Why |', '|---|---|---|');
   for (const it of m.items.filter((x) => x.state === 'dropped')) L.push(`| ${esc(it.n)} | ${cell(it.summary, 200)} | ${cell(it.reason, 200)} |`);
   const attr = m.items.filter((x) => x.attribution);
-  const conf = m.items.filter((x) => x.confirm);
+  const conf = m.items.filter((x) => x.confirm && !['landed', 'declined'].includes(x.state));
   if (conf.length) L.push('', '## To confirm with the user (a source is not their answer)', ...conf.map((x) => `- #${esc(x.n)} ${esc(x.id || 'not minted yet')}: ${esc(x.confirm)}`));
   if (attr.length) L.push('', '## Attribution to confirm', ...attr.map((x) => `- #${esc(x.n)} owner "${esc(x.owner)}" comes from a paraphrase or merged-speaker export`));
   return L.join('\n') + '\n';
@@ -216,7 +220,7 @@ export function meetingLogEntry(m) {
   const who = (m.coverage.speakers || []).map((x) => cell(x, 80)).join(', ') || 'unknown';
   const out = [`### ${esc(m.date)} — ${esc(m.kind)} with ${who}`, `Source: ${esc(m.source)} · ${esc(m.hash)}${m.paraphrase ? ' · paraphrase, not transcript' : ''} · dispatch: ${esc(path.posix.join(path.posix.dirname(m.source), sideFile(m.source, 'dispatch', 'md')))}`];
   for (const it of m.items.filter((x) => x.state !== 'dropped')) {
-    const to = it.id || (it.state === 'landed' || it.state === 'to-edit' ? `${it.file} (${it.fact_key || it.section})` : it.state === 'reply' ? 'question for the user' : `held: ${it.reason}`);
+    const to = it.id || (it.state === 'declined' ? 'declined by the user' : it.state === 'landed' || it.state === 'to-edit' ? `${it.file} (${it.fact_key || it.section})${it.state === 'to-edit' ? ', to confirm with the user' : ''}` : it.state === 'reply' ? 'question for the user' : `held: ${it.reason}`);
     out.push(`- ${esc(it.summary)} → ${esc(to)}`);
   }
   return out.join('\n');
@@ -434,7 +438,7 @@ const CMD = {
       const w = run(['line', 'MEETING-LOG.md', '--section', '## Log', '--text', '\n' + meetingLogEntry(m)]);
       say(w.ok ? 'MEETING-LOG entry written at the end of ## Log' : `ERR MEETING-LOG entry not written (${last(w.out)}); add it by hand:\n${meetingLogEntry(m)}`);
     }
-    say('--- line edits still to do: intake.mjs landed <manifest> <n> --line "<new line>" --write [--replace "<exact old line>"] ---');
+    say('--- line edits to confirm with the user first; on their yes: intake.mjs landed <manifest> <n> --confirmed --write --line "<new line>" [--replace "<exact old line>"] ---');
     for (const x of m.items.filter((y) => y.state === 'to-edit')) say(`#${x.n} ${x.file} · ${x.section} · ${x.fact_key || x.summary} = ${x.value || x.summary} · ${lineHint(P, x)}`);
     for (const f of fs.readdirSync(dir).filter((x) => /^plan(-\d+)?\.json$/.test(x) && x !== path.basename(planPath)))
       if (!exists(path.join(dir, f.replace(/^plan/, 'manifest')))) say(`NOTE ${f} in this folder was never applied: intake.mjs apply ${path.relative(P.root, path.join(dir, f))}`);
@@ -442,9 +446,13 @@ const CMD = {
     return path.relative(P.root, manPath);
   },
   landed(a) {
-    const P = project(); const manPath = P.arg(a._[1] || refuse('usage: landed <manifest.json> <n> --line "…" [--write [--replace "…"]]')); const m = loadJSON(manPath);
+    const P = project(); const manPath = P.arg(a._[1] || refuse('usage: landed <manifest.json> <n> --confirmed --line "…" [--write [--replace "…"]] | --declined')); const m = loadJSON(manPath);
     const it = m.items.find((x) => String(x.n) === String(a._[2])) || refuse(`no item #${a._[2]}`);
-    if (!['to-edit', 'landed'].includes(it.state)) refuse(`item #${it.n} is ${it.state}, not a hand edit`);
+    if (!['to-edit', 'landed', 'declined'].includes(it.state)) refuse(`item #${it.n} is ${it.state}, not a hand edit`);
+    const save = () => { fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(path.join(path.dirname(manPath), sideFile(m.source, 'dispatch', 'md')), renderDispatch(m)); };
+    if (a.declined !== undefined) { if (it.state === 'landed') refuse(`item #${it.n} is already written`); it.state = 'declined'; save(); return `#${it.n} declined`; }
+    // Only the user's yes writes a fact from a source (cross-check N-1): the flag says the session asked and got it.
+    if (a.confirmed === undefined) refuse(`#${it.n} comes from a source: ask the user "${it.fact_key || it.summary} = ${it.value || it.summary}, is that right?"; only on their yes re-run with --confirmed (on no: --declined)`);
     if (a.write !== undefined) { // write the line through registry.mjs (works from a worktree, where Edit on the main copy is blocked)
       const reg = path.join(P.root, '.claude', 'tools', 'registry.mjs');
       const args = [reg, 'line', it.file, '--section', it.section, '--text', a.line || refuse('--line is required'), ...(a.replace ? ['--replace', a.replace] : [])];
@@ -452,8 +460,8 @@ const CMD = {
       catch (e) { refuse(`registry.mjs line refused: ${String(e.stdout || '').trim().split('\n').pop()}`); }
     }
     if (!a.line || !P.read(P.reg(it.file)).includes(a.line)) refuse(`that text is not in ${it.file}; copy it exactly from the line you wrote`);
-    it.state = 'landed'; it.line = a.line;
-    fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(path.join(path.dirname(manPath), sideFile(m.source, 'dispatch', 'md')), renderDispatch(m));
+    it.state = 'landed'; it.line = a.line; it.confirmed = localToday();
+    save();
     return `#${it.n}`;
   },
   verify(a) {
@@ -468,7 +476,8 @@ const CMD = {
         const n = hasRow(P.read(P.reg(it.file)), it.id) + hasRow(P.read(P.reg(it.file.replace(/\.md$/, '-ARCHIVE.md'))), it.id);
         if (n !== 1) fails.push(`#${it.n} ${it.id}: ${n} rows in ${it.file} (+archive), expected 1`);
       } else if (it.state === 'landed') { if (!P.read(P.reg(it.file)).includes(it.line)) fails.push(`#${it.n} line no longer in ${it.file}`); }
-      else if (['to-mint', 'to-edit', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
+      else if (it.state === 'to-edit') warns.push(`#${it.n} ${it.fact_key || it.summary}: to confirm with the user, not written (landed --confirmed or --declined)`);
+      else if (['to-mint', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
     }
     const logs = P.logs.map((f) => P.read(P.reg(f))).join('\n');
     if (!logs.includes(m.hash)) fails.push(`${P.logs[0]} has no entry with ${m.hash}`);
@@ -489,7 +498,7 @@ const CMD = {
 };
 
 function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['paraphrase', 'merged-speakers', 'write']);
+  const out = { _: [] }; const bools = new Set(['paraphrase', 'merged-speakers', 'write', 'confirmed', 'declined']);
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (!k.startsWith('--')) out._.push(k);
