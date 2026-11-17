@@ -443,6 +443,25 @@ else
 fi
 warn "auto mode can still be unavailable (the model, the plan, or turned off server-side): 2 min after launch, look at the window and confirm its mode shows auto; if it shows Manual, close it"
 
+# 8b2. workflows (cross-check C-24): the night builds with the build-slices workflow and verifies with verify-change.
+# They are off with "disableWorkflows": true in a settings file or CLAUDE_CODE_DISABLE_WORKFLOWS=1, and on a Pro plan
+# until turned on in /config (https://code.claude.com/docs/en/workflows "Turn workflows off", read 2026-11-17).
+WF_OFF=$(node -e '
+  const fs = require("fs"); const hits = [];
+  for (const f of process.argv.slice(1)) { let j; try { j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { continue; }
+    if (j && j.disableWorkflows === true) hits.push(f); }
+  console.log(hits.join(" · "));' "$USER_SETTINGS" "$PROJECT/.claude/settings.json" "$PROJECT/.claude/settings.local.json" "$PROJECT/$SETTINGS_REL" "$MANAGED_SETTINGS" 2>/dev/null || echo "?")
+if [ -n "${CLAUDE_CODE_DISABLE_WORKFLOWS:-}" ] && [ "${CLAUDE_CODE_DISABLE_WORKFLOWS}" != "0" ]; then
+  fail "CLAUDE_CODE_DISABLE_WORKFLOWS is set: the night cannot run build-slices or verify-change. Unset it before launching"
+elif [ "$WF_OFF" = "?" ]; then
+  warn "could not read the settings files for disableWorkflows; check that none sets it to true"
+elif [ -n "$WF_OFF" ]; then
+  fail "workflows are turned off by \"disableWorkflows\": true in: $WF_OFF. The night builds and verifies with workflows; remove that key (a managed file needs its admin)"
+else
+  pass "no settings file turns workflows off (disableWorkflows)"
+fi
+warn "on a Pro plan workflows stay off until turned on in /config (Dynamic workflows); check that row once before the first night"
+
 # 8c. a preview to verify on: the night marks an item VERIFIED only after a fresh verifier on a preview of that sha
 PREVIEW=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(((c.commands || {}).previewDeploy || "").trim() ? "set" : (c.stack || "unknown")); } catch { console.log("unknown"); }' "$PROJECT/.claude/clockwork.json" 2>/dev/null || echo unknown)
 if [ "$PREVIEW" = "set" ]; then
@@ -461,7 +480,7 @@ TRUST=$(node -e '
   } catch(e){console.log("unknown")}' "$PROJECT" 2>/dev/null || echo unknown)
 case "$TRUST" in
   yes) pass "project folder is already trusted (no trust prompt to block the night)" ;;
-  no) warn "project folder may not be trusted yet: open 'claude' in it once by hand and accept, or the window stops at a prompt and /goal is unavailable" ;;
+  no) fail "project folder is not trusted yet: open 'claude' in it once by hand and accept the trust prompt, or the window waits at that prompt all night and /goal is unavailable (C-24)" ;;
   *) warn "could not read trust state; make sure you have opened claude in this folder once" ;;
 esac
 

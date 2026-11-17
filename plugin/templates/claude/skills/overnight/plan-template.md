@@ -31,6 +31,7 @@ Has a pass/fail but touches production data, main, a client message, billing or 
 - Time: read `date` for every timestamp and every stop-time check. Never estimate.
 - Each cycle: re-read the ledger, pick one slice, build it, fresh verify, commit, add one ledger line with the running spend total.
 - Retry cap: 2 attempts per defect, then accept the result, flag it in the ledger, and move on.
-- Independent slices: the `build-slices` workflow (at most 4 builders, one owner per file); then `verify-change` per the `verify-task` skill, scoped with `groups` to the changed area. Each writes its report stub first and commits as soon as something verifies.
+- Independent slices: the `build-slices` workflow (at most 4 builders at once, one owner per file); then `verify-change` per the `verify-task` skill, scoped with `groups` to the changed area.
+- Agent limits the user approves with this plan (each run's `maxAgents`): build-slices <n> builders (≤ 8), verify-change <n> agents (verify-plan.mjs prints each run's count; over it, the item is FLAGGED). Each writes its report stub first and commits as soon as something verifies.
 - Source of truth when sources disagree on structure or content: the client's decision (CD row), then the sitemap/IA, then the wireframe or generated build (layout only). Design changes go to the designer; never override a design sign-off. Anything else unclear: flag it once, log the deviation, keep it revertable in one commit.
 - At the stop time: start no new work, update the registry rows, run the `handover` skill.
