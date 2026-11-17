@@ -94,15 +94,19 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return path.res
 // 'local' = safe to read · 'offloaded' · 'missing' · 'unreadable' (the file's details could not be looked up).
 // Pass `st` when the caller already has the fs.Stats (a symlink's lstat is 'local': it is never read through).
 // CLOCKWORK_FAKE_OFFLOADED (the kit's tests only): paths, separated by ":", treated as offloaded.
+// macOS only (cross-check B-1, 2026-11-17): elsewhere a small or sparse file can report 0 blocks (libuv on Windows sets
+// st_blocks from the allocation size), and a healthy file was refused with a macOS-only hint.
 export function offloadState(p, st = null) {
   if (!st) { try { st = fs.statSync(p); } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'unreadable'; } }
   if (!st.isFile()) return 'local';
-  if (st.size > 0 && st.blocks === 0) return 'offloaded';
+  if (process.platform === 'darwin' && st.size > 0 && st.blocks === 0) return 'offloaded';
   const fake = process.env.CLOCKWORK_FAKE_OFFLOADED;
   if (fake && fake.split(path.delimiter).some((f) => f && real(f) === real(p))) return 'offloaded';
   return 'local';
 }
-export const offloadNote = (p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`;
+export const offloadNote = (p) => (process.platform === 'darwin'
+  ? `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`
+  : `not checked: ${p} is not stored on this disk (a cloud or sync placeholder) — make it available offline, then re-run`);
 const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 function parseArgs(argv) {

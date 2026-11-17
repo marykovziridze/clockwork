@@ -21,11 +21,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // iCloud may offload project files; reading one can wait forever. The kit's one check is registry.mjs offloadState
 // (loaded only if registry.mjs itself is on this Mac; otherwise the same rule inline: a file with size but no blocks).
 const REG_TOOL = path.join(HERE, '..', 'tools', 'registry.mjs');
-const bareOffload = (p) => { try { const s = fs.statSync(p); return s.isFile() && s.size > 0 && s.blocks === 0 ? 'offloaded' : 'local'; } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'unreadable'; } };
+const bareOffload = (p) => { try { const s = fs.statSync(p); return s.isFile() && process.platform === 'darwin' && s.size > 0 && s.blocks === 0 ? 'offloaded' : 'local'; } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'unreadable'; } };
 let REG = null;
 if (bareOffload(REG_TOOL) === 'local') { try { REG = await import(new URL('../tools/registry.mjs', import.meta.url).href); } catch { /* inline rule below */ } }
 const offloadState = REG?.offloadState || bareOffload;
-const offloadNote = REG?.offloadNote || ((p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`);
+const offloadNote = REG?.offloadNote || ((p) => (process.platform === 'darwin' ? `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run` : `not checked: ${p} is not stored on this disk (a cloud or sync placeholder) — make it available offline, then re-run`));
 // The text of a project file, or null (missing, unreadable, or offloaded: then a warning says so; never read).
 function readLocal(p, warnings) {
   const st = offloadState(p);

@@ -29,11 +29,11 @@ import { fileURLToPath } from 'node:url';
 // forever. registry.mjs itself is loaded only if it is on this Mac; if not, the same rule (size but no blocks) inline.
 let ROWS = null, ROWS_ERR = '';
 const REG_TOOL = new URL('../tools/registry.mjs', import.meta.url);
-const bareOffload = (p) => { try { const s = statSync(p); return s.isFile() && s.size > 0 && s.blocks === 0 ? 'offloaded' : 'local'; } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'unreadable'; } };
+const bareOffload = (p) => { try { const s = statSync(p); return s.isFile() && process.platform === 'darwin' && s.size > 0 && s.blocks === 0 ? 'offloaded' : 'local'; } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'unreadable'; } };
 if (bareOffload(fileURLToPath(REG_TOOL)) === 'offloaded') ROWS_ERR = `${fileURLToPath(REG_TOOL)} is offloaded by iCloud (open it in Finder or run \`brctl download "${fileURLToPath(REG_TOOL)}"\`)`;
 else try { ROWS = await import(REG_TOOL.href); } catch (e) { ROWS_ERR = e && e.message; }
 const offloadState = ROWS?.offloadState || bareOffload;
-const offloadNote = ROWS?.offloadNote || ((p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`);
+const offloadNote = ROWS?.offloadNote || ((p) => (process.platform === 'darwin' ? `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run` : `not checked: ${p} is not stored on this disk (a cloud or sync placeholder) — make it available offline, then re-run`));
 
 const VERSION = '2.5.0'; // = the kit's VERSION file (test/installer.test.mjs keeps them equal)
 // Documented defaults (CONTRACT §4). clockwork.json overrides any top-level key; agingDays merges per key.
