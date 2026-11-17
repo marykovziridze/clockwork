@@ -482,7 +482,9 @@ export function allowRules(stagingArg) {
   const ob = `node "${path.join(kit, 'onboard', 'onboard.mjs')}"`;
   const rules = [
     [`Edit(${permPath(st)}/**)`, 'create and edit files inside this staging copy only'],
-    ...['census', 'compare', 'migrate', 'sources', 'quotes', 'coverage'].map((c) => [`Bash(${ob} ${c} *)`, `onboarding's ${c} step (read-only, or writes in staging)`]),
+    [`Bash(${ob} census "${st}" --out "${path.join(st, WORKDIR, 'census-after.json')}")`, 'the after-count, written only to that file'],
+    [`Bash(${ob} compare *)`, 'compare two counts (reads only)'],
+    ...['migrate', 'sources', 'quotes', 'coverage'].map((c) => [`Bash(${ob} ${c} "${st}" *)`, `onboarding's ${c} step on this staging copy`]),
     [`Bash(node "${path.join(kit, 'install.mjs')}" "${st}" *)`, 'the installer, on this staging copy only'],
     [`Bash(node "${path.join(st, '.claude', 'hooks', 'clockwork-doctor.mjs')}" *)`, "the staging copy's doctor report"],
     [`Bash(env -u CLAUDE_PROJECT_DIR CLOCKWORK_ROOT="${st}" node "${path.join(st, '.claude', 'tools', 'registry.mjs')}" *)`, 'registry rows in the staging copy, one at a time'],
@@ -1425,7 +1427,14 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
     let before = null;
     try { before = JSON.parse(readText(cbPath)); } catch { /* checked below */ }
     if (!before || before.version !== 1 || !before.files) refuse(`${path.relative(st, cbPath)} is missing or not a census: run onboard.mjs census on the fresh staging copy (skill step 4) before anything changes it, or re-stage. Nothing written.`);
-    const cmp = compare(before, census(st), planText);
+    // The baseline is the read-only before-copy, not a file anyone can rewrite (verify-g3 N4): a census-before.json
+    // that no longer matches pristine/ was taken again after staging changed, and is refused.
+    const pr = path.join(st, PRISTINE);
+    if (!exists(pr)) refuse(`no before-copy (${PRISTINE}) in this staging copy, so nothing proves what it held at stage time; re-stage. Nothing written.`);
+    const base = census(pr);
+    const sig = (c) => Object.keys(c.files).sort().map((f) => `${f}:${(c.files[f].lines || []).map((l) => l[1]).join(',')}`).join('\n');
+    if (sig(base) !== sig(before)) refuse(`${path.relative(st, cbPath)} does not match the before-copy ${PRISTINE}: the baseline was taken again after staging changed. Re-stage, or onboard.mjs rebase, which rebuilds both. Nothing written.`);
+    const cmp = compare(base, census(st), planText);
     if (cmp.lost.length) refuse(`compare finds ${cmp.lost.length} item(s) LOST (${cmp.lost.slice(0, 3).map((x) => x.where || x.id).join(', ')}${cmp.lost.length > 3 ? ' …' : ''}): run onboard.mjs compare and fix staging first. Nothing written.`);
     say.push(`compare re-run before writing: nothing lost (${cmp.reportOnly.length} line(s) only in the onboarding archive, named by the plan)`);
   }
@@ -2008,6 +2017,16 @@ function main(argv) {
     }
     case 'census': {
       if (!a._[0]) refuse('usage: census <dir> [--out f.json] [--json]');
+      // --out is the census JSON and nothing else (verify-g3 N4, N5): for a staging copy it goes only into its
+      // .clockwork-onboard/ folder; census-before.json is written once (the fresh copy's count, skill step 4), so a
+      // second count after staging changed cannot become the baseline; an existing file that is not a census is never
+      // overwritten.
+      if (a.out) {
+        const outAbs = path.resolve(a.out), dirAbs = real(path.resolve(a._[0]));
+        if (exists(path.join(dirAbs, MANIFEST)) && !within(path.resolve(real(path.dirname(outAbs)), path.basename(outAbs)), path.join(dirAbs, WORKDIR))) refuse(`--out for a staging copy must be inside ${path.join(dirAbs, WORKDIR)}; nothing written`);
+        if (path.basename(outAbs) === 'census-before.json' && exists(outAbs)) refuse(`${outAbs} exists: the before-count is taken once, on the fresh staging copy. Re-stage (or onboard.mjs rebase) to take a new one; nothing written`);
+        if (exists(outAbs)) { let old = null; try { old = JSON.parse(readText(outAbs)); } catch { /* not JSON */ } if (!old || old.version !== 1 || !old.files) refuse(`${outAbs} exists and is not a census; nothing written`); }
+      }
       const c = census(a._[0]);
       if (a.out) writeAtomic(path.resolve(a.out), JSON.stringify(c) + '\n');
       if (a.json) json(c);
@@ -2049,7 +2068,7 @@ function main(argv) {
       if (!a._[0]) refuse('usage: allow <staging> [--json]');
       const r = allowRules(a._[0]);
       if (a.json) json(r); else for (const x of r.rules) out(`ALLOW ${x.rule}    · ${x.why}`);
-      return `allow: ${r.rules.length} rule(s) for this run. Add them with /permissions (Allow, user settings, so the project is not written) before the workflow; remove them after apply. Nothing here allows apply or a write in the real project`;
+      return `allow: ${r.rules.length} rule(s) for this run. Add them with /permissions (Allow, user settings, so the project is not written) before the workflow; remove them after apply. Nothing here allows apply, stage, clean, rebase, a before-count, or a write outside this staging copy`;
     }
     case 'quotes': {
       if (a._.length < 2) refuse('usage: quotes <staging> <items.json> [--json]');
