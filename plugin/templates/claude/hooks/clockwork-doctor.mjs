@@ -606,7 +606,10 @@ function checkDecisions() {
   if (i < 0) { notChecked.push(`Settled-decision checks: no "## ${secName}" section in ${client.f.rel}.`); return; }
   const askFile = solo ? (cfg.idPrefixes.A ? reg(cfg.idPrefixes.A) : null) : client, askPre = solo ? 'A' : 'C';
   const end = client.f.lines.findIndex((l, j) => j > i && l.startsWith('## '));
-  const block = client.f.lines.slice(i + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('|') && !/^\|\s*:?-+/.test(l));
+  // A voided (reversed) row and one still open (intake mints a source's decision "⬜ OPEN to confirm with the user")
+  // settle nothing (cross-check B-15): only the other rows count.
+  const unsettled = (l) => /^[*_~\s]*(?:✖|⬜)/u.test(ROWS.statusOf(l)?.text || '');
+  const block = client.f.lines.slice(i + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('|') && !/^\|\s*:?-+/.test(l) && !unsettled(l));
   for (const ln of block) { // struck text is the cure for an append-only table, so it never counts
     const low = ln.toLowerCase().replace(/~~[^~]*~~/g, ' ');
     const hit = SELF_OPEN.find((p) => new RegExp(`\\b${p}\\b`).test(low));

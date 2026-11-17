@@ -431,7 +431,7 @@ function main() {
   // flip on one run and back on the next upgrade).
   const mode = cfg ? cfg.mode || 'client' : o.mode || 'client';
   if (!MODES.includes(mode)) fail(`mode "${mode}" in clockwork.json is not one of ${MODES.join('|')}; edit it by hand`);
-  if (o.mode && cfg && mode !== o.mode) notices.push(`--mode ${o.mode} ignored: clockwork.json says ${mode} and is project-owned. Switching an existing project is a migration, not a flag: ${o.mode === 'solo' ? 'set "mode": "solo" and "idPrefixes" {T, A, D: "DECISIONS.md"} in clockwork.json, create DECISIONS.md from the kit\'s templates/solo/registries/, move CLIENT/MEETING-LOG/APPROVAL-QUEUE rows where they belong, and reword AGENTS.md and CLAUDE.md (project-owned, never rewritten)' : 'remove "mode" and restore the client idPrefixes in clockwork.json; the client registries are then created on the next run'}. Then re-run`);
+  if (o.mode && cfg && mode !== o.mode) notices.push(`--mode ${o.mode} ignored: clockwork.json says ${mode} and is project-owned. Switching an existing project is a migration, not a flag: ${o.mode === 'solo' ? 'set "mode": "solo" and "idPrefixes" {"T": "TASKS.md", "A": "OPEN-ASKS.md", "D": "DECISIONS.md"} in clockwork.json; move CLIENT, MEETING-LOG and APPROVAL-QUEUE rows where they belong (decisions to D rows, asks to A rows); delete .claude/skills/intake/routing.md and .claude/ROUTING.md (project-owned: the re-run writes the solo tables, after you copy any row of your own); reword AGENTS.md and CLAUDE.md (project-owned, never rewritten). The re-run creates DECISIONS.md, and names the client files solo does not use (pre-send, CLIENT.md …) for you to delete' : 'remove "mode" and restore the client idPrefixes in clockwork.json; the client registries are then created on the next run'}. Then re-run`);
   const agentModel = cfg ? cfg.agentModel || null : o.agentModel || null;
   if (agentModel && !AGENT_MODELS.includes(agentModel)) fail(`agentModel "${agentModel}" in clockwork.json is not one of ${AGENT_MODELS.join('|')}; edit it by hand`);
   if (o.agentModel && cfg && agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} ignored: clockwork.json is project-owned and says ${agentModel || 'nothing (kit pins)'}. Set "agentModel" there by hand, then re-run`);
@@ -581,7 +581,8 @@ function main() {
       else plan.push({ action: 'keep', dest: '.gitignore', note: 'has every kit line' });
     }
   }
-  for (const f of Object.keys(manifest?.files || {})) if (!seen.has(f)) notices.push(`${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`);
+  const soloUnused = (f) => mode === 'solo' && [...SOLO_SKIP].some((s) => f.endsWith(s.replace(/^registries\//, '').replace(/^claude\//, '')));
+  for (const f of Object.keys(manifest?.files || {})) if (!seen.has(f)) notices.push(soloUnused(f) ? `${f} is not used in solo mode — left in place; delete it by hand once its content is moved` : `${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`);
 
   // Checks that print a fix but edit nothing.
   if (exists(P('CLAUDE.md'))) {
