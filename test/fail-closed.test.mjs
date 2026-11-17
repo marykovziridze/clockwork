@@ -113,3 +113,33 @@ test('A-17: a script line of ssh plus 40 option tokens is judged in well under t
   fs.writeFileSync(path.join(root, 'y.sh'), 'ssh -p 2222 -o StrictHostKeyChecking=no deploy@prod.example "ls"\n');
   assert.equal(bash('bash y.sh', root, NIGHT).code, 2, 'a real ssh remote command in a script is still denied overnight');
 });
+
+// verify-g1 N16: leftovers. Exit codes are 0 (allow, ask, or a visible day notice) or 2 (deny), never 1 or a silent 0.
+test('N16 guard-edit: a hook input whose cwd is not text is a visible notice by day and a deny overnight (was exit 1)', () => {
+  const root = project();
+  for (const cwd of [5, null, ['a']]) {
+    const input = { session_id: 's', cwd, tool_name: 'Edit', tool_input: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' } };
+    const day = hook(EDIT, { input, env: { CLAUDE_PROJECT_DIR: root } });
+    assert.equal(day.code, 0, `day cwd=${JSON.stringify(cwd)}: ${day.err}`);
+    const night = hook(EDIT, { input, env: { CLAUDE_PROJECT_DIR: root, ...NIGHT } });
+    assert.ok(night.code === 0 || night.code === 2, `night cwd=${JSON.stringify(cwd)}: exit ${night.code} ${night.err}`);
+    assert.notEqual(night.code, 1);
+  }
+});
+
+test('N16 guard-bash: a hook input that is null or a list is denied overnight and named by day (was a silent exit 0)', () => {
+  for (const raw of ['null', '[]', '[{"tool_name":"Bash"}]', '"text"', '7']) {
+    const day = hook(GUARD, { raw });
+    assert.equal(day.code, 0); assert.match(day.json?.systemMessage || '', /NOT checked/, raw);
+    const night = hook(GUARD, { raw, env: NIGHT });
+    assert.equal(night.code, 2, `night ${raw}: ${night.out}`);
+  }
+});
+
+test('N16 guard-edit: a clockwork.json that is a JSON list is broken like invalid JSON (denied overnight, named by day)', () => {
+  const root = project('[]');
+  const night = edit('src/a.ts', root, NIGHT);
+  assert.equal(night.code, 2, night.out); assert.match(night.err, /clockwork\.json is not a JSON object/);
+  const day = edit('src/a.ts', root);
+  assert.equal(day.code, 0); assert.match(day.json?.systemMessage || '', /clockwork\.json is not a JSON object/);
+});

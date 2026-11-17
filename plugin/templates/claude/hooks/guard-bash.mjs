@@ -1417,7 +1417,8 @@ async function main() {
   }
   let input;
   try { input = JSON.parse(raw || '{}'); } catch { return failOpen('could not read the hook input'); }
-  if (!input || typeof input !== 'object') input = {};
+  // null, a list, a string or a number is not hook input (verify-g1 N16: these passed silently, overnight too).
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return failOpen('the hook input was not a JSON object');
   if (input.tool_name && !['Bash', 'Monitor', 'PowerShell'].includes(input.tool_name)) process.exit(0);
   const powershell = input.tool_name === 'PowerShell';
   const raw0 = input.tool_input && input.tool_input.command;

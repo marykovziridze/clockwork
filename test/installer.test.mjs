@@ -637,3 +637,55 @@ test('Fix 14: an upgrade adds no env line to an older install and names the ones
   assert.equal(run(REAL_TPL, [q, '--apply', '--stack', 'other']).code, 0);
   assert.match(run(REAL_TPL, [q, '--worktree-env']).out, /--worktree-env ignored: clockwork\.json is project-owned\. Set "worktreeEnv": true there/);
 });
+
+// ── verify-g1 N13, N14: a script wired twice; a missing or broken hook-history.json ─────────────────────────────────
+test('N13: a kit script wired twice is updated in every place; two kit-default copies become one', () => {
+  const { t, cur } = kitWithHistory();
+  const p = proj();
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START, OLD_START] }] } }));
+  const r = run(t, [p, '--apply', '--stack', 'nextjs']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.claude/settings.json'))).hooks.SessionStart, cur.SessionStart, 'same group twice: one current entry');
+  assert.doesNotMatch(r.out, /kept yours/);
+  assert.match(row(run(t, [p, '--apply']).out, '.claude/settings.json'), /^keep/);
+  // The verifier's case: also wired under a matcher of the user's own (guard-bash under "Bash|Monitor" and "Bash").
+  const p2 = proj();
+  put(path.join(p2, '.claude/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }, { matcher: 'startup', hooks: [OLD_START] }] } }));
+  const r2 = run(t, [p2, '--apply', '--stack', 'nextjs']);
+  assert.equal(r2.code, 0, r2.out);
+  const h = cur.SessionStart[0].hooks[0];
+  assert.deepEqual(JSON.parse(read(path.join(p2, '.claude/settings.json'))).hooks.SessionStart, [cur.SessionStart[0], { matcher: 'startup', hooks: [h] }], 'both copies brought up to date, the user\'s matcher kept');
+  assert.match(r2.out, /NOTE .*SessionStart runs session-start\.mjs a second time under your matcher "startup".*runs twice/);
+  assert.match(row(run(t, [p2, '--apply']).out, '.claude/settings.json'), /^keep/);
+});
+
+test('N13: a script wired twice, once as an old kit default and once changed by the user: the old copy goes, the user\'s stays', () => {
+  const { t } = kitWithHistory();
+  const p = proj();
+  const mine = { ...OLD_START, timeout: 99 };
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }, { matcher: 'startup', hooks: [mine] }] } }));
+  const r = run(t, [p, '--apply', '--stack', 'nextjs']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.claude/settings.json'))).hooks.SessionStart, [{ matcher: 'startup', hooks: [mine] }]);
+  assert.match(r.out, /SessionStart runs session-start\.mjs with your own settings — kept yours/);
+});
+
+test('N14: a missing hook-history.json is a visible warning; one that is there but unreadable stops the installer and writes nothing', () => {
+  const { t } = kitWithHistory();
+  const hist = path.join(path.dirname(t), 'hook-history.json');
+  fs.rmSync(hist);
+  const p = proj();
+  const miss = run(t, [p, '--stack', 'nextjs']);
+  assert.equal(miss.code, 0, miss.out);
+  assert.match(miss.out, /WARN {2}hook-history\.json not found .*every kit hook entry an earlier version wrote counts as your own/);
+  put(hist, '{"settings": [');
+  const p2 = proj();
+  put(path.join(p2, '.claude/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }] } }));
+  const before = snapshot(p2);
+  const bad = run(t, [p2, '--apply', '--stack', 'nextjs']);
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /ERR .*hook-history\.json is not valid JSON/);
+  assert.deepEqual(snapshot(p2), before, 'nothing written');
+  const rm = run(t, [p2, '--remove']);
+  assert.match(rm.out, /hook-history\.json is not valid JSON/);
+});
