@@ -112,11 +112,16 @@ describe('guard-bash protocol', () => {
     assert.equal(bash('pnpm deploy:prod', root, { CLAUDE_PROJECT_DIR: root }).code, 0, 'not overnight: allowed');
     assert.equal(bash('pnpm build', root, { OVERNIGHT: '1', CLAUDE_PROJECT_DIR: root }).code, 0);
   });
-  test('broken clockwork.json falls back to the default production patterns', () => {
+  // Changed by Fix 2 (cross-check A-5): a broken file used to mean "the defaults" silently; now it is named on every
+  // call by day, and overnight every command is denied (see test/fail-closed.test.mjs).
+  test('broken clockwork.json: by day a warning names the file; overnight every command is denied', () => {
     const root = mk('proj-bad');
     fs.mkdirSync(path.join(root, '.claude'));
     fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), '{oops');
     assert.equal(bash('vercel --prod', root, { OVERNIGHT: '1', CLAUDE_PROJECT_DIR: root }).code, 2);
+    assert.equal(bash('ls', root, { OVERNIGHT: '1', CLAUDE_PROJECT_DIR: root }).code, 2, 'overnight: nothing can be cleared against unreadable rules');
+    const day = bash('ls', root, { CLAUDE_PROJECT_DIR: root });
+    assert.equal(day.code, 0); assert.match(day.json.systemMessage, /clockwork\.json is not valid JSON/);
   });
   test('an invalid regex in productionPatterns is matched as plain text and reported, not thrown', () => {
     const v = evaluate('my-deploy "(prod"', ctxFor(TMP, true, ['my-deploy (prod']));
@@ -729,6 +734,12 @@ describe('settings templates', () => {
     for (const h of Object.values(settings.hooks).flat().flatMap((m) => m.hooks)) {
       assert.equal(h.type, 'command'); assert.ok(h.timeout > 0 && h.timeout <= 60);
     }
+  });
+  // Fix 2 (cross-check A-2): a guard that cannot start, crashes or times out blocks the call instead of letting it
+  // through (https://code.claude.com/docs/en/hooks, "Block the action when a hook fails", read 2026-11-17).
+  test('both PreToolUse guards set onFailure "block"; the other hooks do not', () => {
+    for (const g of settings.hooks.PreToolUse) for (const h of g.hooks) assert.equal(h.onFailure, 'block', JSON.stringify(h));
+    for (const ev of ['SessionStart', 'UserPromptSubmit', 'Stop']) for (const h of settings.hooks[ev].flatMap((g) => g.hooks)) assert.equal(h.onFailure, undefined, ev);
   });
   test('every hook file the settings name exists in the kit (the doctor is built by another builder and may be absent only there)', () => {
     for (const c of commands()) {

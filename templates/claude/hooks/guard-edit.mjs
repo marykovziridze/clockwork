@@ -21,7 +21,12 @@
 // copy) are not judged here.
 // Path-scoped rules load only when Claude READS a matching file (docs memory.md), so a Write that creates a new file
 // gets additionalContext naming the rule files that apply (PreToolUse additionalContext: docs hooks.md).
-// It never crashes the session: an internal error is a visible warning and the edit goes ahead.
+// It never crashes the session: in the day an internal error is a visible warning and the edit goes ahead; overnight
+// (OVERNIGHT=1) nobody is there to see the warning, so the edit is denied instead (cross-check A-2, fail closed).
+// A clockwork.json that is there but not valid JSON is an error, not "defaults" (A-5): in the day every check runs with
+// the defaults and the warning names the file; overnight every edit is denied.
+// Overnight, the guards' own files (.claude/hooks/, settings files, clockwork.json, .codex/hooks.json) are not edited
+// (A-16): changing them could switch the guards off with nobody there to notice.
 // iCloud offload: this hook reads .claude/clockwork.json and the .claude/rules/*.md frontmatter on every Edit/Write.
 // An offloaded ("dataless") file is never read, since that read can wait forever and freeze every edit. Instead it
 // fails OPEN with a one-line warning: clockwork.json → the default registry folder (.claude) and default claims
@@ -61,7 +66,17 @@ const out = (obj) => {
   if (notes.length && !obj.systemMessage) obj.systemMessage = `clockwork guard-edit: ${notes.join('; ')}`;
   fs.writeSync(1, JSON.stringify(obj)); process.exit(0);
 };
-const warn = (msg) => out({ systemMessage: `clockwork guard-edit: ${msg}. This edit was NOT checked.` });
+const deny = (reason) => {
+  fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+  fs.writeSync(2, `${reason}\n`); process.exit(2);
+};
+const warn = (msg) => (process.env.OVERNIGHT === '1'
+  ? deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit (${msg}), and overnight nobody can review it, so it does not happen. Queue it for the user with node "$CLOCKWORK_TOOLS/registry.mjs" mint A.`)
+  : out({ systemMessage: `clockwork guard-edit: ${msg}. This edit was NOT checked.` }));
+// The guards' own files (A-16), as a path relative to anything: .claude/hooks/…, .claude/*settings*.json,
+// .claude/clockwork.json, .codex/hooks.json.
+const GUARD_FILE = /(^|\/)\.claude\/(hooks\/.+|[^/]*settings[^/]*\.json|clockwork\.json)$|(^|\/)\.codex\/hooks\.json$/;
+export const isGuardFile = (abs) => GUARD_FILE.test(path.resolve(abs).split(path.sep).join('/'));
 function git(cwd, args) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 3000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
   return r.status === 0 ? r.stdout.trim() : null;
@@ -117,7 +132,9 @@ async function heldByOthers(file, sessionId) {
   const cfgFile = path.join(root, '.claude', 'clockwork.json');
   const off = offloadState(cfgFile) === 'offloaded';
   if (off) note(cfgNote(cfgFile));
-  return R.claimsHolding(root, off ? {} : R.loadConfig(root), file, { sessionId, worktree });
+  let cfg = {};
+  if (!off) try { cfg = R.loadConfig(root); } catch { /* broken: main() already named it; claims use the defaults */ }
+  return R.claimsHolding(root, cfg, file, { sessionId, worktree });
 }
 
 // This project's registry file? (the session's own project, resolved to the main copy, or a worktree copy of it)
@@ -189,17 +206,30 @@ async function main() {
     if (!targets.length) return warn('apply_patch named no file this hook could read');
   } else {
     const file = ti.file_path || ti.notebook_path;
-    if (typeof file !== 'string' || !file) process.exit(0);
+    if (typeof file !== 'string' || !file) return warn('the hook input named no file');
     targets = [{ file, added: input.tool_name === 'Write' }];
   }
   const overnight = process.env.OVERNIGHT === '1';
   const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   let registryDir = '.claude';
+  let broken = null;
   try {
     const cfgFile = path.join(projectDir, '.claude', 'clockwork.json');
     if (offloadState(cfgFile) === 'offloaded') note(cfgNote(cfgFile));
-    else try { registryDir = JSON.parse(fs.readFileSync(cfgFile, 'utf8')).registryDir || '.claude'; } catch { /* default */ }
+    else {
+      let text = null;
+      try { text = fs.readFileSync(cfgFile, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') broken = `${cfgFile} could not be read (${e.code || e.message})`; }
+      if (text !== null) {
+        try { registryDir = JSON.parse(text).registryDir || '.claude'; } catch (e) { broken = `${cfgFile} is not valid JSON (${e.message})`; }
+      }
+    }
   } catch (e) { return warn(`internal error (${e && e.message})`); }
+  if (broken && overnight) return deny(`Blocked during an overnight run: ${broken}, so this project's rules cannot be read and no edit can be cleared. Overnight nobody can fix it, so every edit is blocked. Stop the run; the user fixes the file and starts the night again.`);
+  if (broken) note(`${broken}: this edit was checked with the defaults (registry folder .claude); fix the file. Overnight every edit is blocked until it is fixed`);
+  if (overnight) {
+    const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(input.cwd || process.cwd(), t.file))).find(isGuardFile);
+    if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files (.claude/hooks/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);
+  }
   const allRules = [];
   for (const t of targets) {
     let hit = null, held = [], regFile = false, rules = [], wtCopy = null;
