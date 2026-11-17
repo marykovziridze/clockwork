@@ -6,7 +6,11 @@
   "siteDir": ".",
   "idPrefixes": { "T": "TASKS.md", "C": "CLIENT.md", "CD": "CLIENT.md", "A": "OPEN-ASKS.md", "Q": "APPROVAL-QUEUE.md" },
   "commands": { "build": "", "lint": "", "test": "", "previewDeploy": "", "productionDeploy": "" },
-  "productionPatterns": ["vercel --prod", "vercel deploy --prod", "gh pr merge", "git push [^ ]+ [^ ]*:main"],
+  "productionPatterns": [],
+  "productionBranches": [],
+  "deployRemotes": [],
+  "notProduction": [],
+  "productionByDay": true,
   "sizeBudgets": {
     "AGENTS.md": { "warn": 7000, "error": 8192 },
     "CLAUDE.md": { "warn": 1800, "error": 2048 },

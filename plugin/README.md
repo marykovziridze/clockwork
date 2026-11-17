@@ -19,7 +19,7 @@ Clockwork is a kit of hooks, scripts and rules for client projects built with Cl
 ## How a session runs
 
 1. **Session start** fetches origin, lists the other live sessions and prints a health summary.
-2. **Guard** stops `git add -A`, `git stash`, skipped git hooks and force-pushes to main before they run; overnight, production deploys too.
+2. **Guard** stops `git add -A`, `git stash`, skipped git hooks and force-pushes to main before they run. It asks before a production deploy, publish or push to main on any common platform; overnight it refuses them.
 3. **Task list**: every task gets its ID from `registry.mjs`, with the condition that closes it.
 4. **Verify**: a fresh agent checks the work, never the one that built it. A task cannot be marked verified without its evidence.
 5. **Stop check**: the session cannot end while it has left the records wrong.

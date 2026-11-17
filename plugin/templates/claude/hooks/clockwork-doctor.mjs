@@ -160,6 +160,7 @@ const rel = (p) => relative(ROOT, p) || '.';
 // Tools by absolute path in the main copy: a worktree of a project that gitignores .claude/ has no .claude/tools (D13).
 const REGTOOL = () => `node "${join(ROOT, '.claude', 'tools', 'registry.mjs')}"`;
 
+const OLD_PRODUCTION_DEFAULT = ['vercel --prod', 'vercel deploy --prod', 'gh pr merge', 'git push [^ ]+ [^ ]*:main'];
 function loadConfig() {
   const path = join(ROOT, '.claude', 'clockwork.json');
   if (offloadState(path) === 'offloaded') throw new Error(`${offloadNote(path)}; nothing else was checked`);
@@ -173,6 +174,8 @@ function loadConfig() {
     if (!out[k] || typeof out[k] !== 'object') { warn('CONFIG', k, `clockwork.json settings with the wrong type — defaults used instead`, k); out[k] = DEFAULTS[k]; }
   }
   if (!Array.isArray(out.mustRead)) { warn('CONFIG', 'mustRead', `clockwork.json settings with the wrong type — defaults used instead`, 'mustRead'); out.mustRead = DEFAULTS.mustRead; }
+  // Fix 10a: the 2.5 default list is built into guard-bash's production table now; harmless, but it reads as the rule.
+  if (JSON.stringify(c.productionPatterns) === JSON.stringify(OLD_PRODUCTION_DEFAULT)) warn('CONFIG', 'productionPatterns', 'productionPatterns still holds the 2.5 default; it is built in now and can be set to []');
   return out;
 }
 
