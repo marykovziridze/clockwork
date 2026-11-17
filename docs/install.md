@@ -38,6 +38,21 @@ All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questio
 - **Merged** (lines only added): `.worktreeinclude`, `.gitignore`, `.gitattributes` (the kit's own files stay LF on Windows checkouts). `.claude/settings.json` and `.codex/hooks.json` (with `--codex`): missing kit hooks are added; a kit hook entry still equal to an earlier kit default (listed in `hook-history.json`) is brought to the current one; an entry you changed is kept and named in a `NOTE` line with what the kit uses. Nothing else in the file is touched.
 - **Per Mac, in no repo**: `~/.claude/clockwork-overnight-deny.json`, deny rules for each client's own connectors.
 
+## Every command is blocked
+
+What you see: every Bash, Edit and Write call is refused with Claude Code's own text, `PreToolUse:Bash hook error: [node …/guard-bash.mjs]: failed; blocking because onFailure is "block"` (or `timed out` instead of `failed`). The guards are set to block when they cannot run (`onFailure: "block"`), so a guard that never starts stops everything, and the session cannot repair itself. Two causes: `node` is not on the PATH Claude Code was started with (common when it is started from the Dock, Start menu or an editor), or a guard ran past its time limit (git or a file waiting on iCloud).
+
+See why, in a terminal in the project folder (not in Claude Code):
+
+- macOS and Linux: `command -v node`, then `echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"ls"}}' | node .claude/hooks/guard-bash.mjs; echo "exit $?"`. "command not found" means node is not on the PATH; a long wait means something it reads is slow: run `git status` and see whether that hangs.
+- Windows (PowerShell): `Get-Command node`, then `'{"tool_name":"Bash","cwd":".","tool_input":{"command":"ls"}}' | node .claude\hooks\guard-bash.mjs; "exit $LASTEXITCODE"`.
+
+Recover:
+
+1. Node not found: install Node.js (https://nodejs.org) or fix PATH, then quit Claude Code and start it again from a terminal where `node --version` works (macOS: open Terminal, `cd` to the project, run `claude`).
+2. Too slow: on macOS, if the project sits in iCloud Drive, make it available offline (Finder: right-click the folder, Keep Downloaded) or move it out of iCloud; then start a new session.
+3. To get working before the cause is fixed: open `.claude/settings.json` in a text editor (not in Claude Code, which is blocked) and change `"onFailure": "block"` to `"onFailure": "continue"` on the hook named in the message. That hook's failures then let calls through unchecked. Set it back to `"block"` once `node` runs it; the installer keeps a changed entry as yours and will not change it back. The overnight preflight checks that both guards answer a sample call and refuses the night if not.
+
 ## Remove Clockwork from a project
 
 Uninstalling the plugin (`claude plugin uninstall clockwork-sessions`) does not remove Clockwork from any project: onboarding copied the hooks, tools and rules into the project, and they keep running there. To take them out, run in a terminal:

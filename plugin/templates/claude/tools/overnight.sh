@@ -340,6 +340,31 @@ else
   esac
 fi
 
+# 4e. the guards answer a sample call (verify-g1 N11). The hooks use onFailure "block": a guard that cannot start
+# (node not on PATH) or times out blocks EVERY call of the night, with Claude Code's own text that names no cause.
+for HOOKF in guard-bash.mjs guard-edit.mjs; do
+  HP="$PROJECT/.claude/hooks/$HOOKF"
+  [ -f "$HP" ] || continue
+  PROBE=$(node -e '
+    const { spawnSync } = require("node:child_process");
+    const [hook, root] = process.argv.slice(1);
+    const input = hook.endsWith("guard-bash.mjs")
+      ? { session_id: "preflight", cwd: root, tool_name: "Bash", tool_input: { command: "ls" } }
+      : { session_id: "preflight", cwd: root, tool_name: "Edit", tool_input: { file_path: root + "/PM/overnight/preflight-probe.md", old_string: "a", new_string: "b" } };
+    const env = Object.assign({}, process.env, { OVERNIGHT: "1", CLAUDE_PROJECT_DIR: root });
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(input), encoding: "utf8", env, cwd: root, timeout: 9000 });
+    const ms = Date.now() - t0;
+    if (r.error && r.error.code === "ETIMEDOUT") console.log("TIMEOUT " + ms);
+    else if (r.status !== 0) { const lines = String(r.stderr || r.stdout || (r.error && r.error.message) || "").split("\n").map((l) => l.trim()).filter(Boolean); console.log("EXIT " + r.status + " " + (lines.find((l) => /^\w*Error\b/.test(l)) || lines[0] || "no output").slice(0, 200)); }
+    else console.log("OK " + ms);' "$HP" "$PROJECT" 2>&1 || true)
+  case "$PROBE" in
+    "OK "*) pass "$HOOKF answers a sample call overnight (${PROBE#OK } ms)" ;;
+    "TIMEOUT "*) fail "$HOOKF took over 9 s on a sample call: overnight Claude Code would block every call it guards (\"timed out; blocking because onFailure is block\"). See docs/install.md \"Every command is blocked\"" ;;
+    *) fail "$HOOKF does not answer a sample call (${PROBE:-no output}): overnight Claude Code would block every call it guards. See docs/install.md \"Every command is blocked\"" ;;
+  esac
+done
+
 # 5. the plan
 PLAN_OK=1
 if [ ! -f "$PLAN" ]; then

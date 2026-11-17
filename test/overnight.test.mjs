@@ -466,3 +466,20 @@ test('--plan elsewhere: the /goal names that file, not a fixed path; a bad per-M
   fs.writeFileSync(path.join(bad.home, '.claude', 'clockwork-overnight-deny.json'), '{"deny": "not a list"}');
   has(run(bad, ['--dry-run']).out, /FAIL {2}.*clockwork-overnight-deny\.json is not a JSON array of deny rules/);
 });
+
+// verify-g1 N11: a guard that cannot run blocks every call of the night (onFailure "block"); the preflight finds it first,
+// and docs/install.md says how to see why and get out.
+test('a guard that does not answer a sample call fails the preflight and points to docs/install.md', opts, () => {
+  const ok = run(fixture(), ['--dry-run']);
+  has(ok.out, /PASS {2}guard-bash\.mjs answers a sample call overnight \(\d+ ms\)/);
+  const crash = run(fixture({ files: { '.claude/hooks/guard-bash.mjs': 'throw new Error("boom");\n' } }), ['--dry-run']);
+  assert.equal(crash.code, 1, crash.out);
+  has(crash.out, /FAIL {2}guard-bash\.mjs does not answer a sample call \(EXIT 1 .*boom.*\): overnight Claude Code would block every call it guards\. See docs\/install\.md "Every command is blocked"/);
+});
+
+test('docs/install.md explains the all-blocked state: the message, both causes, how to see why and recover on each OS', () => {
+  const doc = fs.readFileSync(path.join(ROOT, '..', 'docs', 'install.md'), 'utf8');
+  const sec = /## Every command is blocked\n([\s\S]*?)\n## /.exec(doc)?.[1] || '';
+  for (const re of [/blocking because onFailure is "block"/, /timed out/, /`node` is not on the PATH/, /macOS and Linux:.*command -v node/, /Windows \(PowerShell\):.*Get-Command node/,
+    /"onFailure": "continue"/, /Set it back to `"block"`/]) assert.match(sec, re);
+});
