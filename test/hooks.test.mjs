@@ -781,7 +781,10 @@ describe('settings templates', () => {
     assert.deepEqual(night.env, { OVERNIGHT: '1' });
     assert.equal(night.crossSessionInbound, 'accept');
     assert.ok(['accept', 'hold', 'refuse'].includes(night.crossSessionInbound));
-    assert.deepEqual(Object.keys(night).sort(), ['crossSessionInbound', 'env', 'permissions', 'remoteControlAtStartup']);
+    assert.deepEqual(Object.keys(night).sort(), ['crossSessionInbound', 'env', 'hooks', 'permissions', 'remoteControlAtStartup']);
+    // Fix 10b: the launch cap and the stop time, for the night session only
+    assert.deepEqual(night.hooks.PreToolUse.map((h) => h.matcher), ['Agent|Task|Workflow']);
+    assert.deepEqual(night.hooks.PreToolUse[0].hooks[0].args, ['${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-bash.mjs']);
     // A Remote Control session never starts the usage-limit wait on its own (interactive-mode.md); false is honoured from any file.
     assert.equal(night.remoteControlAtStartup, false);
     assert.deepEqual(Object.keys(night.permissions).sort(), ['allow', 'deny']);

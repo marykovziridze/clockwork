@@ -643,6 +643,9 @@ const R = {
   overnight: (t, why) => `Blocked during an overnight run: "${t}" changes production or main${why ? ` (${why})` : ''}, and the user is not here to approve it. Queue it instead: ${REGTOOL} mint A --title "<exact one-line change, and why it waits for the user>" (OPEN-ASKS, as the overnight skill says), then carry on with other work. A preview is allowed: push your own branch by name (git push -u origin <branch>), or run exactly clockwork.json commands.previewDeploy.`,
   prodAsk: (t, why) => `"${t}" changes production (${why}). Clockwork asks before each production change by day (AGENTS.md hard rule 1): approve only if the user wants it to run now. See why a command counts: node .claude/hooks/guard-bash.mjs --explain "<command>". To stop these prompts for this project, set "productionByDay": false in .claude/clockwork.json (overnight they are still refused).`,
   unreadable: (why) => `Blocked during an overnight run: this command could not be read (${why}), so it cannot be cleared of a production change and nobody is here to ask. Write the command out in full, with the program named.`,
+  stopped: (t) => `Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so "${t}" does not start. Start no new work: save what you have (git add <file> && git commit), update the registry rows with registry.mjs, and run the handover skill. Reading, \`date\`, git status/log/diff/add/commit/fetch, registry.mjs and the doctor still run.`,
+  launchCap: (cap, n) => `Blocked during an overnight run: this night's launch cap of ${cap} agent and workflow launches is used up (${n} so far, counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
+  stoppedLaunch: () => 'Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so no new agent or workflow starts. Save what you have, update the registry rows, and run the handover skill.',
   guardFile: (f) => `Blocked during an overnight run: "${f}" is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: ${REGTOOL} mint A --title "<exact change to ${f}, and why>", then carry on with other work.`,
   brokenConfig: (f, why, shape) => `Blocked during an overnight run: ${f} ${shape ? 'holds a wrong value' : 'is not valid JSON'} (${why}), so this project's own production rules cannot be read and no command can be cleared. Overnight nobody can fix it, so every command is blocked. Stop the run; the user fixes the file (one stray comma is enough) and starts the night again.`,
   registry: (f) => `"${f}" is a registry file; registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). Use it instead: rows ${REGTOOL} mint/append/status, other lines ${REGTOOL} line <FILE> --section "## …" --text "…" [--replace "<old line>"], a duplicate ${REGTOOL} dedupe <ID>. Approve only a hand edit the user asked for.`,
@@ -1628,6 +1631,20 @@ function isPure(e) {
 }
 const isErrexit = (e) => e.prog === 'set' && (e.args.some((a) => /^-[A-Za-z]*e[A-Za-z]*$/.test(a)) || e.args.some((a, k) => a === '-o' && e.args[k + 1] === 'errexit'));
 
+// After the overnight stop time (Fix 10b, cross-check C-10): only what saves work and writes the handover still runs.
+const AFTER_STOP_PROGS = new Set(['date', 'echo', 'printf', 'true', ':', 'pwd', 'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'test', '[', '[[', 'cd', 'pushd', 'popd', 'sleep',
+  'export', 'set', 'unset', 'stat', 'diff', 'jq', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'readlink', 'which', 'type', 'mkdir']);
+const AFTER_STOP_GIT = new Set([...PURE_GIT_LIST(), 'add', 'commit', 'fetch', 'branch', 'worktree', 'stash']);
+function afterStopOK(e, g) {
+  if (AFTER_STOP_PROGS.has(e.prog)) return true;
+  if (g) return AFTER_STOP_GIT.has(g.sub) && !(g.sub === 'stash' && g.rest[0] !== 'list') && !(g.sub === 'worktree' && g.rest[0] !== 'list') && !(g.sub === 'branch' && g.rest.some((x) => !x.startsWith('-')));
+  if (INTERP.has(e.prog.replace(/[\d.]+$/, ''))) {
+    const script = e.args.find((a) => !a.startsWith('-')) || '';
+    return /(^|[\\/])(registry\.mjs|clockwork-doctor\.mjs)$/.test(script);
+  }
+  return false;
+}
+
 export function evaluate(command, ctx) {
   const res = [];
   const state = { vdir: null, values: [] };
@@ -1681,11 +1698,13 @@ export function evaluate(command, ctx) {
       findings.push(e.opaque.hard || ctx.overnight ? { deny: why } : { ask: why });
       return;
     }
+    if (e.unreadable && ctx.overnight && ctx.stopped) { findings.push({ deny: R.stopped('this command') }); return; }
     if (e.unreadable) {
       if (ctx.overnight) { findings.push({ deny: R.unreadable(e.unreadable) }); rules.push(`unreadable: ${e.unreadable} (overnight only)`); }
       return;
     }
     const g = e.prog === 'git' ? parseGit(e.args) : null;
+    if (ctx.overnight && ctx.stopped && !afterStopOK(e, g)) findings.push({ deny: R.stopped(cmdText(e, g)) });
     if (g && g.sub === 'push') e.push = pushInfo(g, effectiveDir(e, g, ctx), ctx);
     if (g) findings.push(...checkGit(e, g, ctx));
     const text = cmdText(e, g);
@@ -1877,6 +1896,32 @@ function readStdin(ms = 5000) {
   });
 }
 
+// The overnight state folder of the main checkout (a worktree's session counts against the same night).
+function stateDir(cwd) {
+  let root = null;
+  try { root = resolveRoot(process.env.CLAUDE_PROJECT_DIR || cwd); } catch { /* none */ }
+  return path.join(root || process.env.CLAUDE_PROJECT_DIR || cwd, '.claude', '.state');
+}
+// Agent and Workflow launches (Fix 10b, cross-check C-1): wired only in overnight-settings.json, so only the night
+// session runs this. Overnight: refused after the stop file, and past the plan's launch cap, which overnight.sh writes
+// to .claude/.state/overnight-limits.json at launch. Each allowed launch adds one to overnight-launches. Counts the
+// night session's own Agent and Workflow calls; agents a workflow starts inside itself are not counted (unsure whether
+// they reach this hook). By day: nothing.
+function overnightLaunch(input) {
+  if (process.env.OVERNIGHT !== '1') process.exit(0);
+  const dir = stateDir(input.cwd || process.cwd());
+  if (fs.existsSync(path.join(dir, 'overnight-stop'))) emit('deny', R.stoppedLaunch());
+  let cap;
+  try { cap = JSON.parse(fs.readFileSync(path.join(dir, 'overnight-limits.json'), 'utf8')).launchCap; } catch { cap = undefined; }
+  if (!Number.isInteger(cap) || cap < 0) emit('deny', `Blocked during an overnight run: ${path.join(dir, 'overnight-limits.json')} is missing or has no launchCap, so the night's launch cap cannot be checked. overnight.sh writes it at launch; start the night with it.`);
+  const countFile = path.join(dir, 'overnight-launches');
+  let n = 0;
+  try { n = parseInt(fs.readFileSync(countFile, 'utf8'), 10) || 0; } catch { n = 0; }
+  if (n >= cap) emit('deny', R.launchCap(cap, n));
+  try { fs.writeFileSync(countFile, `${n + 1}\n`); } catch (e) { emit('deny', `Blocked during an overnight run: could not count this launch (${e.code || e.message}), so the launch cap cannot hold.`); }
+  process.exit(0);
+}
+
 async function main() {
   let raw = '';
   if (!process.stdin.isTTY) {
@@ -1889,6 +1934,7 @@ async function main() {
   try { input = JSON.parse(raw || '{}'); } catch { return failOpen('could not read the hook input'); }
   // null, a list, a string or a number is not hook input (verify-g1 N16: these passed silently, overnight too).
   if (!input || typeof input !== 'object' || Array.isArray(input)) return failOpen('the hook input was not a JSON object');
+  if (['Agent', 'Task', 'Workflow'].includes(input.tool_name)) return overnightLaunch(input);
   if (input.tool_name && !['Bash', 'Monitor', 'PowerShell'].includes(input.tool_name)) process.exit(0);
   const powershell = input.tool_name === 'PowerShell';
   const raw0 = input.tool_input && input.tool_input.command;
@@ -1901,6 +1947,7 @@ async function main() {
     overnight: process.env.OVERNIGHT === '1',
     powershell,
   };
+  if (ctx.overnight) { try { ctx.stopped = fs.existsSync(path.join(stateDir(cwd), 'overnight-stop')); } catch { ctx.stopped = true; } }
   // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
   let cfg;
   try { cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd); } catch (err) { return failOpen(`internal error (${err && err.message})`); }

@@ -29,8 +29,7 @@ const VALID_PLAN = `# Overnight plan
 Goal: all 12 pages pass the mobile check at 390px
 Verification command: node scripts/check-mobile.mjs
 Stop time: 06:00
-Turn cap: 150
-Spend cap: $100
+Launch cap: 40
 Ledger: PM/overnight/OVERNIGHT-LEDGER.md
 
 ## Authority scope
@@ -55,7 +54,7 @@ function fixture({ plan = VALID_PLAN, power = 'ac', version = '2.1.326', setting
   const home = path.join(dir, 'home');
   const mocklog = path.join(dir, 'mocklog');
   for (const d of [path.join(project, '.claude'), bin, path.join(home, '.claude'), mocklog]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(project, '.claude/clockwork.json'), JSON.stringify({ overnight: { stopAt: '06:00', sessionName: 'casa-lumen-overnight' } }));
+  fs.writeFileSync(path.join(project, '.claude/clockwork.json'), JSON.stringify({ overnight: { stopAt: '06:00', sessionName: 'casa-lumen-overnight', noDeployRoute: true } }));
   if (settingsFile) fs.copyFileSync(SETTINGS_TEMPLATE, path.join(project, '.claude/overnight-settings.json'));
   if (guard) { fs.mkdirSync(path.join(project, '.claude/hooks'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'templates/claude/hooks/guard-bash.mjs'), path.join(project, '.claude/hooks/guard-bash.mjs')); }
   for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(project, f)), { recursive: true }); fs.writeFileSync(path.join(project, f), c); }
@@ -162,8 +161,7 @@ test('each missing plan field fails by name', opts, () => {
     [/^Goal:.*\n/m, /FAIL {2}plan: 'Goal:'/],
     [/^Verification command:.*\n/m, /FAIL {2}plan: 'Verification command:'/],
     [/^Stop time:.*\n/m, /FAIL {2}plan: 'Stop time:' must be HH:MM/],
-    [/^Turn cap:.*\n/m, /FAIL {2}plan: 'Turn cap:'/],
-    [/^Spend cap:.*\n/m, /FAIL {2}plan: 'Spend cap:'/],
+    [/^Launch cap:.*\n/m, /FAIL {2}plan: 'Launch cap:'/],
     [/## Authority scope[\s\S]*?(?=## Bucket 1)/, /FAIL {2}plan: '## Authority scope'/],
     [/## Bucket 2[\s\S]*?(?=## Bucket 3)/, /FAIL {2}plan: '## Bucket 2'/],
   ];
@@ -181,7 +179,7 @@ test('the unfilled plan template is refused', opts, () => {
   assert.equal(r.code, 1, r.out);
   has(r.out, /FAIL {2}plan: 'Goal:'/);
   has(r.out, /FAIL {2}plan: 'Verification command:'/);
-  has(r.out, /FAIL {2}plan: 'Turn cap:'/);
+  has(r.out, /FAIL {2}plan: 'Launch cap:'/);
   has(r.out, /FAIL {2}plan: '## Bucket 1'/);
 });
 
@@ -326,7 +324,7 @@ test('launch with mocks: window command, PID handoff, caffeinate -w, heartbeat, 
   assert.match(lines[7], /^\/goal all 12 pages pass the mobile check at 390px/);
   assert.match(lines[7], /node scripts\/check-mobile\.mjs/);
   assert.match(lines[7], /stop time 06:00/);
-  assert.match(lines[7], /150 turns/);
+  assert.match(lines[7], /launch cap of 40 agent and workflow launches/);
   assert.ok(!args.includes('bypassPermissions') && !args.includes('--dangerously-skip-permissions'));
   assert.match(fs.readFileSync(path.join(fx.mocklog, 'osascript-cmd.txt'), 'utf8'), /overnight-launch\.sh/);
 
@@ -397,7 +395,7 @@ test('skill files: frontmatter, size budgets, verified facts named', () => {
   assert.ok(!/long builds go through a subagent/.test(skill), 'no unsupported subagent advice');
   assert.ok(!/bypassPermissions/.test(skill.replace(/never[^.\n]*bypassPermissions[^.\n]*/i, '')), 'skill never tells anyone to use bypassPermissions');
   // the plan template carries every field the launcher checks
-  for (const field of ['Goal:', 'Verification command:', 'Stop time:', 'Turn cap:', 'Spend cap:', '## Authority scope', '## Bucket 1', '## Bucket 2', '## Bucket 3']) {
+  for (const field of ['Goal:', 'Verification command:', 'Stop time:', 'Launch cap:', '## Authority scope', '## Bucket 1', '## Bucket 2', '## Bucket 3']) {
     assert.ok(plan.includes(field), `plan-template has ${field}`);
   }
 });
@@ -417,8 +415,7 @@ test('preflight: Remote Control, unknown MCP servers, deploy scripts the guard m
   has(r.out, /WARN {2}claude\.ai connectors \(mcp__claude_ai_\*\) and plugin MCP servers \(mcp__plugin_\*\) are in no file this check can read/);
   assert.doesNotMatch(r.out, /PASS {2}every configured MCP server/, 'never a PASS for servers it cannot see');
   has(r.out, /WARN {2}no .*clockwork-overnight-deny\.json: each client's own connectors/);
-  has(r.out, /PASS {2}production deploy paths blocked overnight \(1 found/);
-  has(r.out, /WARN {2}clockwork\.json commands\.productionDeploy is empty/);
+  has(r.out, /PASS {2}production deploy scripts blocked overnight \(1 found/);
   has(r.out, /PASS {2}\/goal condition is \d+ characters/);
   has(r.out, /WARN {2}auto mode pauses and waits for a person after 3 blocked actions in a row or 20 in total/);
   has(r.out, /WARN {2}the first launch of each saved workflow in auto mode asks for consent once: run \/verify-change and \/build-slices/);
@@ -482,4 +479,84 @@ test('docs/install.md explains the all-blocked state: the message, both causes, 
   const sec = /## Every command is blocked\n([\s\S]*?)\n## /.exec(doc)?.[1] || '';
   for (const re of [/blocking because onFailure is "block"/, /timed out/, /`node` is not on the PATH/, /macOS and Linux:.*command -v node/, /Windows \(PowerShell\):.*Get-Command node/,
     /"onFailure": "continue"/, /Set it back to `"block"`/]) assert.match(sec, re);
+});
+
+// ---------------------------------------------------------------- Fix 10b (cross-check C-1, C-2, C-10)
+test('Fix 10b: no dollar cap anywhere; the launch cap is required and the preflight says plainly there is no money cap (C-1)', opts, () => {
+  const skill = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8');
+  const plan = fs.readFileSync(path.join(SKILL_DIR, 'plan-template.md'), 'utf8');
+  for (const t of [skill, plan, fs.readFileSync(SCRIPT, 'utf8')]) {
+    assert.doesNotMatch(t, /Spend cap|spend so far|running spend|spend total/i);
+  }
+  assert.match(plan, /^Launch cap: </m);
+  const r = run(fixture(), ['--dry-run']);
+  has(r.out, /PASS {2}plan: launch cap 40 \(enforced: the guard refuses agent and workflow launches past it\)/);
+  has(r.out, /WARN {2}no money cap: Claude Code has none for an interactive session/);
+  const noCap = run(fixture({ plan: VALID_PLAN.replace(/^Launch cap:.*\n/m, '') }), ['--dry-run']);
+  has(noCap.out, /FAIL {2}plan: 'Launch cap:' needs a number/);
+  const old = run(fixture({ plan: VALID_PLAN.replace(/^Launch cap:.*\n/m, 'Spend cap: $100\nTurn cap: 150\n') }), ['--dry-run']);
+  has(old.out, /FAIL {2}plan: 'Launch cap:' needs a number/);
+});
+
+test('Fix 10b: a verification command that proves nothing is refused (C-10)', opts, () => {
+  for (const v of ['echo looks good', 'true', 'exit 0', 'echo ok && true', ':', 'printf done', 'sleep 1; echo fine']) {
+    const r = run(fixture({ plan: VALID_PLAN.replace('node scripts/check-mobile.mjs', v) }), ['--dry-run']);
+    has(r.out, /FAIL {2}plan: the verification command .* proves nothing/);
+  }
+  for (const v of ['npm test', 'node scripts/check.mjs && echo ok', 'pytest -q']) {
+    const r = run(fixture({ plan: VALID_PLAN.replace('node scripts/check-mobile.mjs', v) }), ['--dry-run']);
+    has(r.out, /PASS {2}plan: verification command set/);
+  }
+});
+
+test('Fix 10b: an unknown deploy route is a FAIL; a detected platform is named; noDeployRoute clears it (C-2)', opts, () => {
+  const none = fixture({ files: { '.claude/clockwork.json': JSON.stringify({ overnight: { sessionName: 'x-overnight' } }) } });
+  const r = run(none, ['--dry-run']);
+  assert.equal(r.code, 1, r.out);
+  has(r.out, /FAIL {2}no deploy route found/);
+  assert.doesNotMatch(r.out, /PASS {2}production deploy paths blocked overnight \(0 found/);
+  const net = fixture({ files: { '.claude/clockwork.json': JSON.stringify({ overnight: { sessionName: 'x-overnight' } }), 'netlify.toml': '[build]\n' } });
+  has(run(net, ['--dry-run']).out, /PASS {2}deploy routes refused overnight: Netlify \(netlify\.toml\)/);
+  const many = fixture({ files: { '.claude/clockwork.json': JSON.stringify({ overnight: { sessionName: 'x-overnight' } }), 'wrangler.toml': '', 'fly.toml': '', 'supabase/config.toml': '', 'infra/main.tf': '' } });
+  has(run(many, ['--dry-run']).out, /PASS {2}deploy routes refused overnight: .*Cloudflare.*Fly.*Supabase.*Terraform/);
+  const flag = fixture({ files: { '.claude/clockwork.json': JSON.stringify({ overnight: { sessionName: 'x-overnight', noDeployRoute: true } }) } });
+  has(run(flag, ['--dry-run']).out, /PASS {2}no deploy route: clockwork\.json overnight\.noDeployRoute is true/);
+});
+
+test('Fix 10b: at the stop time new work is refused in code, and after the grace caffeinate ends (C-10)', opts, async () => {
+  const fx = fixture({ claudeSecs: 8 });
+  const now = Math.floor(Date.now() / 1000);
+  const r = run(fx, [], { CLOCKWORK_STOP_EPOCH: String(now + 2), CLOCKWORK_STOP_GRACE_SECS: '2' });
+  assert.equal(r.code, 0, r.out);
+  spawned.push(Number(r.out.match(/claude_pid=(\d+)/)[1]));
+  const state = path.join(fx.project, '.claude/.state');
+  const limits = JSON.parse(fs.readFileSync(path.join(state, 'overnight-limits.json'), 'utf8'));
+  assert.equal(limits.launchCap, 40);
+  const logPath = path.join(state, fs.readdirSync(state).find((f) => f.endsWith('.log')));
+  assert.ok(await waitFor(() => fs.existsSync(path.join(state, 'overnight-stop')), 20000), 'stop file written at the stop time');
+  assert.ok(await waitFor(() => /STOP GRACE OVER: caffeinate ended/.test(fs.readFileSync(logPath, 'utf8')), 20000), fs.readFileSync(logPath, 'utf8'));
+  const caffArgs = fs.readFileSync(path.join(fx.mocklog, 'caffeinate-args.txt'), 'utf8');
+  assert.match(caffArgs, /-w \d+/);
+});
+
+test('Fix 10b: the guard refuses new work after the stop file and launches past the cap (overnight only)', () => {
+  const GUARD = path.join(ROOT, 'templates/claude/hooks/guard-bash.mjs');
+  const proj = path.join(tmpRoot, `stop-${++counter}`);
+  fs.mkdirSync(path.join(proj, '.claude/.state'), { recursive: true });
+  fs.writeFileSync(path.join(proj, '.claude/clockwork.json'), '{}');
+  fs.writeFileSync(path.join(proj, '.claude/.state/overnight-limits.json'), JSON.stringify({ launchCap: 2 }));
+  const call = (tool, input, night = true) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ session_id: 's', cwd: proj, tool_name: tool, tool_input: input }), encoding: 'utf8',
+    env: { ...process.env, OVERNIGHT: night ? '1' : '', CLAUDE_PROJECT_DIR: proj, CLOCKWORK_ROOT: '' } });
+  assert.equal(call('Agent', { prompt: 'x' }).status, 0);
+  assert.equal(call('Workflow', { name: 'build-slices' }).status, 0);
+  const third = call('Agent', { prompt: 'x' });
+  assert.equal(third.status, 2); assert.match(third.stderr, /launch cap of 2/);
+  assert.equal(call('Agent', { prompt: 'x' }, false).status, 0, 'by day nothing is counted or refused');
+  fs.writeFileSync(path.join(proj, '.claude/.state/overnight-stop'), 'stop\n');
+  const after = call('Bash', { command: 'npm run build' });
+  assert.equal(after.status, 2); assert.match(after.stderr, /stop time/);
+  for (const ok of ['date', 'git status', 'git add src/a.ts && git commit -m wip', 'node .claude/tools/registry.mjs check', 'node "$CLOCKWORK_TOOLS/registry.mjs" status T-1 "x"', 'cat PM/overnight/OVERNIGHT-LEDGER.md']) {
+    assert.equal(call('Bash', { command: ok }).status, 0, ok);
+  }
+  assert.equal(call('Bash', { command: 'npm run build' }, false).status, 0, 'by day the stop file means nothing');
 });

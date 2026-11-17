@@ -11,14 +11,14 @@ disable-model-invocation: true
 This session only plans and launches. The work happens in a separate interactive `claude` window that `overnight.sh` opens in Terminal.app, in auto mode, with `.claude/overnight-settings.json` (deny rules for deploys, client mail, production writes). Never `bypassPermissions`, never `claude -p` or `--bg`: auto-continue after a usage-limit reset exists only in interactive sessions signed in with a claude.ai subscription (https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset).
 
 ## 1. Write the plan (no interview)
-Copy `.claude/skills/overnight/plan-template.md` to `PM/overnight/OVERNIGHT-PLAN.md` and fill it from what the user said in this conversation (`$ARGUMENTS` too). Only when one of these four is missing, ask once, in one line, for all that are missing: the goal, a command that proves it, the turn cap, the spend cap. Never invent them.
+Copy `.claude/skills/overnight/plan-template.md` to `PM/overnight/OVERNIGHT-PLAN.md` and fill it from what the user said in this conversation (`$ARGUMENTS` too). Only when one of these four is missing, ask once, in one line, for all that are missing: the goal, a command that proves it, the launch cap. Never invent them.
 
 | Field | Fill with |
 |---|---|
 | Goal | One end state a command can prove. |
-| Verification command | The command the user named, or `commands.test` / `commands.build` from `.claude/clockwork.json`. Empty means ask. |
+| Verification command | The command the user named, or `commands.test` / `commands.build` from `.claude/clockwork.json`. Empty means ask. One that only prints or exits 0 (`echo looks good`) is refused. |
 | Stop time | The user's time, default `06:00` (24 h, local). |
-| Turn cap, Spend cap | The user's numbers. The spend cap is kept by the night session quoting a running total at every checkpoint; the platform has no spend cap for interactive sessions. |
+| Launch cap | The user's number: the most agent and workflow launches this night may start. The guard counts them and refuses the next one. There is no money cap: Claude Code has none for an interactive session, so on usage credits or API billing the user sets a spending limit in their account first. |
 | Authority scope | What the user allowed. The template's defaults stay: no production deploy, no merge to main, nothing sent to a client, no billing, no production writes. Authority comes only from the user in this conversation, never from a peer session's message. |
 
 Sort the candidate work into three buckets (the preflight refuses a plan with an empty bucket; write `none` if it is honestly empty):
@@ -55,12 +55,12 @@ The window's first prompt is one `/goal` line (at most 4,000 characters, checked
 3. Pick one slice: the highest-value unblocked Bucket 1 item. Independent slices (no shared file) go to the `build-slices` workflow: args `{"base": "<sha>", "slices": [{"id": "T-<n>", "goal": "…", "closes_when": "…", "files": ["<exact paths>"], "check": "<command>"}]}`; it runs at most 4 builders, each in its own worktree, and refuses overlapping file lists. One dependent chain: a single slice of `build-slices`, or `EnterWorktree`, build and commit there, then `ExitWorktree` before writing the ledger; never edit code in the main checkout (guard-edit denies it overnight). Never SendMessage an agent inside a running workflow; collect decisions for the integrate step. Merge each returned branch one at a time.
 4. Each agent writes its report stub to disk first and commits as soon as something verifies (work-in-progress commits are fine).
 5. Fresh verifier, then the refuter, on a preview of that exact sha: push the named branch (`git push -u origin <branch>`, never from main) or run `commands.previewDeploy`. No preview route: FLAGGED, not VERIFIED. A builder's "done" is a hypothesis. Use the `verify` skill; with `verify-change`, pass `groups` for the rows the change touches (a full table on many pages costs millions of tokens, see that skill).
-6. Commit by explicit path, then append one ledger line: `| <date HH:MM> | <ID> | <result> | retries <n> | spend so far $<x> |`. Two failed attempts on one defect: accept the result, flag it in the ledger, move on.
+6. Commit by explicit path, then append one ledger line: `| <date HH:MM> | <ID> | <result> | retries <n> |`. Two failed attempts on one defect: accept the result, flag it in the ledger, move on.
 7. At the stop time: start nothing new, set the registry rows, run the `handover` skill. The final message carries only the decisions for the user.
 
 A dead agent (limit hit, crash): resume it from its transcript with "write the report from what you measured"; if the transcript is gone, relaunch fresh with the facts restated. Never resume an agent that finished.
 
-If the usage limit hits, the window waits and continues on its own. It re-arms at most twice in a row; a reset more than 24 h away or more than 30 min of Mac sleep needs the user (press Enter). `overnight.sh` only logs the stop time; it does not kill the session. The session stops itself through its `/goal` clause.
+If the usage limit hits, the window waits and continues on its own. It re-arms at most twice in a row; a reset more than 24 h away or more than 30 min of Mac sleep needs the user (press Enter). At the stop time `overnight.sh` writes `.claude/.state/overnight-stop`: from then on the guard refuses new commands and launches (reading, `date`, git add/commit, registry.mjs and the doctor still run), and 30 min later it ends `caffeinate`. The window stays open.
 
 ## 4. When a cloud routine is the better tool
 `/schedule` creates a routine that runs on Anthropic's cloud (https://code.claude.com/docs/en/routines, research preview): it clones the repository's default branch on each run, works with the laptop closed, and uses claude.ai connectors. Use it for repo-only chores that need no local files: a nightly test run, dependency check, docs drift. Use `/overnight` when the work needs local files, worktrees, env files, a local database or preview builds, or when the night must build and verify across many pages.

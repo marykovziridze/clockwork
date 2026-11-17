@@ -4,6 +4,25 @@
   },
   "crossSessionInbound": "accept",
   "remoteControlAtStartup": false,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task|Workflow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-bash.mjs"
+            ],
+            "timeout": 15,
+            "onFailure": "block",
+            "statusMessage": "Clockwork: overnight launch cap and stop time"
+          }
+        ]
+      }
+    ]
+  },
   "permissions": {
     "allow": [
       "Workflow(verify-change)",
