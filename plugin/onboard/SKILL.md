@@ -27,24 +27,23 @@ Plain file work plus one workflow. Quote every path: paths contain spaces.
 ## 1. Look (read-only)
 ```bash
 KIT="${CLOCKWORK_KIT:-/path/to/clockwork}"
-node "$KIT/onboard/onboard.mjs" discover "<project>" --json > "${TMPDIR:-/tmp}/cw-discover.txt"; tail -n 1 "${TMPDIR:-/tmp}/cw-discover.txt"
+node "$KIT/onboard/onboard.mjs" discover "<project>" --save
 ```
-The last line must start with `OK`. Read the JSON (all lines but the last). `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense, no upgrade); say so.
+The last line must start with `OK saved <file>`: `<discover>` is that file, a new temp folder of its own. Read the JSON in it. `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense, no upgrade); say so.
 Tell the user in at most 6 short lines: the case (A = Clockwork v1, B = other docs, C = none) and why, the stack, documents and registries, synced (iCloud) or not, every `warnings` line, anything under `notChecked`. A warning about a LINKED worktree: stop and offer the main checkout. Live sessions or files changed in the last hour: say the project will move while this runs, so apply will need `rebase` first. If more than 250 documents are listed, say the sweep reads at most 300 pieces per run and offer `--only <subfolder>`; carry on with their answer, or with the whole project if they just say go.
 Ask, then wait: client or solo project (D17, mapping.md)? One `agentModel` for all agents?
 
-## 2. Copy to staging
+## 2. Copy to staging (after their yes)
 ```bash
 KIT="${CLOCKWORK_KIT:-/path/to/clockwork}"
-node "$KIT/onboard/onboard.mjs" stage "<project>" --json > "${TMPDIR:-/tmp}/cw-stage.txt"; tail -n 1 "${TMPDIR:-/tmp}/cw-stage.txt"
+node "$KIT/onboard/onboard.mjs" stage "<project>"
 ```
-Take `staging` from the JSON. Then:
+This copies nothing. Tell the user in two lines where the copy will go, how big it is and what it leaves out (possible secrets, files over 5 MB, git history), then wait for their yes. Then:
 ```bash
-mkdir -p "<staging>/.clockwork-onboard"
-sed '$d' "${TMPDIR:-/tmp}/cw-discover.txt" > "<staging>/.clockwork-onboard/discover.json"
-rm -f "${TMPDIR:-/tmp}/cw-discover.txt" "${TMPDIR:-/tmp}/cw-stage.txt"
+KIT="${CLOCKWORK_KIT:-/path/to/clockwork}"
+node "$KIT/onboard/onboard.mjs" stage "<project>" --discover "<discover>" --yes
 ```
-Tell the user in one line what was NOT copied (`excluded.secrets`, `excluded.big`, `excluded.symlinks`, any `.git` not copied). Secrets are never copied, on purpose.
+`<staging>` is the path in the last line (`OK staged <path>`). Secrets are never copied, on purpose.
 
 ## 3. Give the workflow access
 The workflow's agents write in staging and read the kit, both outside this folder. Unless the session has both (`--add-dir`), ask the user to type these two lines and wait:
@@ -110,7 +109,7 @@ Make each change they ask for in the staging copy (registry rows only through `r
 4. If apply ends "HALF-APPLIED": show it; fix the cause, then the same command with `--resume`, or undo with `<backup>/RESTORE.txt`.
 5. Show them: files written, the backup folder, every doctor ERROR line (the full report is in the backup folder), and every `NOT REMOVED` line (apply never deletes; those are theirs to remove by hand after checking).
 6. Git: if `.claude/` is tracked, they commit the files apply wrote, by path. If it is ignored on purpose, nothing to commit and never suggest un-ignoring it: `.worktreeinclude` carries the Clockwork files into worktrees.
-7. Tell them to open a new session in the project (running sessions still hold the old instructions), and where the staging copy is. They delete it when they are happy: `rm -rf "<staging>"`.
+7. Tell them to open a new session in the project (running sessions still hold the old instructions), and where the staging copy is: when they are happy, `node "$KIT/onboard/onboard.mjs" clean` lists every staging copy and `clean --yes` removes them.
 
 ## Never
 - Write, move or delete in the real project outside step 9, or run git commands that write there.
