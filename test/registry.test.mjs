@@ -446,7 +446,7 @@ test('one row rule, final round: combined keys, italic IDs and escaped pipes rea
 test('registry.mjs imported as a module runs nothing and exports its parser', () => {
   const src = `const R = await import(${JSON.stringify(new URL(`file://${TOOL}`).href)}); console.log(JSON.stringify(Object.keys(R).sort()));`
     + 'const p = R.parse("# T\\n> **ID counter — next free: `T-3`**\\n\\n## Open\\n| T-1 | a | ⬜ OPEN |\\n| T-1a | b | ⬜ OPEN |\\n");'
-    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived x | ✅ |"));';
+    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived 2026-09-01 | ✅ |"));';
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', src], { cwd: TMP, env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const [keys, facts] = r.stdout.trim().split('\n');
