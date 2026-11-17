@@ -231,7 +231,7 @@ test('craft lens: one agent per page, three widths, reads the kit\'s craft-audit
   const { out, calls, logs } = await run(ARGS, { lensFor: (l) => l.startsWith('craft') ? lens({ findings: [CRAFT_BLOCK] }) : lens() });
   const craft = calls.filter((c) => c.opts.label.startsWith('craft'));
   assert.equal(craft.length, 2, 'one per page, not per width');
-  assert.match(craft[0].prompt, /First read \.claude\/skills\/verify\/craft-audit\.md/);
+  assert.match(craft[0].prompt, /First read \.claude\/skills\/verify-task\/craft-audit\.md/);
   assert.match(craft[0].prompt, /At 390, 768 and 1440 \(this one agent does all three\)/);
   assert.match(craft[0].prompt, /missing or cramped padding/);
   const ref = calls.filter((c) => c.opts.label.startsWith('refute-craft'));
@@ -246,7 +246,7 @@ test('Fix 12 (C-3): no prompt names a path in the home folder, and the craft dim
   const { calls } = await run(ARGS);
   assert.ok(calls.every((c) => !/\$HOME|~\/\.claude|\/Users\//.test(c.prompt)), 'no home-folder path in any prompt');
   assert.doesNotMatch(SRC, /\$HOME|bencium/);
-  const craftFile = path.join(here, '..', 'plugin', 'templates', 'claude', 'skills', 'verify', 'craft-audit.md');
+  const craftFile = path.join(here, '..', 'plugin', 'templates', 'claude', 'skills', 'verify-task', 'craft-audit.md');
   const text = fs.readFileSync(craftFile, 'utf8');
   for (const d of ['Edges', 'Padding', 'Rhythm', 'Alignment', 'Grouping', 'Type', 'Images', 'Defaults', 'Widths']) assert.match(text, new RegExp(`\\| ${d} \\|`));
   // the craft lens doing what its prompt says on any machine: it reads the kit file, finds nothing -> PASS is reachable

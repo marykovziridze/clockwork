@@ -27,6 +27,14 @@ const GITIGNORE = ['.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-
 const WORKTREE_ENV = ['.env', '.env.local'];
 const LEGACY_ENV = ['.env', '.env.*']; // what kits up to 2.5.0 put in every project's .worktreeinclude
 const MANIFEST = '.claude/.clockwork-manifest.json';
+// Kit files an earlier kit wrote and this one no longer ships. An upgrade removes each one the manifest says the kit
+// wrote and nobody changed. An edited one: 'move' = backed up first, then removed (it must go: a project skill named
+// verify is run by Claude Code before every commit, https://code.claude.com/docs/en/skills "Run your checks before
+// each commit", read 2026-11-17); 'keep' = left in place and named. A file the manifest does not list is never touched.
+const RETIRED = {
+  '.claude/skills/verify/SKILL.md': { why: 'renamed to .claude/skills/verify-task/ (Claude Code runs a project skill named verify before every commit)', edited: 'move' },
+  '.claude/skills/verify/craft-audit.md': { why: 'moved to .claude/skills/verify-task/', edited: 'move' },
+};
 const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
@@ -581,11 +589,21 @@ function main() {
       else plan.push({ action: 'keep', dest: '.gitignore', note: 'has every kit line' });
     }
   }
-  for (const f of Object.keys(manifest?.files || {})) if (!seen.has(f)) notices.push(`${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`);
+  for (const f of Object.keys(manifest?.files || {})) {
+    if (seen.has(f)) continue;
+    const r = RETIRED[f];
+    if (!r) { notices.push(`${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`); continue; }
+    if (!exists(P(f))) continue; // already gone: the manifest drops it
+    const edited = textHash(fs.readFileSync(P(f))) !== manifest.files[f];
+    if (!edited) plan.push({ action: 'remove', dest: f, note: `${r.why}; no local edits` });
+    else if (r.edited === 'move') plan.push({ action: 'remove', dest: f, backup: true, note: `${r.why}; edited locally: your copy is backed up first (merge your edits into the new file by hand)` });
+    else { plan.push({ action: 'keep', dest: f, note: `${r.why}; edited locally, so left in place (delete it by hand if nothing uses it)` }); newFiles[f] = manifest.files[f]; }
+  }
 
   // Checks that print a fix but edit nothing.
   if (exists(P('CLAUDE.md'))) {
     const first = fs.readFileSync(P('CLAUDE.md'), 'utf8').split(/\r?\n/)[0].trim();
+    if (/`\/verify`/.test(fs.readFileSync(P('CLAUDE.md'), 'utf8'))) fixes.push('CLAUDE.md lists `/verify`: the kit skill is now `/verify-task` (Claude Code runs a project skill named verify before every commit). CLAUDE.md is project-owned: change that word by hand. Not edited.');
     if (first !== '@AGENTS.md') fixes.push('CLAUDE.md: make line 1 exactly "@AGENTS.md" — Claude Code ignores AGENTS.md when a CLAUDE.md exists without that import (https://code.claude.com/docs/en/memory#agents-md). Not edited.');
   }
   for (const d of [...new Set(['.', '.claude', registryDir])]) {
@@ -649,7 +667,7 @@ function main() {
   for (const x of plan) console.log(`${x.action.padEnd(9)}${x.dest.padEnd(w + 2)}${x.note || ''}`.trimEnd());
   for (const n of notices) console.log(`NOTE  ${n}`);
   for (const f of fixes) console.log(`FIX   ${f}`);
-  const totals = ['create', 'replace', 'merge', 'keep', 'conflict', 'skip'].map((a) => `${count(a)} ${a}`).join(' · ');
+  const totals = ['create', 'replace', 'merge', 'keep', 'conflict', 'skip'].map((a) => `${count(a)} ${a}`).join(' · ') + (count('remove') ? ` · ${count('remove')} remove` : '');
   console.log(`\n${totals}`);
 
   if (!o.apply) { console.log('OK dry run — nothing written. Re-run with --apply to do this.'); return 0; }
@@ -660,8 +678,9 @@ function main() {
 
   // Apply: backups first, then atomic writes (temp file + rename), then verify by re-reading.
   let backupDir = null;
+  const removes = plan.filter((x) => x.action === 'remove');
   const todo = plan.filter((x) => x.write);
-  for (const x of todo.filter((t) => t.backup)) {
+  for (const x of [...todo, ...removes].filter((t) => t.backup)) {
     if (!backupDir) {
       const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
       backupDir = P(`.claude/.clockwork-backups/${ts}`);
@@ -682,6 +701,10 @@ function main() {
     if (sha(fs.readFileSync(d)) !== sha(buf)) fail(`${dest} did not verify after writing`, 2);
   };
   for (const x of todo) writeAtomic(x.dest, x.write, x.mode);
+  for (const x of removes) { // after the backup above; then the folder, if the kit's file was all it held
+    fs.rmSync(P(x.dest), { force: true });
+    try { fs.rmdirSync(path.dirname(P(x.dest))); } catch { /* not empty: the user's own files stay */ }
+  }
   const sorted = Object.fromEntries(Object.keys(newFiles).sort().map((k) => [k, newFiles[k]]));
   // Every other path the kit wrote, for --remove: project-owned files it created (with their hash then, so a file the
   // user edited since is kept), lines it added to .gitignore / .worktreeinclude, and permission rules it added.
@@ -697,23 +720,24 @@ function main() {
   if (next !== prev) writeAtomic(MANIFEST, Buffer.from(next));
   if (backupDir) console.log(`backups: ${path.relative(dir, backupDir)}/`);
   const conflicts = count('conflict');
-  if (conflicts) { console.log(`ERR applied ${todo.length} change(s), but ${conflicts} conflict(s) left untouched — see table`); return 1; }
+  if (conflicts) { console.log(`ERR applied ${todo.length + removes.length} change(s), but ${conflicts} conflict(s) left untouched — see table`); return 1; }
   // Worktrees hold only committed files, and `claude -w` branches from origin's default branch
   // (docs: worktrees.md, worktree.baseRef "fresh"): an uncommitted or unpushed install is missing from every worktree.
   const ignored = ignoredKit() || [];
   const allWritten = [...new Set([...todo.map((x) => x.dest), ...(next !== prev ? [MANIFEST] : [])])];
   const ignoredSet = new Set((ignoredKit(allWritten) || []).map((x) => x.path)); // registries too: git add refuses any ignored path
-  const written = allWritten.filter((f) => !ignoredSet.has(f));
+  const gitOut = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : null; };
+  // A removed kit file that git tracks: `git add -- <path>` stages its deletion. One git never saw needs nothing.
+  const written = [...allWritten.filter((f) => !ignoredSet.has(f)), ...removes.map((x) => x.dest).filter((f) => gitOut(['ls-files', '--', f]))];
   if (written.length) {
     const q = (a) => `"${a}"`;
-    const gitOut = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : null; };
     const isRepo = gitOut(['rev-parse', '--is-inside-work-tree']) === 'true';
     const remote = isRepo && (gitOut(['remote']) || '').split('\n').includes('origin');
     console.log('NEXT  commit the install before starting any worktree session: a worktree has only committed files' + (remote ? ', and `claude -w` starts from origin\'s default branch, so push too' : '') + '.');
     console.log(`NEXT  ${isRepo ? '' : `git -C ${q(dir)} init && `}git -C ${q(dir)} add -- ${written.map(q).join(' ')} && git -C ${q(dir)} commit -m "Install Clockwork ${version}"${remote ? ` && git -C ${q(dir)} push` : ''}`);
   }
   if (ignored.length) console.log(`NOTE  ${ignoredText(ignored)}.`);
-  console.log(`OK applied ${todo.length} change(s)${next !== prev ? ', manifest updated' : ''}`);
+  console.log(`OK applied ${todo.length + removes.length} change(s)${next !== prev ? ', manifest updated' : ''}`);
   return 0;
 }
 

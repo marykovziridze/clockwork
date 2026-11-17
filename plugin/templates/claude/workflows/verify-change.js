@@ -141,7 +141,7 @@ const outOfScope = onlyGroups ? [...new Set(ruleRows.map((r) => String(r.id).spl
 // Craft lens: one agent per page (all three widths in it), judging by the kit's own audit dimensions, a managed file
 // installed with this workflow. Nothing is read from the user's home folder (cross-check C-3: a path to the author's
 // personal skill made every run PARTIAL on any other machine).
-const CRAFT = '.claude/skills/verify/craft-audit.md'
+const CRAFT = '.claude/skills/verify-task/craft-audit.md'
 const BASE_NOTE = 'Baseline rows (BL-n): install measure.js, emulate each width the row names, run window.__cw.baselineScan() and read the list the row names; every item in it is a finding with its numbers (BLOCK), unless it falls under the exemption the row itself states. '
 
 // One task per lens x page (flows: one per flow). Each is independent, so they run without a barrier.
