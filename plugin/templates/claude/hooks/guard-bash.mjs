@@ -398,7 +398,7 @@ const PS_OPAQUE_TEXT = /\[scriptblock\]::Create/i;
 const opaque = (what) => `"${what}" runs PowerShell text this guard cannot read, so it could not be checked (git sweeps, deploys, registry writes). Run the command itself instead, written out in full.`;
 // In PowerShell: the program, or a marker entry for nested or unreadable text. Returns true when handled.
 function psFlatten(prog, args, c, ctx, res, state, depth) {
-  const sub = (text) => flatten(parseShell(psNormalize(text), c.sep, depth + 1), ctx, res, state, depth + 1);
+  const sub = (text) => { keepRedirs(c, ctx, res, state); flatten(parseShell(psNormalize(text), c.sep, depth + 1), ctx, res, state, depth + 1); };
   const mark = (why, hard = false) => res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns: [], vdir: state.vdir, redirs: [], ps: true, opaque: { why, hard } });
   if (PS_SHELLS.has(prog)) {
     const i = args.findIndex((a) => /^-(c|co|com|comm|comma|comman|command)$/i.test(a.s));
@@ -422,10 +422,18 @@ function psFlatten(prog, args, c, ctx, res, state, depth) {
 
 // Flattens parsed commands (recursing into bash -c / eval / shell heredocs) into
 // entries { prog, args:[string], argw, sep, assigns, vdir }. ctx.powershell: the text came from the PowerShell tool.
+// A nested shell (bash -c, eval, cmd /c, iex …) whose output is redirected: the redirect stays on the outer command, so
+// it is kept as an entry of its own (":" with the redirects) and checked like any other (verify-g1 N9).
+const WRITE_REDIR = /^(>|>>|>\||&>|&>>|\d>|\d>>|<>)$/;
+function keepRedirs(c, ctx, res, state) {
+  const r = (c.redirs || []).filter((x) => WRITE_REDIR.test(x.op));
+  if (r.length) res.push({ prog: ':', args: [], argw: [], sep: c.sep, assigns: [], vdir: state.vdir, redirs: r, ps: !!ctx.powershell });
+}
 function flatten(cmds, ctx, res, state, depth) {
   for (const c of cmds) {
     let words = c.words.slice();
     const assigns = c.assigns.slice();
+    if (state.values) for (const a of assigns) state.values.push(a.slice(a.indexOf('=') + 1));
     while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     let ok = true;
     for (let guard = 0; guard < 12 && words.length; guard++) {
@@ -448,7 +456,7 @@ function flatten(cmds, ctx, res, state, depth) {
     }
     if (SHELLS.has(prog)) {
       const script = findDashC(args);
-      if (script !== undefined) { flatten(parseShell(script, c.sep, depth + 1), ctx, res, state, depth + 1); continue; }
+      if (script !== undefined) { keepRedirs(c, ctx, res, state); flatten(parseShell(script, c.sep, depth + 1), ctx, res, state, depth + 1); continue; }
       for (const r of c.redirs) {
         if ((r.op === '<<' || r.op === '<<-') && r.body != null) flatten(parseShell(r.body, c.sep, depth + 1), ctx, res, state, depth + 1);
         else if (r.op === '<<<') flatten(parseShell(r.target, c.sep, depth + 1), ctx, res, state, depth + 1);
@@ -458,6 +466,7 @@ function flatten(cmds, ctx, res, state, depth) {
       continue;
     }
     if (prog === 'eval') {
+      keepRedirs(c, ctx, res, state);
       flatten(parseShell(args.map((a) => a.s).join(' '), c.sep, depth + 1), ctx, res, state, depth + 1);
       continue;
     }
@@ -566,7 +575,7 @@ const R = {
   chain: (t) => `Blocked: "${t}" runs after ";", a newline, "||" or "&", so it still runs when the step before it failed. Join the steps with &&, e.g. <previous step> && ${t}.`,
   offloadedScript: (t, p) => `Blocked during an overnight run: "${t}" runs ${p}, which iCloud has offloaded, so it could not be checked for uploads to a live server (reading it here could wait forever). Download it first: brctl download "${p}" (or open it in Finder), then run the command again.`,
   overnight: (t) => `Blocked during an overnight run: "${t}" changes production or main, and the user is not here to approve it. Queue it instead: ${REGTOOL} mint A --title "<exact one-line change, and why it waits for the user>" (OPEN-ASKS, as the overnight skill says), then carry on with other work. A preview is allowed: push your own branch by name (git push -u origin <branch>), or run exactly clockwork.json commands.previewDeploy.`,
-  guardFile: (f) => `Blocked during an overnight run: "${f}" is one of Clockwork's own guard files (.claude/hooks/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: ${REGTOOL} mint A --title "<exact change to ${f}, and why>", then carry on with other work.`,
+  guardFile: (f) => `Blocked during an overnight run: "${f}" is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: ${REGTOOL} mint A --title "<exact change to ${f}, and why>", then carry on with other work.`,
   brokenConfig: (f, why) => `Blocked during an overnight run: ${f} is not valid JSON (${why}), so this project's own production rules cannot be read and no command can be cleared. Overnight nobody can fix it, so every command is blocked. Stop the run; the user fixes the file (one stray comma is enough) and starts the night again.`,
   registry: (f) => `"${f}" is a registry file; registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). Use it instead: rows ${REGTOOL} mint/append/status, other lines ${REGTOOL} line <FILE> --section "## …" --text "…" [--replace "<old line>"], a duplicate ${REGTOOL} dedupe <ID>. Approve only a hand edit the user asked for.`,
 };
@@ -745,32 +754,287 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
   if (how === 'last') return isReg(files[files.length - 1]);
   return files.map(isReg).find(Boolean) || null;
 }
-// Overnight: a shell write onto one of the guards' own files (A-16). The guards are the only thing standing between an
-// unattended session and a production deploy; a session that edits them (or the settings that wire them, or the
-// clockwork.json they read) could switch them off. Same write forms as registryWrite. Returns the path, or null.
-const GUARD_FILE = /(^|\/)\.claude(\/(hooks(\/.*)?|[^/]*settings[^/]*\.json|clockwork\.json))?$|(^|\/)\.codex(\/hooks\.json)?$/;
-const GUARD_NAME_IN_CODE = /[\w./~-]*\.(?:claude\/(?:hooks\/[\w.-]+|[\w.-]*settings[\w.-]*\.json|clockwork\.json)|codex\/hooks\.json)/;
-export function guardFileWrite(e, cwd) {
-  const isGuard = (p) => {
-    if (!p || /[$`]/.test(p)) return null;
-    const abs = path.resolve(e.vdir || cwd || process.cwd(), p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
-    return GUARD_FILE.test(abs.split(path.sep).join('/').replace(/\/+$/, '')) ? p : null;
-  };
-  for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>)$/.test(r.op) && isGuard(r.target)) return r.target;
-  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn] || (e.ps && PS_WRITERS[bn]);
-  const flags = INLINE_FLAG[bn.replace(/[\d.]+$/, '')];
-  if (flags) {
-    const i = e.args.findIndex((x) => flags.includes(x)), code = i >= 0 ? e.args[i + 1] || '' : '';
-    const m = GUARD_NAME_IN_CODE.exec(code);
-    if (m && CODE_WRITES.test(code)) return m[0];
+// Overnight: a shell write onto anything the guards depend on (A-16; verify-g1 N1, N2). The guards are the only thing
+// standing between an unattended session and a production deploy; a session that changes them, the module they import
+// (.claude/tools/registry.mjs), the settings that wire them or the clockwork.json they read could switch them off.
+// Paths are RESOLVED, not spelled: relative to the command's folder (cd tracked), $PWD/$HOME/$CLAUDE_PROJECT_DIR/~
+// filled in, globs expanded on disk, symlinks followed, letter case ignored where the disk ignores it (macOS, Windows).
+// Then ANY command that names such a path is a write unless it is a known reader (cat, ls, grep, git diff/add/commit,
+// cp FROM it, running the kit's own tools …). Also caught: a variable, for-list or pipe that carries a guard path into
+// a writer (f=…; rm "$f", ls … | xargs rm), a patch (git apply, git am, patch) whose file names a guard path (a patch
+// read from a pipe cannot be checked and is refused), recursive deletes of a folder that holds .claude (rm -rf .,
+// find . -name '*.mjs' -delete, git clean -dx), and inline code (node -e, python -c) that writes a guard path.
+const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
+const GUARD_PATH = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)(/.*)?$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.(claude|codex)$`, CI_FS ? 'i' : '');
+const fold = (p) => (CI_FS ? p.toLowerCase() : p);
+const slashes = (p) => p.split(path.sep).join('/').replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+// The real path of the longest part that exists, plus the rest (a symlinked folder resolves to its target).
+function realish(abs) {
+  const tail = [];
+  for (let head = abs; ;) {
+    try { const r = fs.realpathSync(head); return tail.length ? path.join(r, ...tail.reverse()) : r; } catch { /* go up */ }
+    const up = path.dirname(head);
+    if (up === head) return abs;
+    tail.push(path.basename(head)); head = up;
   }
-  if (!how) return null;
-  const files = e.args.filter((x) => !x.startsWith('-'));
-  if (how === 'of') return e.args.map((x) => (x.startsWith('of=') ? isGuard(x.slice(3)) : null)).find(Boolean) || null;
-  if (how === 'awk') return e.args.some((x, k) => (x === '-i' && e.args[k + 1] === 'inplace') || x === '-iinplace' || x === '--include=inplace') ? files.map(isGuard).find(Boolean) || null : null;
-  if (how === 'inplace') return e.args.some((x) => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place')) ? files.map(isGuard).find(Boolean) || null : null;
-  if (how === 'last') return isGuard(files[files.length - 1]);
-  return files.map(isGuard).find(Boolean) || null;
+}
+const VAR_TEXT = /\$\{…\}|\$\(\(…\)\)|\$\(…\)|`…`|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$[0-9@*#?!$-]/g;
+const hasVar = (s) => /[$`]/.test(s);
+function globSegRe(seg) {
+  return new RegExp(`^${seg.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, CI_FS ? 'i' : '');
+}
+// Glob expansion on disk (as the shell would: a leading "." is matched only by a pattern that starts with ".").
+function globExpand(abs) {
+  const parts = slashes(abs).split('/');
+  let cur = [parts[0] === '' ? '/' : `${parts[0]}/`];
+  for (const seg of parts.slice(1)) {
+    if (!seg) continue;
+    const next = [];
+    if (/[*?[]/.test(seg)) {
+      const re = globSegRe(seg);
+      for (const d of cur) { let names = []; try { names = fs.readdirSync(d); } catch { /* none */ } for (const nm of names) if ((seg[0] === '.' || nm[0] !== '.') && re.test(nm)) next.push(path.join(d, nm)); }
+    } else for (const d of cur) next.push(path.join(d, seg));
+    cur = next.slice(0, 500);
+    if (!cur.length) break;
+  }
+  return cur;
+}
+// Every absolute spelling of one word: [abs] or the glob's matches; variables we know are filled in, others become a
+// stand-in folder, so "$X/.claude/hooks/a.mjs" still names a guard file and "$f" alone names nothing (see taint).
+function spellings(word, dir, ctx) {
+  let s = String(word);
+  const known = { PWD: dir, HOME: os.homedir(), CLAUDE_PROJECT_DIR: ctx.projectDir || ctx.cwd };
+  s = s.replace(/^~(?=\/|$)/, os.homedir()).replace(/\$\{?(PWD|HOME|CLAUDE_PROJECT_DIR)\}?(?![A-Za-z0-9_])/g, (m, v) => known[v] || m);
+  if (hasVar(s)) {
+    const t = s.replace(VAR_TEXT, '\u0000');
+    const abs = t.startsWith('\u0000') ? `/__var__${t.slice(1)}` : path.resolve(dir, t);
+    return [slashes(abs.replace(/\u0000/g, '__var__'))];
+  }
+  const abs = path.resolve(dir, s);
+  return /[*?[]/.test(s) ? globExpand(abs) : [abs];
+}
+const isGuardAbs = (abs) => GUARD_PATH.test(slashes(abs)) || GUARD_PATH.test(slashes(realish(abs)));
+// The folders whose recursive removal takes the guards with them: the project's .claude and .codex and every parent.
+const guardRoots = (ctx) => [path.join(ctx.projectDir || ctx.cwd, '.claude'), path.join(ctx.projectDir || ctx.cwd, '.codex')].map((p) => fold(slashes(realish(p))));
+const holdsGuards = (abs, ctx) => { const a = fold(slashes(realish(abs))); return guardRoots(ctx).some((r) => r.startsWith(a === '/' ? '/' : `${a}/`)); };
+// Words worth resolving in one argument: the argument, a value after "=", the value glued to a short option (-o<file>).
+function argWords(a) {
+  const out = [a];
+  const eq = a.indexOf('=');
+  if (eq > 0) out.push(a.slice(eq + 1));
+  const m = /^-[A-Za-z]+([^A-Za-z=-].*)$/.exec(a);
+  if (m) out.push(m[1]);
+  return out;
+}
+// The guard path one argument names (as given), or null.
+function guardArg(a, dir, ctx) {
+  if (a == null || a === '') return null;
+  for (const w of argWords(a)) if (w && spellings(w, dir, ctx).some(isGuardAbs)) return w;
+  return null;
+}
+const SHELL_READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ls', 'stat', 'file', 'diff', 'cmp', 'md5',
+  'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'sha512sum', 'cksum', 'b2sum', 'readlink', 'realpath', 'basename', 'dirname', 'test', '[', '[[', 'echo', 'printf',
+  'jq', 'bat', 'tree', 'du', 'xxd', 'od', 'hexdump', 'strings', 'uniq', 'cut', 'tr', 'column', 'nl', 'fold', 'comm', 'join', 'paste', 'tac', 'rev', 'cd', 'pushd',
+  'popd', 'source', '.', 'true', ':', 'pwd', 'for', 'select', 'case', 'in', 'while', 'until', 'export', 'local', 'declare', 'typeset', 'readonly', 'read',
+  'type', 'which', 'whereis', 'printenv', 'date', 'diff3', 'sdiff', 'zcat', 'gzcat', 'mkdir', 'sort', 'awk', 'gawk', 'sed', 'gsed', 'cp', 'install', 'rsync',
+  'ditto', 'scp', 'tar', 'zip', 'git', 'gh', 'claude', 'brctl']);
+const PS_READERS = new Set(['get-content', 'gc', 'type', 'select-string', 'sls', 'get-item', 'gi', 'get-childitem', 'gci', 'dir', 'test-path', 'resolve-path', 'rvpa',
+  'get-filehash', 'measure-object', 'measure', 'write-output', 'write', 'write-host', 'format-hex', 'fhx', 'split-path', 'join-path', 'convertfrom-json',
+  'compare-object', 'get-acl', 'get-itemproperty', 'gp', 'import-csv', 'select-object', 'where-object', 'sort-object', 'format-list', 'fl', 'format-table', 'ft',
+  'out-string', 'out-host', 'out-null', 'get-location', 'gl', 'pop-location', 'copy-item', 'cpi', 'copy']);
+const GIT_READS = new Set([...PURE_GIT_LIST(), 'add', 'commit', 'check-ignore', 'check-attr', 'ls-tree', 'fetch', 'branch', 'tag', 'remote', 'config', 'push',
+  'notes', 'reflog', 'var', 'help', 'version', 'init', 'worktree', 'hash-object', 'count-objects', 'fsck', 'archive', 'bundle', 'format-patch', 'range-diff']);
+function PURE_GIT_LIST() { return ['log', 'status', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-remote', 'merge-base', 'cat-file', 'describe', 'shortlog', 'blame', 'grep', 'diff-tree', 'show-ref']; }
+const GUARD_CODE_WRITES = new RegExp(`${CODE_WRITES.source}|\\b(?:rm|rmdir|rmdirSync|rmtree|chmod(?:Sync)?|chown(?:Sync)?|symlink(?:Sync)?|link(?:Sync)?|cp(?:Sync)?|copytree|utimes(?:Sync)?|createWriteStream|Set-Content|Remove-Item|Out-File)\\s*\\(|\\bos\\.(?:remove|unlink|rmdir|rename|replace|symlink|chmod|truncate)\\b|\\bshutil\\.|\\bFile\\.(?:Delete|Move|Copy|Replace|Write)`);
+// Path-like strings inside code or text: quoted literals and bare words that mention .claude/ or .codex/.
+function codePaths(code) {
+  const out = [];
+  for (const m of String(code).matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)) out.push(m[2].replace(/\\\\/g, '/').replace(/\\(?=.)/g, '/'));
+  for (const m of String(code).matchAll(/[\w./~$:\\-]*\.(?:claude|codex)(?:[\\/][\w.*?-]*)*/gi)) out.push(m[0].replace(/\\/g, '/'));
+  return out;
+}
+// Patch files: the paths a unified or git diff touches (a/ b/ prefixes tried both stripped and kept).
+export function patchPaths(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/^(?:\+\+\+|---) ("?)([^\t\n"]+)\1/gm)) out.push(m[2]);
+  for (const m of String(text).matchAll(/^diff --git "?a\/(\S+?)"? "?b\/(\S+?)"?$/gm)) out.push(m[1], m[2]);
+  for (const m of String(text).matchAll(/^(?:rename|copy) (?:from|to) (.+)$/gm)) out.push(m[1]);
+  return out.filter((p) => p !== '/dev/null').flatMap((p) => [p, p.replace(/^[^/]+\//, '')]);
+}
+function patchTouchesGuard(e, ctx, dir) {
+  const bn = e.prog;
+  const g = bn === 'git' ? parseGit(e.args) : null;
+  let rest = g ? g.rest : e.args;
+  const texts = [];
+  let named = 0;
+  for (const r of e.redirs || []) {
+    if ((r.op === '<<' || r.op === '<<-') && r.body != null) { texts.push(r.body); named++; }
+    else if (r.op === '<<<') { texts.push(r.target); named++; }
+    else if (r.op === '<' && r.target) { named++; if (hasVar(r.target)) return { why: `${r.target} (a patch file in a variable)` }; texts.push(readSmall(path.resolve(dir, r.target))); }
+  }
+  const files = [];
+  for (let k = 0; k < rest.length; k++) {
+    const a = rest[k];
+    if (bn === 'patch' && (a === '-i' || a === '--input')) { files.push(rest[++k]); continue; }
+    if (bn === 'patch' && a.startsWith('--input=')) { files.push(a.slice(8)); continue; }
+    if (bn === 'patch' && /^-i./.test(a)) { files.push(a.slice(2)); continue; }
+    if (bn === 'patch' && (a === '-o' || a === '--output' || a === '-d' || a === '--directory' || a === '-p' || a === '-D' || a === '-r' || a === '-B' || a === '-z')) { k++; continue; }
+    if (a === '-' || a.startsWith('-')) continue;
+    files.push(a);
+  }
+  if (bn === 'patch') { // patch [options] [originalfile [patchfile]]
+    const pos = files.filter(Boolean);
+    const hasInput = rest.some((a) => a === '-i' || a === '--input' || a.startsWith('--input=') || /^-i./.test(a));
+    if (!hasInput && pos.length) { if (guardArg(pos[0], dir, ctx)) return { hit: pos[0] }; files.splice(0, files.length, ...pos.slice(1)); }
+  }
+  for (const f of files.filter(Boolean)) {
+    if (hasVar(f)) return { why: `${f} (a patch file in a variable)` };
+    const t = readSmall(path.resolve(dir, f));
+    if (t === null) continue; // not there: the command fails on its own
+    if (t === false) return { why: `${f} could not be read` };
+    texts.push(t); named++;
+  }
+  if (!named && !files.length) return { why: 'a patch read from a pipe or standard input' };
+  for (const t of texts) {
+    if (t === false) return { why: 'the patch file could not be read' };
+    const hit = patchPaths(t || '').find((p) => guardArg(p, dir, ctx));
+    if (hit) return { hit };
+  }
+  return null;
+}
+// null = missing, false = there but unreadable or offloaded, else the first 2 MB.
+function readSmall(p) {
+  const st = offloadState(p);
+  if (st === 'missing') return null;
+  if (st !== 'local') return false;
+  try { const fd = fs.openSync(p, 'r'); const buf = Buffer.alloc(2 * 1024 * 1024); const n = fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd); return buf.toString('utf8', 0, n); } catch { return false; }
+}
+const recursiveFlag = (args, ps) => args.some((a) => (ps ? /^-r(e(c(u(r(s(e)?)?)?)?)?)?$/i.test(a) : /^-[A-Za-z]*[rR][A-Za-z]*$/.test(a) || a === '--recursive'));
+const FIND_ACTS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls']);
+// find with a deleting or running action: does it reach a guard file?
+function findReachesGuard(e, ctx, dir) {
+  if (!e.args.some((a) => FIND_ACTS.has(a))) return null;
+  const starts = []; let k = 0;
+  while (k < e.args.length && !/^[-(!]/.test(e.args[k])) starts.push(e.args[k++]);
+  if (!starts.length) starts.push('.');
+  const names = [], paths = [];
+  for (let j = 0; j < e.args.length; j++) {
+    if (e.args[j] === '-name' || e.args[j] === '-iname') names.push(e.args[j + 1] || '');
+    if (/^-i?(path|wholename|regex)$/.test(e.args[j])) paths.push(e.args[j + 1] || '');
+  }
+  for (const s of starts) {
+    const hit = guardArg(s, dir, ctx);
+    if (hit) return hit;
+    if (!spellings(s, dir, ctx).some((a) => holdsGuards(a, ctx))) continue;
+    if (!names.length && !paths.length) return s;
+    const root = ctx.projectDir || ctx.cwd;
+    const guardFiles = [];
+    for (const sub of ['hooks', 'tools']) { try { for (const nm of fs.readdirSync(path.join(root, '.claude', sub))) guardFiles.push(`.claude/${sub}/${nm}`); } catch { /* none */ } }
+    guardFiles.push('.claude/settings.json', '.claude/settings.local.json', '.claude/overnight-settings.json', '.claude/clockwork.json', '.codex/hooks.json', '.claude', '.claude/hooks', '.claude/tools');
+    const nameHit = names.some((g) => guardFiles.some((f) => globSegRe(g).test(path.posix.basename(f))));
+    const pathHit = paths.some((g) => /claude|codex/i.test(g) || guardFiles.some((f) => globSegRe(g).test(`./${f}`) || globSegRe(g).test(`${s.replace(/\/+$/, '')}/${f}`)));
+    if (nameHit || pathHit) return `${s} (${[...names, ...paths].join(', ')})`;
+  }
+  return null;
+}
+// One flattened command: the guard path it writes, or null. k/res: its place in the command line (pipes, taint).
+export function guardFileWrite(e, cwd, ctx = { cwd }, k = 0, res = [e], taint = false) {
+  ctx = { cwd, ...ctx };
+  const dir = e.vdir || cwd || process.cwd();
+  for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>|<>|>&)$/.test(r.op) && r.target && !/^\d$/.test(r.target)) {
+    if (guardArg(r.target, dir, ctx)) return r.target;
+    if (taint && hasVar(r.target)) return `${r.target} (a variable that holds a guard path)`;
+  }
+  let bn = path.basename(String(e.prog || ''));
+  if (e.ps) bn = bn.toLowerCase();
+  const lang = bn.replace(/[\d.]+$/, '');
+  const args = e.args || [];
+  const named = () => args.map((a) => guardArg(a, dir, ctx)).find(Boolean) || null;
+  // A pipe from a command that names a guard path into a writer (ls .claude/hooks/* | xargs rm).
+  const prev = k > 0 ? res[k - 1] : null;
+  const fedGuard = e.sep === '|' && prev && (prev.args || []).some((a) => guardArg(a, prev.vdir || cwd, ctx));
+  if (bn === 'git' || bn === 'patch') {
+    const g = bn === 'git' ? parseGit(args) : null;
+    if (bn === 'patch' || (g && (g.sub === 'apply' || g.sub === 'am'))) {
+      if (g && g.rest.some((a) => a === '--check' || a === '--stat' || a === '--numstat' || a === '--summary')) return null;
+      const p = patchTouchesGuard(e, ctx, dir);
+      if (p) return p.hit || p.why;
+      return null;
+    }
+    if (g && g.sub === 'clean') {
+      const { flags, pos } = scanOpts(g.rest, {});
+      if (flags.includes('-n') || flags.includes('--dry-run') || !(flags.includes('-d') || flags.includes('-x') || flags.includes('-X'))) return null;
+      const scope = pos.length ? pos : ['.'];
+      const d = effectiveDir(e, g, ctx);
+      const hit = scope.find((p) => guardArg(p, d, ctx) || spellings(p, d, ctx).some((a) => holdsGuards(a, ctx)));
+      return hit ? `${hit} (git clean removes untracked or ignored files, the guards among them)` : null;
+    }
+    if (g && GIT_READS.has(g.sub)) return null;
+    if (g) { const d = effectiveDir(e, g, ctx); return g.rest.map((a) => guardArg(a, d, ctx)).find(Boolean) || (fedGuard ? `(a guard path piped into git ${g.sub})` : null) || (taint && (e.argw || []).some((w) => w.dyn) ? '(a variable that holds a guard path)' : null); }
+  }
+  if (bn === 'find') return findReachesGuard(e, ctx, dir);
+  if (INTERP.has(lang) || SHELLS.has(lang)) {
+    const flags = INLINE_FLAG[lang] || [];
+    const ci = args.findIndex((x) => flags.includes(x));
+    if (ci >= 0) {
+      const code = args[ci + 1] || '';
+      if (!GUARD_CODE_WRITES.test(code)) return null;
+      return codePaths(code).find((p) => guardArg(p, dir, ctx)) || args.slice(ci + 2).map((a) => guardArg(a, dir, ctx)).find(Boolean) || null;
+    }
+    const si = args.findIndex((a) => !a.startsWith('-'));
+    if (si < 0) return null;
+    const script = args[si];
+    // Running the kit's own tools or hooks is not a write (node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "…").
+    if (guardArg(script, dir, ctx) || /(^|\/)registry\.mjs$/.test(script)) return null;
+    return args.slice(si + 1).map((a) => guardArg(a, dir, ctx)).find(Boolean) || (taint && (e.argw || []).some((w) => w.dyn) ? '(a variable that holds a guard path)' : null);
+  }
+  const reader = e.ps ? PS_READERS.has(bn) || SHELL_READERS.has(bn) : SHELL_READERS.has(bn);
+  if (reader) {
+    const files = args.filter((x) => !x.startsWith('-'));
+    if (['cp', 'install', 'rsync', 'ditto', 'scp', 'copy-item', 'cpi', 'copy'].includes(bn)) {
+      const t = args.findIndex((a) => a === '-t' || a === '--target-directory' || a === '-Destination');
+      const dest = t >= 0 ? args[t + 1] : args.find((a) => a.startsWith('--target-directory=')) ? args.find((a) => a.startsWith('--target-directory=')).slice(20) : files[files.length - 1];
+      if (files.length >= 2 || t >= 0) { const h = guardArg(dest, dir, ctx); if (h) return h; }
+      if (bn === 'rsync' && args.some((a) => a.startsWith('--delete')) && dest && spellings(dest, dir, ctx).some((a) => holdsGuards(a, ctx))) return `${dest} (rsync --delete)`;
+      return null;
+    }
+    if (bn === 'sed' || bn === 'gsed') return args.some((x) => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place')) ? named() : null;
+    if (bn === 'awk' || bn === 'gawk') return args.some((x, j) => (x === '-i' && args[j + 1] === 'inplace') || x === '-iinplace' || x === '--include=inplace') ? named() : null;
+    if (bn === 'sort') { const o = args.findIndex((a) => a === '-o' || a === '--output'); return o >= 0 ? guardArg(args[o + 1], dir, ctx) : args.map((a) => (a.startsWith('--output=') || /^-o./.test(a) ? guardArg(a, dir, ctx) : null)).find(Boolean) || null; }
+    if (bn === 'mkdir') return null;
+    if (bn === 'tar' && args.some((a) => /^-?[A-Za-z]*x[A-Za-z]*$/.test(a) || a === '--extract')) { // unpacking where the guards live
+      const ci = args.findIndex((a) => a === '-C' || a === '--directory');
+      const into = ci >= 0 ? args[ci + 1] : '.';
+      return spellings(into, dir, ctx).some((a) => holdsGuards(a, ctx) || isGuardAbs(a)) ? `${into} (tar unpacks over the folder that holds the guard files)` : null;
+    }
+    return null;
+  }
+  // Every other program: a write when it names a guard path, deletes a folder that holds the guards, takes a guard path
+  // from a pipe, or takes a variable when the command line put a guard path in one.
+  const hit = named();
+  if (hit) return hit;
+  if (['rm', 'rmdir', 'trash', 'chmod', 'chown', 'chgrp', 'remove-item', 'ri', 'del', 'erase', 'rd'].includes(bn) && recursiveFlag(args, e.ps)) {
+    const d = args.filter((a) => !a.startsWith('-')).find((a) => spellings(a, dir, ctx).some((x) => holdsGuards(x, ctx)));
+    if (d) return `${d} (a folder that holds the guard files)`;
+  }
+  if (fedGuard) return `(a guard path piped into ${bn})`;
+  if (taint && (e.argw || []).some((w) => w.dyn)) return '(a variable that holds a guard path)';
+  return null;
+}
+// A guard path put into a variable or loop list somewhere in this command line (f=.claude/hooks/x; for f in .claude/*).
+function guardTaint(res, state, ctx) {
+  const vals = [...state.values];
+  for (const e of res) {
+    if (['for', 'select', 'foreach', 'foreach-object', '%'].includes(e.prog)) vals.push(...e.args);
+    if (['export', 'local', 'declare', 'typeset', 'readonly', 'set-variable', 'set', 'sv'].includes(e.prog)) vals.push(...e.args.map((a) => a.slice(a.indexOf('=') + 1)));
+    for (const a of e.assigns || []) vals.push(a.slice(a.indexOf('=') + 1));
+  }
+  return vals.some((v) => guardArg(v, ctx.cwd, ctx));
+}
+// PowerShell text that writes through .NET ([IO.File]::WriteAllText(".claude\tools\registry.mjs", …)): the path, or null.
+function psTextGuardWrite(command, ctx) {
+  if (!PS_NET_WRITE.test(command) && !GUARD_CODE_WRITES.test(command)) return null;
+  return codePaths(command).find((p) => guardArg(p, ctx.cwd, ctx)) || null;
 }
 
 // The simple commands inside a configured command line ("cd site && python3 deploy.py" -> ["python3 deploy.py"]).
@@ -945,7 +1209,8 @@ const isErrexit = (e) => e.prog === 'set' && (e.args.some((a) => /^-[A-Za-z]*e[A
 
 export function evaluate(command, ctx) {
   const res = [];
-  flatten(parseShell(command), ctx, res, { vdir: null }, 0);
+  const state = { vdir: null, values: [] };
+  flatten(parseShell(command), ctx, res, state, 0);
   const warnings = [];
   let patterns = null;
   const findings = [];
@@ -955,11 +1220,12 @@ export function evaluate(command, ctx) {
     if (PS_NET_WRITE.test(command)) {
       const m = REG_NAME_IN_CODE.exec(command) || [...extra].map((n) => new RegExp(`[\\w./~-]*\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(command)).find(Boolean);
       if (m) findings.push(ctx.overnight ? { deny: R.registry(m[0]) } : { ask: R.registry(m[0]) });
-      const gm = ctx.overnight && GUARD_NAME_IN_CODE.exec(command);
-      if (gm) findings.push({ deny: R.guardFile(gm[0]) });
     }
+    const gm = ctx.overnight && psTextGuardWrite(command, ctx);
+    if (gm) findings.push({ deny: R.guardFile(gm) });
     if (PS_OPAQUE_TEXT.test(command)) findings.push(ctx.overnight ? { deny: opaque('[scriptblock]::Create') } : { ask: opaque('[scriptblock]::Create') });
   }
+  const taint = !!ctx.overnight && guardTaint(res, state, ctx);
   res.forEach((e, k) => {
     if (e.opaque) {
       const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : opaque(e.opaque.why);
@@ -989,7 +1255,7 @@ export function evaluate(command, ctx) {
     }
     const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
     if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
-    const gf = ctx.overnight && guardFileWrite(e, ctx.cwd);
+    const gf = ctx.overnight && guardFileWrite(e, ctx.cwd, ctx, k, res, taint);
     if (gf) findings.push({ deny: R.guardFile(gf) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it
     // or the script started with `set -e`.
@@ -1123,6 +1389,7 @@ async function main() {
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const ctx = {
     cwd,
+    projectDir: process.env.CLAUDE_PROJECT_DIR || cwd,
     overnight: process.env.OVERNIGHT === '1',
     powershell,
   };

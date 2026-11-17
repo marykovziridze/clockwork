@@ -26,7 +26,7 @@
 // (OVERNIGHT=1) nobody is there to see the warning, so the edit is denied instead (cross-check A-2, fail closed).
 // A clockwork.json that is there but not valid JSON is an error, not "defaults" (A-5): in the day every check runs with
 // the defaults and the warning names the file; overnight every edit is denied.
-// Overnight, the guards' own files (.claude/hooks/, settings files, clockwork.json, .codex/hooks.json) are not edited
+// Overnight, the guards' own files (.claude/hooks/, .claude/tools/, settings files, clockwork.json, .codex/hooks.json) are not edited
 // (A-16): changing them could switch the guards off with nobody there to notice.
 // iCloud offload: this hook reads .claude/clockwork.json and the .claude/rules/*.md frontmatter on every Edit/Write.
 // An offloaded ("dataless") file is never read, since that read can wait forever and freeze every edit. Instead it
@@ -74,10 +74,22 @@ const deny = (reason) => {
 const warn = (msg) => (process.env.OVERNIGHT === '1'
   ? deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit (${msg}), and overnight nobody can review it, so it does not happen. Queue it for the user with node "$CLOCKWORK_TOOLS/registry.mjs" mint A.`)
   : out({ systemMessage: `clockwork guard-edit: ${msg}. This edit was NOT checked.` }));
-// The guards' own files (A-16), as a path relative to anything: .claude/hooks/…, .claude/*settings*.json,
-// .claude/clockwork.json, .codex/hooks.json.
-const GUARD_FILE = /(^|\/)\.claude\/(hooks\/.+|[^/]*settings[^/]*\.json|clockwork\.json)$|(^|\/)\.codex\/hooks\.json$/;
-export const isGuardFile = (abs) => GUARD_FILE.test(path.resolve(abs).split(path.sep).join('/'));
+// The guards' own files and what they depend on (A-16; verify-g1 N1, N2), as a path relative to anything:
+// .claude/hooks/…, .claude/tools/… (registry.mjs, which both guards import), .claude/*settings*.json,
+// .claude/clockwork.json, .codex/hooks.json. Resolved, not spelled: a symlinked folder is followed (real path of the
+// part that exists), and letter case is ignored where the disk ignores it (macOS, Windows: .claude/HOOKS is the folder).
+const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
+const GUARD_FILE = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)/.+$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$`, CI_FS ? 'i' : '');
+function realish(abs) {
+  const tail = [];
+  for (let head = abs; ;) {
+    try { const r = fs.realpathSync(head); return tail.length ? path.join(r, ...tail.reverse()) : r; } catch { /* go up */ }
+    const up = path.dirname(head);
+    if (up === head) return abs;
+    tail.push(path.basename(head)); head = up;
+  }
+}
+export const isGuardFile = (abs) => [path.resolve(abs), realish(path.resolve(abs))].some((p) => GUARD_FILE.test(p.split(path.sep).join('/')));
 function git(cwd, args) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 3000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
   return r.status === 0 ? r.stdout.trim() : null;
@@ -230,7 +242,7 @@ async function main() {
   if (broken) note(`${broken}: this edit was checked with the defaults (registry folder .claude); fix the file. Overnight every edit is blocked until it is fixed`);
   if (overnight) {
     const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(input.cwd || process.cwd(), t.file))).find(isGuardFile);
-    if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files (.claude/hooks/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);
+    if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);
   }
   const allRules = [];
   for (const t of targets) {
