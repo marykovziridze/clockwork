@@ -62,7 +62,9 @@ export const COUNTER_RE = /next free: `([A-Z]+)-(\d+)`/g;
 const ID_TOKEN_RE = /(?<![A-Za-z0-9])([A-Z]+)-(\d+)(?!\d)/g;
 // A pointer cell STARTS with the arrow (rotate writes "→ archived <date> (<FILE>)"): a title that merely mentions
 // "→ archived" somewhere ("Move 2019 news → archived section") is a row like any other (cross-check B-12).
-const POINTER_RE = /^\s*(?:→\s*archived|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md)/i;
+// A title that starts with the arrow ("→ archived pages get a redirect") is still a row (verify-g5): the arrow must be
+// followed by nothing, a date or "(": the shapes rotate and older onboarding wrote.
+const POINTER_RE = /^\s*(?:→\s*archived(?:\s*$|\s+\d{4}-\d{2}-\d{2}\b|\s*\()|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md)/i;
 const VOID_DUP_RE = /^✖️?\s*VOID\s*[—–-]+\s*duplicate of\b/i;
 // Old counter lines onboarding has not converted yet ("> **Next free: T-31**", "Next free IDs: C-9 · CD-3",
 // "> Next free: **C-9**"). next and check read them; mint refuses until the line is in the format above.
@@ -70,6 +72,14 @@ const LEGACY_HEAD_RE = /next[ -]?free(?:\s+IDs?)?(?:\s+[A-Z]+-#+)?[\s*:`]*/gi;
 const LEGACY_TOKEN_RE = /^`?([A-Z]+)-(\d+)`?(?![\w#-])[\s*`]*/;
 const LEGACY_SEP_RE = /^(?:·|,|\/|&|\+|\band\b)[\s*`]*(?:next[ -]?free(?:\s+IDs?)?(?:\s+[A-Z]+-#+)?[\s*:`]*)?/i;
 const LOCK_STALE_MS = 60_000;
+// No registry command holds the lock this long (rotate refreshes it as it goes): a holder that is "alive" past this is
+// almost surely a reused PID from a crashed run (verify-g5 N-12).
+const LOCK_LIVE_MAX_MS = 10 * 60_000;
+// When did process <pid> start? macOS and Linux: ps. Elsewhere, or if ps fails: null (the age rule above decides).
+function processStart(pid) {
+  if (process.platform === 'win32') return null;
+  try { const t = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim()); return Number.isFinite(t) ? t : null; } catch { return null; }
+}
 // ✅ VERIFIED on a task needs a fresh verifier's evidence: a report path, a commit sha or a URL (AGENTS.md hard rule 8).
 const EVIDENCE_RE = /https?:\/\/\S+|\b[0-9a-f]{7,40}\b|[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/i;
 
@@ -257,7 +267,15 @@ function staleReason(lock) {
   if (o && o.host === os.hostname() && Number.isInteger(o.pid)) {
     // A holder alive on this machine is never broken, however old its lock (cross-check B-9): a slow git call or a
     // long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
-    try { process.kill(o.pid, 0); return null; } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; return null; }
+    try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; }
+    // The PID may belong to a new, unrelated process (a crash left the lock, the number was handed out again):
+    // a process that started after the lock was taken cannot be its holder.
+    const since = Date.parse(o.since || ''), started = Number.isFinite(since) ? processStart(o.pid) : null;
+    if (started !== null && started > since + 2000) return { why: `PID ${o.pid} was started after the lock was taken (${o.since}): the number was reused`, token: o.token };
+    let age = 0;
+    for (const p of [lock, path.join(lock, 'owner.json')]) { try { age = Math.max(age, fs.statSync(p).mtimeMs); } catch {} }
+    if (age && Date.now() - age > LOCK_LIVE_MAX_MS) return { why: `PID ${o.pid} is running but the lock is ${Math.round((Date.now() - age) / 60000)} min old, longer than any registry command takes (the number was probably reused)`, token: o.token };
+    return null;
   }
   let mt = 0;
   for (const p of [lock, path.join(lock, 'owner.json')]) { try { mt = Math.max(mt, fs.statSync(p).mtimeMs); } catch {} }
@@ -288,7 +306,7 @@ function acquireLock(ctx) {
     }
     if (Date.now() - t0 > timeout) {
       const o = lockOwner(lock);
-      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}`);
+      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
     }
     sleep(delay + Math.random() * delay); delay = Math.min(delay * 2, 100);
   }
@@ -800,20 +818,25 @@ function cmdRotate(ctx, a) {
     say(`${name}: ${live.p.rows.length} rows · ${moved.length} to archive · newest ${keep} per prefix kept`);
     if (!moved.length && !repaired.length) return 'rotate 0 rows';
     if (moved.length) say(`to archive: ${moved.map((m) => m.id).join(', ')}`);
-    const newLiveLines = [...live.p.lines];
+    // Lines without their \r: a CRLF registry (Windows checkout) is rebuilt in LF here and written back in CRLF by
+    // writeChecked, and every check below compares LF text (verify-g5 N-11: rotate always failed on CRLF).
+    const lf = (t) => (t == null ? t : t.replace(/\r\n/g, '\n'));
+    const crlf = (t, like) => (t != null && /\r\n/.test(like || '') ? t.replace(/\r?\n/g, '\r\n') : t);
+    const newLiveLines = live.p.lines.map((l) => l.replace(/\r$/, ''));
     for (const m of [...moved, ...repaired]) newLiveLines[m.line] = m.stub;
+    for (const m of [...moved, ...repaired]) m.text = m.text.replace(/\r$/, '');
     const byTable = new Map();
     for (const m of moved) {
-      const hdr = m.table >= 0 && m.table + 1 < m.line ? [live.p.lines[m.table], live.p.lines[m.table + 1]] : ['| ID | Row | Status |', '|---|---|---|'];
+      const hdr = m.table >= 0 && m.table + 1 < m.line ? [live.p.lines[m.table], live.p.lines[m.table + 1]].map((l) => l.replace(/\r$/, '')) : ['| ID | Row | Status |', '|---|---|---|'];
       const k = hdr.join('\n'); if (!byTable.has(k)) byTable.set(k, []); byTable.get(k).push(m.text);
     }
     let block = `\n## Rotated ${today()} from ${path.basename(name)}\n`;
     for (const [hdr, rows] of byTable) block += `\n${hdr}\n${rows.join('\n')}\n`;
     const archBase = arch.text ?? `# ${path.basename(archName, '.md')}\n\nRows moved out of ${path.basename(name)} by registry.mjs rotate, verbatim. Append-only.\n`;
-    let newArch = moved.length ? archBase.replace(/\n*$/, '\n') + block : arch.text;
+    let newArch = moved.length ? lf(archBase).replace(/\n*$/, '\n') + block : lf(arch.text);
     let newLive = newLiveLines.join('\n');
     if (fault === 'rotate-pre-gate') newArch = newArch.replace(moved[0].text + '\n', '');
-    const pre = gate([live.text, arch.text], [newLive, newArch], [...moved, ...repaired], newLive, newArch);
+    const pre = gate([lf(live.text), lf(arch.text)], [newLive, newArch], [...moved, ...repaired], newLive, newArch);
     if (pre.length) refuse(`integrity gate failed; nothing written: ${pre.join('; ')}`);
     if (a['dry-run']) return `rotate dry-run ${moved.length} rows${repaired.length ? `, ${repaired.length} repaired` : ''}`;
     const backup = doBackup(ctx, `rotate-${path.basename(name, '.md').toLowerCase()}`, { suffix: true });
@@ -821,9 +844,10 @@ function cmdRotate(ctx, a) {
     const orig = { live: live.text, arch: arch.text };
     if (moved.length) writeChecked(arch, newArch);
     writeChecked(live, newLive);
+    newArch = crlf(newArch, orig.arch); newLive = crlf(newLive, orig.live); // what writeChecked wrote
     if (fault === 'rotate-post-write') fs.writeFileSync(arch.file, newArch.replace(moved[0].text + '\n', ''));
     const reLive = fs.readFileSync(live.file, 'utf8'), reArch = fs.readFileSync(arch.file, 'utf8');
-    const post = gate([orig.live, orig.arch], [reLive, reArch], [...moved, ...repaired], reLive, reArch);
+    const post = gate([lf(orig.live), lf(orig.arch)], [lf(reLive), lf(reArch)], [...moved, ...repaired], lf(reLive), lf(reArch));
     if (reLive !== newLive || reArch !== newArch) post.push('re-read differs from what was written');
     if (post.length) {
       fs.writeFileSync(live.file, orig.live);

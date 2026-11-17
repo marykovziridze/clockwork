@@ -45,12 +45,13 @@ test('Fix 23 (B-2): line --replace never replaces a row with an ID, a table head
   assert.equal(r.code, 0, r.out);
 });
 
-test('Fix 23 (B-9): a lock whose holder is alive on this machine is never broken, however old', () => {
+// Changed by the Fix 23 follow-up (N-12): "however old" became "for up to 10 minutes"; a reused PID is caught.
+test('Fix 23 (B-9): a lock whose holder is alive on this machine is not broken (5 minutes old)', () => {
   const root = project();
   const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
   fs.mkdirSync(lock, { recursive: true });
   fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'live', cmd: 'rotate TASKS.md', since: 'x' }));
-  const t = new Date(Date.now() - 3600_000); fs.utimesSync(path.join(lock, 'owner.json'), t, t); fs.utimesSync(lock, t, t);
+  const t = new Date(Date.now() - 300_000); fs.utimesSync(path.join(lock, 'owner.json'), t, t); fs.utimesSync(lock, t, t); // 5 min: older than 60 s, younger than 10 min
   const before = tasks(root);
   const r = run(root, ['mint', 'T', '--title', 'x', '--cells', 'a|preview|b'], { CLOCKWORK_LOCK_TIMEOUT_MS: '400' });
   assert.equal(r.code, 1, r.out); assert.match(r.last, /registry lock busy .*held by PID \d+ \(rotate TASKS\.md\)/); assert.doesNotMatch(r.out, /broke/);
@@ -126,4 +127,55 @@ test('Fix 23 (B-16): the doctor runs git with GIT_OPTIONAL_LOCKS=0', () => {
   const src = fs.readFileSync(path.join(KIT, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs'), 'utf8');
   const fn = src.slice(src.indexOf('function git(dir, args)'), src.indexOf('function git(dir, args)') + 600);
   assert.match(fn, /GIT_OPTIONAL_LOCKS: '0'/);
+});
+
+test('Fix 23 follow-up (N-12): a left-over lock whose PID was reused is broken (started after the lock, or older than 10 min); a busy lock names the way out', () => {
+  const root = project();
+  const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
+  const plant = (pid, since, ageS = 0) => {
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid, host: os.hostname(), token: `t${pid}`, cmd: 'mint', since }));
+    if (ageS) { const t = new Date(Date.now() - ageS * 1000); fs.utimesSync(path.join(lock, 'owner.json'), t, t); fs.utimesSync(lock, t, t); }
+  };
+  plant(1, 'x', 2 * 86400);
+  let r = run(root, ['mint', 'T', '--title', 'a']);
+  assert.equal(r.code, 0, r.out); assert.match(r.out, /broke stale registry lock .*PID 1 is running but the lock is \d+ min old/);
+  if (process.platform !== 'win32') {
+    plant(process.pid, new Date(Date.now() - 86400_000).toISOString());
+    r = run(root, ['mint', 'T', '--title', 'b']);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /was started after the lock was taken/);
+  }
+  plant(process.pid, new Date(Date.now() + 1000).toISOString());
+  r = run(root, ['mint', 'T', '--title', 'c'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1); assert.match(r.last, /If no registry command is running .*delete that folder and run this again/);
+  fs.rmSync(lock, { recursive: true });
+});
+
+test('Fix 23 follow-up (N-11): rotate works on a CRLF registry and keeps CRLF', () => {
+  const root = project(['| T-1 | one | ✅ VERIFIED reports/T-1-verify-abc1234.md |', '| T-2 | two | ⬜ OPEN |']);
+  const live = path.join(root, '.claude', 'TASKS.md');
+  fs.writeFileSync(live, fs.readFileSync(live, 'utf8').replace(/\r?\n/g, '\r\n'));
+  const r = run(root, ['rotate', 'TASKS.md', '--keep-recent', '0']);
+  assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK rotate 1 rows');
+  const text = fs.readFileSync(live, 'utf8');
+  assert.match(text, /^\| T-1 \| → archived \d{4}-\d\d-\d\d \(TASKS-ARCHIVE\.md\) \| ✅ VERIFIED \|\r$/m);
+  assert.doesNotMatch(text.replace(/\r\n/g, ''), /\n/, 'only CRLF line endings');
+  assert.equal(run(root, ['check']).code, 0);
+});
+
+test('Fix 23 follow-up (B-12): a title that starts with "→ archived" is still a row', () => {
+  const root = project(['| T-1 | → archived pages get a redirect | 🔧 BUILT |']);
+  assert.equal(run(root, ['append', 'T-1', '--text', 'note']).last, 'OK T-1');
+});
+
+test('Fix 23 follow-up (N-5): an ID quoted inside a row\'s title is not a used ID for the doctor', () => {
+  const root = project(['| T-1 | Footer copy says: \\| T-98 \\| forged \\| | ⬜ OPEN |'], 'T-2');
+  fs.mkdirSync(path.join(root, '.claude', 'hooks'), { recursive: true });
+  fs.copyFileSync(path.join(KIT, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs'), path.join(root, '.claude', 'hooks', 'clockwork-doctor.mjs'));
+  const d = spawnSync(process.execPath, [path.join(root, '.claude', 'hooks', 'clockwork-doctor.mjs'), '--report'], { cwd: root, env: Object.assign({}, ENV, { CLOCKWORK_ROOT: root }), encoding: 'utf8' });
+  assert.doesNotMatch(d.stdout, /T-98 is already used/, d.stdout);
+  // control: a real row beyond the counter is still caught
+  fs.appendFileSync(path.join(root, '.claude', 'TASKS.md'), '| T-5 | real | ⬜ OPEN |\n');
+  const d2 = spawnSync(process.execPath, [path.join(root, '.claude', 'hooks', 'clockwork-doctor.mjs'), '--report'], { cwd: root, env: Object.assign({}, ENV, { CLOCKWORK_ROOT: root }), encoding: 'utf8' });
+  assert.match(d2.stdout, /T-5 is already used/);
 });

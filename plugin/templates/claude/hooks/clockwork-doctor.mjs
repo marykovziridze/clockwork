@@ -372,8 +372,11 @@ function checkIds() {
       notChecked.push(`${p}- counter, counter-only and duplicate checks: no ${p}- counter in ${live.f.rel}.`);
       continue;
     }
+    // Row IDs (live and archive) and header mentions only: an ID quoted inside a row's text ("Footer copy says:
+    // | T-98 | …", from a source) is not a used ID (verify-g5 N-5); registry.mjs check counts the same way.
     let max = 0;
-    for (const t of [live.header, live.body, arch?.f.text]) for (const n of nums(t, p)) if (n > max) max = n;
+    for (const r of [...rowsOf(live, p), ...rowsOf(arch, p)]) for (const x of r.ids) if (x.p === p && x.n > max) max = x.n;
+    for (const n of nums(live.header, p)) if (n > max) max = n;
     if (max >= counter) err('COUNTER', p, `${live.f.rel}: ${p}-${max} is already used, but the counter says the next free ID is ${p}-${counter}. Raise the counter to ${p}-${max + 1} before anyone mints another ${p}- ID.`);
     for (const n of new Set(nums(live.header, p))) if (n < counter && !ids.has(n))
       err('CTRONLY', `${p}-${n}`, `IDs mentioned in the ${live.f.rel} header with no row in it or its archive — add the real row, or a ✖ VOID row for a gap`, `${p}-${n}`);
