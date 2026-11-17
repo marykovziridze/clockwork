@@ -1,8 +1,7 @@
 # Gitignored files Claude Code copies into every new worktree (.gitignore syntax).
 # A file is copied only if it matches a line here AND is gitignored.
 # Format: https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees
-.env
-.env.*
+# No env files by default (decision D13): install.mjs --worktree-env adds .env and .env.local.
 .vercel/project.json
 # Clockwork kit: copied only where the project gitignores .claude/ on purpose (decision D13); where the kit is
 # committed these lines do nothing. Without them a worktree session there runs with no hooks (tested on 2.1.285).

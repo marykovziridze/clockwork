@@ -601,3 +601,39 @@ test('Fix 5: --remove refuses without a manifest, with --apply, and --yes or --i
   assert.match(run(t, [p, '--yes']).out, /--yes and --include-data belong to --remove/);
   assert.match(run(t, ['--global-skill', '--remove']).out, /--global-skill takes only --apply/);
 });
+
+// ── Fix 14 (B-4, E-10, F-14): env files reach .worktreeinclude only by opt-in ──────────────────────────────────
+const wtLines = (p) => read(path.join(p, '.worktreeinclude')).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+
+test('Fix 14: a new install puts no env file in .worktreeinclude; --worktree-env adds .env and .env.local and is kept in clockwork.json', () => {
+  const p = proj('WT Env Off');
+  assert.equal(run(REAL_TPL, [p, '--apply', '--stack', 'other']).code, 0);
+  assert.ok(!wtLines(p).some((l) => l.startsWith('.env')), wtLines(p).join(' '));
+  assert.equal(JSON.parse(read(path.join(p, '.claude/clockwork.json'))).worktreeEnv, undefined);
+  const q = proj('WT Env On');
+  const r = run(REAL_TPL, [q, '--apply', '--stack', 'other', '--worktree-env']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(wtLines(q).filter((l) => l.startsWith('.env')), ['.env', '.env.local'], '.env.production stays out even then');
+  assert.equal(JSON.parse(read(path.join(q, '.claude/clockwork.json'))).worktreeEnv, true);
+  const again = run(REAL_TPL, [q, '--apply']);
+  assert.equal(again.code, 0, again.out);
+  assert.match(row(again.out, '.worktreeinclude'), /^keep/, 'the opt-in holds on upgrade, from clockwork.json');
+});
+
+test('Fix 14: an upgrade adds no env line to an older install and names the ones still there with how to remove them', () => {
+  const p = proj('WT Env Legacy');
+  assert.equal(run(REAL_TPL, [p, '--apply', '--stack', 'other']).code, 0);
+  fs.writeFileSync(path.join(p, '.worktreeinclude'), `.env\n.env.*\n${read(path.join(p, '.worktreeinclude'))}`); // what kits up to 2.5.0 wrote
+  const before = read(path.join(p, '.worktreeinclude'));
+  const r = run(REAL_TPL, [p, '--apply']);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(read(path.join(p, '.worktreeinclude')), before, 'nothing added, nothing removed');
+  assert.match(r.out, /NOTE {2}\.worktreeinclude still has \.env and \.env\.\*: .*delete those lines from \.worktreeinclude; to keep them on purpose, set "worktreeEnv": true/);
+  const cfg = path.join(p, '.claude/clockwork.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(read(cfg)), worktreeEnv: true }, null, 2));
+  assert.doesNotMatch(run(REAL_TPL, [p]).out, /still has \.env/, 'an explicit opt-in silences the note');
+  assert.match(run(REAL_TPL, [proj('WT Env Flag'), '--worktree-env']).out, /DRY RUN/);
+  const q = proj('WT Env Late');
+  assert.equal(run(REAL_TPL, [q, '--apply', '--stack', 'other']).code, 0);
+  assert.match(run(REAL_TPL, [q, '--worktree-env']).out, /--worktree-env ignored: clockwork\.json is project-owned\. Set "worktreeEnv": true there/);
+});
