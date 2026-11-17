@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Clockwork guard-edit (PreToolUse, matcher "Edit|Write"; the matcher is a regex tested anywhere in the tool
-// name, so it also covers NotebookEdit). Managed file: do not edit in a project.
+// Clockwork guard-edit (PreToolUse, matcher "Edit|Write|NotebookEdit"). A matcher of letters and "|" is a list of
+// exact tool names (https://code.claude.com/docs/en/hooks, "Matcher patterns", read 2026-11-17), so NotebookEdit is
+// named. Managed file: do not edit in a project.
 //
 // Formats (verified 2026-09-30 against https://code.claude.com/docs/en/hooks.md, PreToolUse input "Write"/"Edit"):
 //  - stdin: { session_id, cwd, hook_event_name:"PreToolUse", tool_name, tool_input:{ file_path, ... } }

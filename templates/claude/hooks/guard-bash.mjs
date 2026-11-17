@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Clockwork guard-bash (PreToolUse, matcher "Bash|Monitor"). Managed file: do not edit in a project.
+// Clockwork guard-bash (PreToolUse, matcher "Bash|PowerShell|Monitor"). Managed file: do not edit in a project.
+// PowerShell commands (Windows) get the same checks where they apply; see "PowerShell" below for what is refused by
+// category instead.
 //
 // Formats (verified 2026-09-30 against https://code.claude.com/docs/en/hooks.md):
 //  - stdin: { session_id, cwd, hook_event_name:"PreToolUse", tool_name:"Bash"|"Monitor", tool_input:{command,...} }
@@ -369,8 +371,57 @@ function findDashC(args) {
   return undefined;
 }
 
+// ---------------------------------------------------------------- PowerShell (cross-check A-1)
+// On Windows Claude Code routes shell commands through the PowerShell tool, and without Git Bash it has no Bash tool
+// at all (https://code.claude.com/docs/en/hooks, "PowerShell", read 2026-11-17: "A hook that matches only `Bash` never
+// fires there"). Its input is the same as Bash's: tool_input.command. There is no PowerShell parser here, so the text
+// is brought close enough to shell words for the same checks to apply, and what cannot be read is refused by category:
+//  - `\` becomes `/` (Windows takes both in paths; PowerShell has no backslash escape), a backtick escape is dropped
+//    (git add -`A is git add -A), program names lose case and `.exe` (GIT.exe add -A).
+//  - Same checks as Bash on the commands found: git sweeps, stash, --no-verify, force-push to main, overnight
+//    production, registry writes (plus the cmdlets that write: Set-Content, Add-Content, Out-File, Remove-Item, …).
+//  - Nested text is read like bash -c: pwsh/powershell -Command, cmd /c, Invoke-Expression/iex of a literal string.
+//  - Refused by category instead of parsed: -EncodedCommand (base64, never readable: denied), and commands that run
+//    text the guard cannot see (Invoke-Expression of a variable, Start-Process, Invoke-Command, [scriptblock]::Create:
+//    asked by day, denied overnight). Every other PowerShell command runs as usual.
+export function psNormalize(src) {
+  return String(src).replace(/`\r?\n/g, ' ').replace(/`(.)/g, '$1').replace(/\\/g, '/');
+}
+const PS_SHELLS = new Set(['powershell', 'pwsh']);
+const PS_CD = new Set(['set-location', 'sl', 'chdir', 'push-location']);
+const PS_OPAQUE = new Set(['start-process', 'saps', 'start', 'invoke-command', 'icm', 'start-job', 'sajb']);
+const PS_WRITERS = { 'set-content': 'all', sc: 'all', 'add-content': 'all', ac: 'all', 'clear-content': 'all', clc: 'all', 'out-file': 'all', 'tee-object': 'all',
+  'remove-item': 'all', ri: 'all', del: 'all', erase: 'all', rd: 'all', rmdir: 'all', 'new-item': 'all', ni: 'all', 'move-item': 'all', mi: 'all', move: 'all',
+  'rename-item': 'all', ren: 'all', rni: 'all', 'copy-item': 'last', cpi: 'last', copy: 'last' };
+const PS_NET_WRITE = /\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Write|Append|Delete|Move|Copy|Replace|Create|Open)\w*/i;
+const PS_OPAQUE_TEXT = /\[scriptblock\]::Create/i;
+const opaque = (what) => `"${what}" runs PowerShell text this guard cannot read, so it could not be checked (git sweeps, deploys, registry writes). Run the command itself instead, written out in full.`;
+// In PowerShell: the program, or a marker entry for nested or unreadable text. Returns true when handled.
+function psFlatten(prog, args, c, ctx, res, state, depth) {
+  const sub = (text) => flatten(parseShell(psNormalize(text), c.sep, depth + 1), ctx, res, state, depth + 1);
+  const mark = (why, hard = false) => res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns: [], vdir: state.vdir, redirs: [], ps: true, opaque: { why, hard } });
+  if (PS_SHELLS.has(prog)) {
+    const i = args.findIndex((a) => /^-(c|co|com|comm|comma|comman|command)$/i.test(a.s));
+    if (args.some((a) => /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i.test(a.s))) { mark(`${prog} -EncodedCommand`, true); return true; }
+    if (i >= 0) { const rest = args.slice(i + 1); if (rest.some((a) => a.dyn)) mark(`${prog} -Command`); else sub(rest.map((a) => a.s).join(' ')); return true; }
+    return false;
+  }
+  if (prog === 'cmd') {
+    const i = args.findIndex((a) => /^\/[ck]$/i.test(a.s));
+    if (i >= 0) { sub(args.slice(i + 1).map((a) => a.s).join(' ')); return true; }
+    return false;
+  }
+  if (prog === 'invoke-expression' || prog === 'iex') {
+    const rest = args.filter((a) => !/^-command$/i.test(a.s));
+    if (!rest.length || rest.some((a) => a.dyn)) mark(prog); else sub(rest.map((a) => a.s).join(' '));
+    return true;
+  }
+  if (PS_OPAQUE.has(prog)) { mark(prog); return true; }
+  return false;
+}
+
 // Flattens parsed commands (recursing into bash -c / eval / shell heredocs) into
-// entries { prog, args:[string], argw, sep, assigns, vdir }.
+// entries { prog, args:[string], argw, sep, assigns, vdir }. ctx.powershell: the text came from the PowerShell tool.
 function flatten(cmds, ctx, res, state, depth) {
   for (const c of cmds) {
     let words = c.words.slice();
@@ -387,8 +438,14 @@ function flatten(cmds, ctx, res, state, depth) {
       while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     }
     if (!ok || !words.length || words[0].dyn) continue;
-    const prog = base(words[0].s);
+    let prog = base(words[0].s);
     const args = words.slice(1);
+    if (ctx.powershell) {
+      prog = prog.toLowerCase().replace(/\.exe$/, '');
+      if (PS_CD.has(prog)) prog = 'cd';
+      if (depth > MAX_DEPTH) continue;
+      if (psFlatten(prog, args, c, ctx, res, state, depth)) continue;
+    }
     if (SHELLS.has(prog)) {
       const script = findDashC(args);
       if (script !== undefined) { flatten(parseShell(script, c.sep, depth + 1), ctx, res, state, depth + 1); continue; }
@@ -404,7 +461,7 @@ function flatten(cmds, ctx, res, state, depth) {
       flatten(parseShell(args.map((a) => a.s).join(' '), c.sep, depth + 1), ctx, res, state, depth + 1);
       continue;
     }
-    res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns, vdir: state.vdir, redirs: c.redirs });
+    res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns, vdir: state.vdir, redirs: c.redirs, ps: !!ctx.powershell });
     if (prog === 'cd' || prog === 'pushd') {
       const t = args.find((a) => !a.s.startsWith('-'));
       if (!t || t.dyn || t.s === '-') state.vdir = null;
@@ -673,7 +730,7 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
     return (REGISTRY_FILE.test(path.basename(abs)) || extra.has(path.basename(abs))) && (d === '.claude' || d === path.basename(regDirName)) ? p : null;
   };
   for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>)$/.test(r.op) && isReg(r.target)) return r.target;
-  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn];
+  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn] || (e.ps && PS_WRITERS[bn]);
   const flags = INLINE_FLAG[bn.replace(/[\d.]+$/, '')];
   if (flags) { // python3 -c "open('.claude/TASKS.md','w')…", node -e "fs.writeFileSync('.claude/TASKS.md', …)"
     const i = e.args.findIndex((x) => flags.includes(x)), code = i >= 0 ? e.args[i + 1] || '' : '';
@@ -700,7 +757,7 @@ export function guardFileWrite(e, cwd) {
     return GUARD_FILE.test(abs.split(path.sep).join('/').replace(/\/+$/, '')) ? p : null;
   };
   for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>)$/.test(r.op) && isGuard(r.target)) return r.target;
-  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn];
+  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn] || (e.ps && PS_WRITERS[bn]);
   const flags = INLINE_FLAG[bn.replace(/[\d.]+$/, '')];
   if (flags) {
     const i = e.args.findIndex((x) => flags.includes(x)), code = i >= 0 ? e.args[i + 1] || '' : '';
@@ -893,7 +950,22 @@ export function evaluate(command, ctx) {
   let patterns = null;
   const findings = [];
   let errexit = false;
+  if (ctx.powershell) { // .NET file writes and script blocks inside the text (not shell words)
+    const extra = ctx.regNames ? ctx.regNames() : new Set();
+    if (PS_NET_WRITE.test(command)) {
+      const m = REG_NAME_IN_CODE.exec(command) || [...extra].map((n) => new RegExp(`[\\w./~-]*\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(command)).find(Boolean);
+      if (m) findings.push(ctx.overnight ? { deny: R.registry(m[0]) } : { ask: R.registry(m[0]) });
+      const gm = ctx.overnight && GUARD_NAME_IN_CODE.exec(command);
+      if (gm) findings.push({ deny: R.guardFile(gm[0]) });
+    }
+    if (PS_OPAQUE_TEXT.test(command)) findings.push(ctx.overnight ? { deny: opaque('[scriptblock]::Create') } : { ask: opaque('[scriptblock]::Create') });
+  }
   res.forEach((e, k) => {
+    if (e.opaque) {
+      const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : opaque(e.opaque.why);
+      findings.push(e.opaque.hard || ctx.overnight ? { deny: why } : { ask: why });
+      return;
+    }
     const g = e.prog === 'git' ? parseGit(e.args) : null;
     if (g) findings.push(...checkGit(e, g, ctx));
     const text = cmdText(e, g);
@@ -1043,13 +1115,16 @@ async function main() {
   let input;
   try { input = JSON.parse(raw || '{}'); } catch { return failOpen('could not read the hook input'); }
   if (!input || typeof input !== 'object') input = {};
-  if (input.tool_name && input.tool_name !== 'Bash' && input.tool_name !== 'Monitor') process.exit(0);
-  const command = input.tool_input && input.tool_input.command;
-  if (typeof command !== 'string' || !command.trim()) process.exit(0);
+  if (input.tool_name && !['Bash', 'Monitor', 'PowerShell'].includes(input.tool_name)) process.exit(0);
+  const powershell = input.tool_name === 'PowerShell';
+  const raw0 = input.tool_input && input.tool_input.command;
+  if (typeof raw0 !== 'string' || !raw0.trim()) process.exit(0);
+  const command = powershell ? psNormalize(raw0) : raw0;
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const ctx = {
     cwd,
     overnight: process.env.OVERNIGHT === '1',
+    powershell,
   };
   // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
   let cfg;

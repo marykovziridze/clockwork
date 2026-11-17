@@ -719,18 +719,21 @@ describe('settings templates', () => {
   const read = (f) => JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, f), 'utf8'));
   const settings = read('settings.json');
   const night = read('overnight-settings.json');
-  const commands = () => Object.values(settings.hooks).flat().flatMap((m) => m.hooks.map((h) => h.command));
+  // Exec form since Fix 3 (cross-check A-3): the script path is the one element of args.
+  const commands = () => Object.values(settings.hooks).flat().flatMap((m) => m.hooks.map((h) => h.args[0]));
 
-  test('settings.json wires five hooks, quoted, with timeouts and the right matchers', () => {
+  // Changed by Fix 3 (cross-check A-1, A-3, A-12): matchers name PowerShell and NotebookEdit; exec form, no quoting.
+  test('settings.json wires five hooks in exec form, with timeouts and the right matchers', () => {
     assert.deepEqual(Object.keys(settings.hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
     assert.equal(settings.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact|fork', 'fork starts a new session that needs its own Stop baseline');
-    assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|Monitor', 'Monitor runs shell commands with the Bash permission rules (tools-reference.md)');
-    assert.equal(settings.hooks.PreToolUse[1].matcher, 'Edit|Write', 'a regex tested anywhere in the tool name: also NotebookEdit (hooks.md)');
+    assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor', 'Monitor runs shell commands with the Bash permission rules (tools-reference.md); PowerShell is the shell on Windows (hooks.md)');
+    assert.equal(settings.hooks.PreToolUse[1].matcher, 'Edit|Write|NotebookEdit', 'letters and | make a list of exact names, so NotebookEdit is named (hooks.md "Matcher patterns")');
     assert.equal(settings.hooks.UserPromptSubmit[0].matcher, undefined, 'UserPromptSubmit has no matcher support');
     assert.equal(settings.hooks.Stop[0].matcher, undefined, 'Stop has no matcher support');
     const files = ['session-start.mjs', 'guard-bash.mjs', 'guard-edit.mjs', 'prompt-intake.mjs', 'clockwork-doctor.mjs'];
     assert.deepEqual(commands().map((c) => c.match(/hooks\/([\w-]+\.mjs)$/)[1]).sort(), files.slice().sort());
-    for (const c of commands()) assert.match(c, /^node "\$CLAUDE_PROJECT_DIR"\/\.claude\/hooks\/[\w-]+\.mjs$/);
+    for (const c of commands()) assert.match(c, /^\$\{CLAUDE_PROJECT_DIR\}\/\.claude\/hooks\/[\w-]+\.mjs$/);
+    for (const h of Object.values(settings.hooks).flat().flatMap((m) => m.hooks)) { assert.equal(h.command, 'node'); assert.equal(h.args.length, 1); }
     for (const h of Object.values(settings.hooks).flat().flatMap((m) => m.hooks)) {
       assert.equal(h.type, 'command'); assert.ok(h.timeout > 0 && h.timeout <= 60);
     }
