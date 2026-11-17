@@ -39,6 +39,11 @@ const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 // The hash a manifest records and compares: a text file's with CRLF read as LF, so the same file checked out with
 // Windows line endings is not "edited locally" (cross-check E-6). A file with a NUL byte is binary and hashed as is.
 const textHash = (buf) => (buf.subarray(0, 8000).includes(0) ? sha(buf) : sha(Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'))));
+// Does the file still match the hash the manifest recorded? 2.5.0 and earlier recorded the raw bytes' hash, and a
+// kit cloned with CRLF (Git for Windows) wrote CRLF files, so a recorded hash may be the file's LF form, its raw
+// bytes, or its CRLF form (the file converted to LF since). verify-g2 N3.
+const crlfHash = (buf) => sha(Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')));
+const recMatches = (buf, rec) => !!rec && (rec === textHash(buf) || rec === sha(buf) || (!buf.subarray(0, 8000).includes(0) && rec === crlfHash(buf)));
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
@@ -273,14 +278,14 @@ function removeKit(o) {
   if (bad.length) fail(`${MANIFEST} names ${bad.length} path(s) outside the project (${bad.slice(0, 5).map((b) => JSON.stringify(b)).join(', ')}): the manifest is damaged, so nothing was removed. Delete those entries from it, then re-run`);
   const tplOf = (rel) => { try { return readJson(path.join(TPL, rel)); } catch { return {}; } };
   const plan = []; // { action: remove|keep|edit, dest, note, write? }
-  const hashNow = (rel) => textHash(fs.readFileSync(P(rel)));
+  const sameAs = (rel, rec) => recMatches(fs.readFileSync(P(rel)), rec);
   // verify-g2 N8: the kit installs plain files only; a folder or a link where the manifest names a file is kept, named.
   const notFile = (dest) => { const st = fs.lstatSync(P(dest)); return st.isSymbolicLink() ? 'a symbolic link where the kit installed a file: kept' : !st.isFile() ? 'a folder where the kit installed a file: kept' : null; };
   for (const [dest, h] of Object.entries(manifest.files)) {
     if (!exists(P(dest))) continue;
     const odd = notFile(dest);
     if (odd) plan.push({ action: 'keep', dest, note: odd });
-    else if (hashNow(dest) === h) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
+    else if (sameAs(dest, h)) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
     else plan.push({ action: 'keep', dest, note: 'kit file you edited since install: kept' });
   }
   for (const [dest, rec] of Object.entries(manifest.owned || {})) {
@@ -290,7 +295,7 @@ function removeKit(o) {
     else if (rec.registry) {
       if (o.includeData) plan.push({ action: 'remove', dest, note: 'registry (--include-data); a copy is kept in the backup folder', data: true });
       else plan.push({ action: 'keep', dest, note: 'registry: your records, kept (--include-data removes them)' });
-    } else if (hashNow(dest) === rec.hash) plan.push({ action: 'remove', dest, note: 'created by the kit, unchanged' });
+    } else if (sameAs(dest, rec.hash)) plan.push({ action: 'remove', dest, note: 'created by the kit, unchanged' });
     else plan.push({ action: 'keep', dest, note: 'created by the kit, edited since: kept' });
   }
   if (!manifest.owned) {
@@ -643,12 +648,13 @@ function main() {
       plan.push({ action: 'merge', dest: c.dest, note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + miss.join('\n') + '\n'), lines: miss });
     } else { // managed
       const h = textHash(buf);
-      const cur = present ? textHash(fs.readFileSync(d)) : null;
+      const curBuf = present ? fs.readFileSync(d) : null;
+      const cur = curBuf ? textHash(curBuf) : null;
       const rec = manifest?.files?.[c.dest];
       const entry = { dest: c.dest, write: buf, mode: fmode, hash: h };
       if (cur === null) { plan.push({ ...entry, action: 'create', note: rec ? 'was deleted locally — restoring' : '' }); newFiles[c.dest] = h; }
       else if (cur === h) { plan.push({ action: 'keep', dest: c.dest, note: 'up to date' }); newFiles[c.dest] = h; }
-      else if (manifest && rec && cur === rec) { plan.push({ ...entry, action: 'replace', note: 'kit update, no local edits' }); newFiles[c.dest] = h; }
+      else if (manifest && rec && recMatches(curBuf, rec)) { plan.push({ ...entry, action: 'replace', note: 'kit update, no local edits' }); newFiles[c.dest] = h; }
       else if ((!manifest && o.adopt) || o.forceManaged) { plan.push({ ...entry, action: 'replace', backup: true, note: `${o.forceManaged ? '--force-managed' : '--adopt'}: current copy backed up first` }); newFiles[c.dest] = h; }
       else {
         const why = rec ? 'edited locally since install — kept; --force-managed backs it up and replaces it'
