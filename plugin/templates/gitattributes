@@ -1,0 +1,10 @@
+# Clockwork: the kit's files keep LF line endings on every system, so hooks, skills and rules read the same on
+# Windows and an upgrade can tell a kit file from a local edit (https://git-scm.com/docs/gitattributes, "eol").
+.claude/hooks/** text eol=lf
+.claude/tools/** text eol=lf
+.claude/rules/** text eol=lf
+.claude/skills/** text eol=lf
+.claude/agents/** text eol=lf
+.claude/workflows/** text eol=lf
+.claude/*.json text eol=lf
+.codex/hooks.json text eol=lf

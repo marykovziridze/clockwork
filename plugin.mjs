@@ -76,7 +76,9 @@ export function wanted() {
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   const want = wanted();
-  const stale = Object.entries(want).filter(([rel, text]) => { try { return fs.readFileSync(path.join(REPO, rel), 'utf8') !== text; } catch { return true; } }).map(([rel]) => rel);
+  // Line endings do not count: a Windows checkout may hold CRLF copies of the same text (cross-check E-23).
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  const stale = Object.entries(want).filter(([rel, text]) => { try { return lf(fs.readFileSync(path.join(REPO, rel), 'utf8')) !== lf(text); } catch { return true; } }).map(([rel]) => rel);
   if (process.argv.includes('--check')) {
     console.log(stale.length ? `ERR out of date: ${stale.join(', ')}; run node plugin.mjs` : 'OK plugin files current');
     process.exit(stale.length ? 1 : 0);

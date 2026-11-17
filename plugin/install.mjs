@@ -32,6 +32,9 @@ const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+// The hash a manifest records and compares: a text file's with CRLF read as LF, so the same file checked out with
+// Windows line endings is not "edited locally" (cross-check E-6). A file with a NUL byte is binary and hashed as is.
+const textHash = (buf) => (buf.subarray(0, 8000).includes(0) ? sha(buf) : sha(Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'))));
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
@@ -116,6 +119,7 @@ function classify(rel, stack, registryDir) {
   if (rel === 'AGENTS.md' || rel === 'CLAUDE.md') return { kind: 'owned', dest: rel };
   if (rel === 'clockwork.json') return { kind: 'config', dest: '.claude/clockwork.json' };
   if (rel === 'worktreeinclude') return { kind: 'lines', dest: '.worktreeinclude' };
+  if (rel === 'gitattributes') return { kind: 'lines', dest: '.gitattributes' };
   if (rel.startsWith('registries/')) return { kind: 'owned', dest: path.posix.join(registryDir, rel.slice('registries/'.length)) };
   // Codex hook wiring: same handler shape as settings.json (docs learn.chatgpt.com/docs/hooks), merged the same way.
   // Installed with --codex, or kept current once the project has the file.
@@ -222,7 +226,7 @@ function removeKit(o) {
   try { history = readJson(path.join(path.dirname(TPL), 'hook-history.json')); } catch { /* none: only the current template counts */ }
   const tplOf = (rel) => { try { return readJson(path.join(TPL, rel)); } catch { return {}; } };
   const plan = []; // { action: remove|keep|edit, dest, note, write? }
-  const hashNow = (rel) => sha(fs.readFileSync(P(rel)));
+  const hashNow = (rel) => textHash(fs.readFileSync(P(rel)));
   for (const [dest, h] of Object.entries(manifest.files)) {
     if (!exists(P(dest))) continue;
     if (hashNow(dest) === h) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
@@ -272,8 +276,8 @@ function removeKit(o) {
     else plan.push({ action: 'edit', dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
   }
   // Lines the kit added (an install from before the record: the kit's own lines).
-  let wtTpl = []; try { wtTpl = fs.readFileSync(path.join(TPL, 'worktreeinclude'), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { /* none */ }
-  for (const [dest, fallback] of [['.gitignore', ['# Clockwork', ...GITIGNORE]], ['.worktreeinclude', wtTpl]]) {
+  const tplLines = (rel) => { try { return fs.readFileSync(path.join(TPL, rel), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { return []; } };
+  for (const [dest, fallback] of [['.gitignore', ['# Clockwork', ...GITIGNORE]], ['.worktreeinclude', tplLines('worktreeinclude')], ['.gitattributes', tplLines('gitattributes')]]) {
     if (!exists(P(dest))) continue;
     const kitLines = manifest.lines?.[dest] || fallback;
     const text = fs.readFileSync(P(dest), 'utf8'), eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -311,7 +315,7 @@ function removeKit(o) {
     const b = path.join(backup, x.dest);
     fs.mkdirSync(path.dirname(b), { recursive: true });
     fs.copyFileSync(P(x.dest), b);
-    if (sha(fs.readFileSync(b)) !== hashNow(x.dest)) fail(`backup of ${x.dest} did not verify; stopped before changing anything else`, 2);
+    if (sha(fs.readFileSync(b)) !== sha(fs.readFileSync(P(x.dest)))) fail(`backup of ${x.dest} did not verify; stopped before changing anything else`, 2);
   }
   const dirs = new Set();
   for (const x of changes) {
@@ -538,7 +542,7 @@ function main() {
       if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
-      if (worktreeEnv) buf = Buffer.from(`${buf.toString('utf8').replace(/\n?$/, '\n')}# Env files, by opt-in (--worktree-env, D13)\n${WORKTREE_ENV.join('\n')}\n`);
+      if (c.dest !== '.worktreeinclude') { /* only .worktreeinclude has the env opt-in */ } else if (worktreeEnv) buf = Buffer.from(`${buf.toString('utf8').replace(/\n?$/, '\n')}# Env files, by opt-in (--worktree-env, D13)\n${WORKTREE_ENV.join('\n')}\n`);
       else if (present) {
         const have = new Set(fs.readFileSync(d, 'utf8').split(/\r?\n/).map((l) => l.trim()));
         const env = LEGACY_ENV.filter((l) => have.has(l));
@@ -550,8 +554,8 @@ function main() {
       if (!miss.length) { plan.push({ action: 'keep', dest: c.dest, note: 'has every kit line' }); continue; }
       plan.push({ action: 'merge', dest: c.dest, note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + miss.join('\n') + '\n'), lines: miss });
     } else { // managed
-      const h = sha(buf);
-      const cur = present ? sha(fs.readFileSync(d)) : null;
+      const h = textHash(buf);
+      const cur = present ? textHash(fs.readFileSync(d)) : null;
       const rec = manifest?.files?.[c.dest];
       const entry = { dest: c.dest, write: buf, mode: fmode, hash: h };
       if (cur === null) { plan.push({ ...entry, action: 'create', note: rec ? 'was deleted locally — restoring' : '' }); newFiles[c.dest] = h; }
@@ -681,7 +685,7 @@ function main() {
   // user edited since is kept), lines it added to .gitignore / .worktreeinclude, and permission rules it added.
   const owned = { ...(manifest?.owned || {}) }, lines = structuredClone(manifest?.lines || {}), permissions = structuredClone(manifest?.permissions || {});
   for (const x of todo) {
-    if (x.owned) owned[x.dest] = { hash: sha(x.write), ...(x.registry ? { registry: true } : {}) };
+    if (x.owned) owned[x.dest] = { hash: textHash(x.write), ...(x.registry ? { registry: true } : {}) };
     if (x.lines?.length) lines[x.dest] = [...new Set([...(lines[x.dest] || []), ...x.lines])];
     if (x.perms?.length) { permissions[x.dest] ??= {}; for (const [pk, r] of x.perms) permissions[x.dest][pk] = [...new Set([...(permissions[x.dest][pk] || []), r])]; }
   }

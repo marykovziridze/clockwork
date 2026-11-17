@@ -1,0 +1,6 @@
+# Every text file in the kit has LF line endings on every system (https://git-scm.com/docs/gitattributes, "eol").
+# Without this a Windows clone with core.autocrlf=true (Git for Windows' usual setting) turns them into CRLF: the
+# onboarding skill's frontmatter then fails to parse, and plugin.mjs --check and the installer's upgrade see every
+# file as changed (cross-check E-5, E-6, E-23). The directory allows eol; it refuses filter and export-ignore.
+* text=auto eol=lf
+*.png binary
