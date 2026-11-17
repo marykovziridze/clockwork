@@ -1,6 +1,6 @@
 ---
 name: intake
-description: Log source material (client or project) into the registries. Use when the user pastes or drops a meeting transcript, meeting notes, a Teams or Zoom recap (AI Companion, Intelligent recap, Gemini notes), a client email or mail thread, a feedback document or annotated PDF, or chat messages from or about the client, or notes and research to log (solo), and whenever the prompt-intake hook says "This looks like client source material". Saves the source verbatim, extracts quote-backed decisions, asks, tasks, facts, dates, risks, commitments and questions, routes them to rows through registry.mjs, writes a dispatch manifest and has a fresh agent check it.
+description: Log source material (client or project) into the registries. Use when the user pastes or drops a meeting transcript, meeting notes, a Teams or Zoom recap (AI Companion, Intelligent recap, Gemini notes), a client email or mail thread, a feedback document or annotated PDF, or chat messages from or about the client, or notes and research to log (solo), and whenever the prompt-intake hook says "This looks like … source material". Saves the source verbatim, extracts quote-backed decisions, asks, tasks, facts, dates, risks, commitments and questions, routes them to rows through registry.mjs, writes a dispatch manifest and has a fresh agent check it.
 argument-hint: "[path to the source, or paste it] [topic]"
 ---
 
