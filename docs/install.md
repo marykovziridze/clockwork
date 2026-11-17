@@ -33,5 +33,5 @@ All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questio
 
 - **Project-owned** (created once, never overwritten): `AGENTS.md`, `CLAUDE.md` (line 1 `@AGENTS.md`), `.claude/clockwork.json`, the registries (TASKS, CLIENT, FACTS, MEETING-LOG, OPEN-ASKS, APPROVAL-QUEUE, DOC-MAP, ROUTING), `.claude/rules/design-system.md`, `.claude/skills/intake/routing.md`.
 - **Kit-managed** (replaced on upgrade, listed in `.claude/.clockwork-manifest.json`): `.claude/hooks/` (5), `tools/` (4), `agents/` (4), `skills/` (5), `workflows/` (3), `rules/` (registries, engineering, `stack-nextjs` or `stack-wordpress`), `overnight-settings.json`.
-- **Merged** (lines only added): `.claude/settings.json` (hook wiring), `.codex/hooks.json` (with `--codex`), `.worktreeinclude`, `.gitignore`.
+- **Merged** (lines only added): `.worktreeinclude`, `.gitignore`. `.claude/settings.json` and `.codex/hooks.json` (with `--codex`): missing kit hooks are added; a kit hook entry still equal to an earlier kit default (listed in `hook-history.json`) is brought to the current one; an entry you changed is kept and named in a `NOTE` line with what the kit uses. Nothing else in the file is touched.
 - **Per Mac, in no repo**: `~/.claude/clockwork-overnight-deny.json`, deny rules for each client's own connectors.
