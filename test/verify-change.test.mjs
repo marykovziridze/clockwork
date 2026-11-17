@@ -294,3 +294,20 @@ test('Fix 21 (C-19): rows come in args from verify-plan.mjs; the pin agent only 
   assert.ok(rows.some((r) => r.id === 'BL-1') && rows.some((r) => r.id === 'BAN-5') && rows.length > 60, `${rows.length} rows read in code`);
   assert.deepEqual(vp.widthsLocales(rows).widths.slice(0, 3), [320, 360, 390]);
 });
+
+// Group 5's ✅ VERIFIED gate (registry.mjs verdictFound, fixes-g5 e825260) reads <registryDir>/reports/<ID>-verify-<sha7>.md
+// and accepts a line matching /^\W*VERDICT\W*:?\W*PASS\b/i that contains the sha7. The workflow returns that file's text.
+test('Fix 12/20 follow-up: the workflow returns the verdict file the VERIFIED gate reads; only a PASS line can close', async () => {
+  const gateLine = (body, sha7) => body.split(/\r?\n/).find((l) => /^\W*VERDICT\W*:?\W*PASS\b/i.test(l) && l.toLowerCase().includes(sha7));
+  const pass = await run({ ...ARGS, flows: [], task: 'T-7', date: '2026-11-17' });
+  assert.equal(pass.out.verdict, 'PASS');
+  assert.equal(pass.out.verdict_file.name, 'T-7-verify-abc1234.md');
+  assert.ok(gateLine(pass.out.verdict_file.text, 'abc1234'), pass.out.verdict_file.text);
+  assert.match(pass.out.verdict_file.text, /^VERDICT: PASS · https:\/\/preview\.example\.test · abc1234 · 2026-11-17$/m);
+  const scoped = await run({ ...ARGS, pages: ['/'], flows: [], task: 'T-7', groups: ['DS'] });
+  assert.ok(gateLine(scoped.out.verdict_file.text, 'abc1234'), 'a scoped PASS also closes');
+  const partial = await run({ ...ARGS, task: 'T-7' }, { lensFor: (l) => (l.startsWith('accessibility') ? lens({ not_measured: [{ what: 'focus', why: 'x' }] }) : lens()) });
+  assert.equal(partial.out.verdict, 'PARTIAL');
+  assert.equal(gateLine(partial.out.verdict_file.text, 'abc1234'), undefined, 'PARTIAL never closes');
+  assert.match(partial.out.verdict_file.text, /^VERDICT: PARTIAL · /m);
+});
