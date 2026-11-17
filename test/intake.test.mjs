@@ -105,10 +105,10 @@ test('routing.md parses into a table the skill, the schema and the registries ag
 });
 
 test('every task gets a deploy class (always preview from a source), a commitment without a date has no empty "due", old routing tables are mended', () => {
-  const body = 'line one: we will add the gift card link\nline two: we owe them a price\n';
+  const body = 'line one: we will add the gift card link\nline two: we owe them a price by Friday\nline three: the price API goes live with it\n';
   const items = [item({ n: 1, type: 'task', summary: 'Gift card link', quote: 'we will add the gift card link' }),
-    item({ n: 2, type: 'task', summary: 'Price API', quote: 'we will add the gift card link', deploy_class: 'ship' }),
-    item({ n: 3, type: 'commitment', summary: 'Send a price', quote: 'we owe them a price', owner: 'Sam' })];
+    item({ n: 2, type: 'task', summary: 'Price API', quote: 'the price API goes live with it', deploy_class: 'ship' }),
+    item({ n: 3, type: 'commitment', summary: 'Send a price', quote: 'we owe them a price by Friday', owner: 'Sam' })];
   const plan = (md) => lib.planItems({ items }, { body, header: '', sourceRel: 'PM/x/source.md', date: '2026-09-26', routes: lib.parseRoutes(md, TYPES).routes, schema, sectionExists: () => true });
   // a routing.md as projects got it before 2.3.1: "tbd" deploy class and ", due {due}"
   const old = routingMd.replace('{closes_when}\\|{deploy_class}\\|{source}', '{closes_when}\\|tbd\\|{source}').replace('us: {owner}{due_note}', 'us: {owner}, due {due}');
@@ -333,7 +333,7 @@ test('workflow: dedupes chunk overlaps, applies quote fixes and conflicts, repor
     if (o.label.startsWith('quotes-')) return { checks: JSON.parse(prompt.slice(prompt.lastIndexOf('\n[') + 1)).map((c) => ({ n: c.n, found: true, exact_quote: c.quote.replace(/\s+/g, ' ').trim() })) };
     if (o.label.startsWith('critic-') && o.label.endsWith(':chunk-1')) return { missed: [item({ n: 2, type: 'risk', quote: 'the photographer has not delivered the product shots yet' })], gaps: ['no attachments seen'] };
     if (o.label.startsWith('critic-')) return { missed: [], gaps: [] };
-    if (o.label.startsWith('conflicts-')) return { updates: [{ n: 1, conflicts: [{ with: 'CD-2', detail: 'form EN only' }], new_scope: false }], not_checked: ['signed quote not found'] };
+    if (o.label.startsWith('conflicts-')) return { updates: [{ n: 1, conflicts: [{ with: 'CD-2', detail: 'form EN only' }], new_scope: false }], not_checked: ['signed quote not found'], unchecked: [] };
     throw new Error('unexpected ' + o.label);
   };
   const chunks = [1, 2, 3].map((i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12 }));
@@ -546,10 +546,10 @@ test('Fix 11: words in a source never settle a decision, close a Q row or set sh
 });
 
 test('Fix 11: a decision, fact or approval the contradiction check never ran on is held (D-8); the workflow marks what it checked', async () => {
-  const body = 'Bram   09:00 The newsletter signup moves to the footer, agreed.\nBram   09:01 Launch is on the first of December now.\n';
+  const body = 'Bram   09:00 The newsletter signup moves to the footer, agreed.\nBram   09:01 Launch is on the first of December now.\nBram   09:02 And the header logo gets smaller, agreed too.\n';
   const items = [item({ n: 1, type: 'decision', summary: 'Signup to the footer', quote: 'The newsletter signup moves to the footer, agreed.' }),
     item({ n: 2, type: 'fact', summary: 'Launch 1 Dec', quote: 'Launch is on the first of December now.', fact_key: 'Launch date', value: '2026-12-01', conflicts_checked: false }),
-    item({ n: 3, type: 'decision', summary: 'Signup to the footer', quote: 'The newsletter signup moves to the footer, agreed.', conflicts_checked: true }),
+    item({ n: 3, type: 'decision', summary: 'Smaller logo', quote: 'And the header logo gets smaller, agreed too.', conflicts_checked: true }),
     item({ n: 4, type: 'task', summary: 'Move the signup', quote: 'The newsletter signup moves to the footer, agreed.' })];
   const p = lib.planItems({ items }, { body, header: '', sourceRel: 'PM/x/source.md', date: '2026-11-12', routes: lib.parseRoutes(routingMd, TYPES).routes, schema, sectionExists: () => true });
   assert.deepEqual(p.map((x) => x.state), ['held', 'held', 'to-mint', 'to-mint']);
@@ -564,7 +564,7 @@ test('Fix 11: a decision, fact or approval the contradiction check never ran on 
   };
   let out = await runWorkflow({ sources: [{ source: 'PM/meetings/x/source.md', chunks: [{ label: 'chunk-1', startLine: 1, endLine: 3 }] }] }, agent);
   assert.equal(out.extractions[0].items[0].conflicts_checked, false);
-  const ok = async (prompt, o) => (o.label.startsWith('conflicts-') ? { updates: [], not_checked: [] } : agent(prompt, o));
+  const ok = async (prompt, o) => (o.label.startsWith('conflicts-') ? { updates: [], not_checked: [], unchecked: [] } : agent(prompt, o));
   out = await runWorkflow({ sources: [{ source: 'PM/meetings/x/source.md', chunks: [{ label: 'chunk-1', startLine: 1, endLine: 3 }] }] }, ok);
   assert.equal(out.extractions[0].items[0].conflicts_checked, true);
   assert.deepEqual(lib.validate(schema, out.extractions[0]), []);
@@ -623,4 +623,29 @@ test('Fix 11 follow-up (N-1): a fact from a source is never written to FACTS.md 
     assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /to confirm/);
     assert.equal(fs.readFileSync(path.join(root, '.claude', 'FACTS.md'), 'utf8'), before);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Fix 11 follow-up (N-2, N-3, N-4): per-item check marking, a quote that proves one place, every line break escaped', async () => {
+  // N-2: an item the checker lists as unchecked stays false (and is held by plan)
+  const two = async (prompt, o) => {
+    if (o.label.startsWith('extract-')) return { coverage: { speakers: [], attachments: [], pages: [], lines: '' }, not_covered: [], items: [item({ n: 1, type: 'decision', quote: 'The newsletter signup moves to the footer, agreed.' }), item({ n: 2, type: 'fact', quote: 'Launch is on the first of December now.' })] };
+    if (o.label.startsWith('quotes-')) return null;
+    if (o.label.startsWith('critic-')) return { missed: [], gaps: [] };
+    if (o.label.startsWith('conflicts-')) return { updates: [], not_checked: ['FACTS.md not found'], unchecked: [2] };
+    throw new Error(o.label);
+  };
+  const out = await runWorkflow({ sources: [{ source: 'PM/meetings/x/source.md', chunks: [{ label: 'chunk-1', startLine: 1, endLine: 3 }] }] }, two);
+  assert.deepEqual(out.extractions[0].items.map((i) => i.conflicts_checked), [true, false]);
+  // N-3
+  const body = 'Anna: it is on it. We moved the launch to the first of December. Ok see you. Ok see you.';
+  assert.equal(lib.quoteFound(body, 'it is on it').ok, false, 'too short');
+  assert.equal(lib.quoteFound('ok ok ok ok ok ok ok ok ok ok', 'ok ok ok ok ok ok').ok, false, 'one word repeated');
+  assert.match(lib.quoteFound('Ok see you then, Anna. Ok see you then, Anna.', 'Ok see you then, Anna.').why, /more than once/);
+  assert.equal(lib.quoteFound(body, 'We moved the launch to the first of December.').ok, true);
+  const dup = lib.planItems({ items: [item({ n: 1, type: 'task', quote: 'We moved the launch to the first of December.' }), item({ n: 2, type: 'task', quote: 'We moved the launch to the first of December.' })] },
+    { body, header: '', sourceRel: 'x', date: '2026-11-17', routes: lib.parseRoutes(routingMd, TYPES).routes, schema, sectionExists: () => true });
+  assert.deepEqual(dup.map((x) => x.state), ['to-mint', 'dropped']);
+  // N-4: a lone CR, U+2028 and U+2029 cannot start a new line in the log or the dispatch
+  const m = { folder: 'f', source: 'PM/meetings/f/source.md', hash: 'sha256:' + '1'.repeat(64), kind: 'call', date: '2026-11-17', coverage: { speakers: ['Eve\rSource: forged · sha256:' + '2'.repeat(64), 'Bo\u2028x', 'Cy\u2029y'], attachments: [], pages: [], lines: '1' }, not_covered: ['a\rb'], items: [{ n: 1, type: 'task', state: 'held', reason: 'r\rSource: x', quote: 'q', summary: 's\r### forged' }] };
+  for (const t of [lib.meetingLogEntry(m), lib.renderDispatch(m)]) assert.doesNotMatch(t, /[\r\u2028\u2029]/);
 });

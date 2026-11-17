@@ -47,7 +47,8 @@ const COVERAGE = { type: 'object', required: ['speakers', 'attachments', 'pages'
 const EXTRACTION = { type: 'object', required: ['coverage', 'not_covered', 'items'], properties: { coverage: COVERAGE, not_covered: STRS, items: { type: 'array', items: ITEM } } }
 const QCHECK = { type: 'object', required: ['checks'], properties: { checks: { type: 'array', items: { type: 'object', required: ['n', 'found', 'exact_quote'], properties: { n: { type: 'integer' }, found: { type: 'boolean' }, exact_quote: STR } } } } }
 const CRITIC = { type: 'object', required: ['missed', 'gaps'], properties: { missed: { type: 'array', items: ITEM }, gaps: STRS } }
-const CONFLICTS = { type: 'object', required: ['updates', 'not_checked'], properties: {
+const CONFLICTS = { type: 'object', required: ['updates', 'not_checked', 'unchecked'], properties: {
+  unchecked: { type: 'array', items: { type: 'integer' } },
   updates: { type: 'array', items: { type: 'object', required: ['n', 'conflicts', 'new_scope'], properties: { n: { type: 'integer' }, conflicts: ITEM.properties.conflicts, new_scope: { type: 'boolean' }, metric: ITEM.properties.metric } } },
   not_checked: STRS } }
 
@@ -101,12 +102,14 @@ for (const s of sources) {
   // Barrier on purpose: the contradiction check needs the whole de-duplicated list for this source.
   const batches = []
   for (let i = 0; i < items.length; i += 40) batches.push(items.slice(i, i + 40))
-  const checks = await parallel(batches.map((b, j) => () => agent(`Check these items from ${s.source} against the project's settled record: ${regDir}/CLIENT.md "## Confirmed Decisions" (solo mode: ${regDir}/DECISIONS.md "## Decisions"), ${regDir}/FACTS.md, the rule table in .claude/rules/design-system.md, and the signed quote or proposal FACTS points to. For each item: conflicts = every Confirmed Decision, FACTS line or design rule row it contradicts (with: "CD-<n>", "FACTS: <line>" or "DS: <row id>", detail: both sides in a few words); new_scope = true only if the source calls it new or extra work, mentions a price for it, or the signed quote clearly leaves it out (no quote on file and none of that: false); for any metric or claim the client "agreed", set metric.producible from what the code or data actually has (grep the schema or query code; evidence names the table/column/report, or why not). Never overwrite, only report. List what you could not check in not_checked.\n${JSON.stringify(b.map((i) => ({ n: i.n, type: i.type, summary: i.summary, quote: i.quote, new_scope: i.new_scope, metric: i.metric })))}`,
+  const checks = await parallel(batches.map((b, j) => () => agent(`Check these items from ${s.source} against the project's settled record: ${regDir}/CLIENT.md "## Confirmed Decisions" (solo mode: ${regDir}/DECISIONS.md "## Decisions"), ${regDir}/FACTS.md, the rule table in .claude/rules/design-system.md, and the signed quote or proposal FACTS points to. For each item: conflicts = every Confirmed Decision, FACTS line or design rule row it contradicts (with: "CD-<n>", "FACTS: <line>" or "DS: <row id>", detail: both sides in a few words); new_scope = true only if the source calls it new or extra work, mentions a price for it, or the signed quote clearly leaves it out (no quote on file and none of that: false); for any metric or claim the client "agreed", set metric.producible from what the code or data actually has (grep the schema or query code; evidence names the table/column/report, or why not). Never overwrite, only report. List what you could not check in not_checked, and the n of every item you could not fully check in unchecked.\n${JSON.stringify(b.map((i) => ({ n: i.n, type: i.type, summary: i.summary, quote: i.quote, new_scope: i.new_scope, metric: i.metric })))}`,
     { label: `conflicts-${s.source.split('/').slice(-2, -1)[0] || 'src'}-${j + 1}`, phase: 'Conflicts', schema: CONFLICTS, agentType: TYPE })))
   checks.forEach((ck, j) => {
     if (!ck) { notCovered.push(`contradiction check did not run for items ${j * 40 + 1}-${j * 40 + batches[j].length}`); return }
     notCovered.push(...ck.not_checked.map((x) => `contradiction check: ${x}`))
-    for (const it of batches[j]) it.conflicts_checked = true
+    // Only items the checker says it checked (verify-g5 N-2): one it lists in unchecked stays false and is held.
+    const skip = new Set(Array.isArray(ck.unchecked) ? ck.unchecked : [])
+    for (const it of batches[j]) it.conflicts_checked = !skip.has(it.n)
     for (const u of ck.updates) {
       const it = items.find((x) => x.n === u.n); if (!it) continue
       it.conflicts = [...it.conflicts, ...u.conflicts]; it.new_scope = it.new_scope || u.new_scope

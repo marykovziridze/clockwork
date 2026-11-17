@@ -49,11 +49,17 @@ export function normalise(text) {
 export const hashText = (t) => 'sha256:' + crypto.createHash('sha256').update(normalise(t)).digest('hex');
 // Quotes are matched after whitespace, curly-quote and dash normalisation; everything else must be exact.
 export const normQuote = (t) => normalise(t).replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...');
-// A quote must be long enough to prove something: four words, or 20 characters ("the site" matched anywhere).
+// A quote must prove something (cross-check D-12, verify-g5 N-3): at least 4 words, 3 of them different, and 20
+// characters ("the site" or "it is on it" match almost anywhere), found exactly once in the source.
 export function quoteFound(body, quote) {
   const q = normQuote(quote || '');
-  if (q.split(' ').filter(Boolean).length < 4 && q.length < 20) return { ok: false, why: 'quote missing or too short (fewer than 4 words and 20 characters)' };
-  return normQuote(body).includes(q) ? { ok: true } : { ok: false, why: 'quote not found verbatim in the source' };
+  const words = q.toLowerCase().split(' ').filter(Boolean);
+  if (words.length < 4 || new Set(words).size < 3 || q.length < 20) return { ok: false, why: 'quote missing or too short (needs 4 words, 3 different, and 20 characters)' };
+  const b = normQuote(body);
+  const at = b.indexOf(q);
+  if (at < 0) return { ok: false, why: 'quote not found verbatim in the source' };
+  if (b.indexOf(q, at + 1) >= 0) return { ok: false, why: 'quote found more than once in the source: quote more of the sentence so it points to one place' };
+  return { ok: true };
 }
 export function folderName(date, topic) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '') || refuse('--date must be YYYY-MM-DD (the meeting or mail date)');
@@ -75,7 +81,8 @@ export const sideFile = (src, kind, ext = 'json') => `${kind}${sourceSuffix(src)
 export const CHECKED_TYPES = new Set(['decision', 'fact', 'deadline', 'design_rule', 'client_approval']);
 // Types whose row says something is settled: minted ⬜ OPEN "to confirm with the user", never ✅ VERIFIED from a source.
 export const SETTLING_TYPES = new Set(['decision', 'design_rule', 'client_approval']);
-const esc = (s) => String(s ?? '').replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
+// Every line break counts: \r\n, a lone \r (some editors break on it) and U+2028/2029 (cross-check D-11, verify-g5 N-4).
+const esc = (s) => String(s ?? '').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
 const splitCells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 
 export function parseRoutes(md, schemaTypes) {
@@ -151,6 +158,7 @@ const cellsFor = (r, v) => {
 };
 export function planItems(extraction, { body, header, sourceRel, date, routes, schema, sectionExists }) {
   const paraphrase = /paraphrase, not transcript/i.test(header) || /speakers merged/i.test(header);
+  const quoted = new Set(); // one sentence backs one item of a type: a second item of the same type on it is dropped
   return extraction.items.map((raw, i) => {
     const it = { ...raw, n: Number.isInteger(raw?.n) ? raw.n : i + 1 };
     const base = { n: it.n, type: it.type, summary: it.summary || '', quote: it.quote || '', where: it.where || '', owner: it.owner || '', due: it.due || '' };
@@ -158,6 +166,9 @@ export function planItems(extraction, { body, header, sourceRel, date, routes, s
     if (errs.length) return { ...base, state: 'dropped', reason: `invalid item: ${errs.slice(0, 3).join('; ')}` };
     const q = quoteFound(body, it.quote);
     if (!q.ok) return { ...base, state: 'dropped', reason: q.why };
+    const qk = `${it.type}|${normQuote(it.quote)}`;
+    if (quoted.has(qk)) return { ...base, state: 'dropped', reason: `the same quote already backs another ${it.type} item` };
+    quoted.add(qk);
     const attribution = paraphrase && !!it.owner;
     if (it.conflicts.length) return { ...base, state: 'held', reason: 'contradicts ' + it.conflicts.map((c) => `${c.with} (${c.detail})`).join('; '), attribution };
     if (CHECKED_TYPES.has(it.type) && it.conflicts_checked !== true) return { ...base, state: 'held', reason: 'contradiction check did not run on this item (conflicts_checked is not true): no conflict found is not the same as none', attribution };
