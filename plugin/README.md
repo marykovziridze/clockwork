@@ -14,8 +14,7 @@ Small samples: [docs/benchmarks.md](https://github.com/marykovziridze/clockwork/
 
 Clockwork is a kit of hooks, scripts and rules for client projects built with Claude Code. The rules that must always hold run as code, so parallel sessions and overnight runs can share one project without overwriting each other's work.
 
-![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle-light.svg#gh-light-mode-only)
-![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle-dark.svg#gh-dark-mode-only)
+![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle.svg)
 
 ## How a session runs
 

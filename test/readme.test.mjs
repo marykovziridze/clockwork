@@ -27,15 +27,22 @@ test('README and docs/: every relative link and image points to a file in the ki
   }
 });
 
-test('the cycle figures exist in light and dark, with text as outlines', () => {
-  for (const f of ['docs/assets/cycle-light.svg', 'docs/assets/cycle-dark.svg']) {
+test('the cycle figure follows the colour scheme on its own background, with text as outlines', () => {
+  for (const f of ['docs/assets/cycle.svg', 'docs/assets/cycle-light.svg', 'docs/assets/cycle-dark.svg']) {
     const svg = read(f);
     assert.match(svg, /^<svg[^>]+viewBox="0 0 880 420"/);
     assert.doesNotMatch(svg, /<text\b/, `${f} has live text; it renders in a fallback font on GitHub`);
     assert.doesNotMatch(svg, /<script|href="http/i, `${f} loads or runs something`);
   }
-  // Markdown image syntax (the directory holds a README image in HTML for a reviewer), one per GitHub theme.
-  assert.match(read('README.md'), /!\[[^\]]+\]\(docs\/assets\/cycle-light\.svg#gh-light-mode-only\)\n!\[[^\]]+\]\(docs\/assets\/cycle-dark\.svg#gh-dark-mode-only\)/);
+  // verify-g2 N10: one Markdown image (the directory holds a README image in HTML for a reviewer) that works outside
+  // GitHub too. The #gh-*-mode-only pair showed both dials elsewhere, the dark one with white labels on a white page.
+  // The SVG picks its colours with prefers-color-scheme and paints its own background, so the labels always contrast.
+  assert.match(read('README.md'), /\n!\[[^\]]+\]\(docs\/assets\/cycle\.svg\)\n/);
+  assert.doesNotMatch(read('README.md'), /gh-(dark|light)-mode-only/);
+  const svg = read('docs/assets/cycle.svg');
+  assert.match(svg, /@media \(prefers-color-scheme:dark\)\{svg\{[^}]*--bg:#0d1117\}\}/);
+  assert.match(svg, /<\/style>\n<rect width="880" height="420" rx="12" style="fill:var\(--bg\)"\/>/, 'its own background, painted first');
+  assert.doesNotMatch(svg.replace(/<style>[\s\S]*?<\/style>/, ''), /#[0-9a-f]{6}/i, 'every colour outside the style block comes from a variable');
   assert.doesNotMatch(read('README.md'), /<picture|<img\b/);
 });
 
