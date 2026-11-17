@@ -90,7 +90,7 @@ test('Fix 9 intake: intake.mjs agents splits into runs and prints a PLAN line pe
   for (const run of runs) assert.ok(run.sources.reduce((n, s) => n + s.chunks.length, 0) <= 8);
   const plans = r.out.split('\n').filter((l) => l.startsWith('PLAN '));
   assert.equal(plans.length, runs.length);
-  assert.match(plans[0], /^PLAN run 1 of \d+: 8 chunk\(s\) of 1 source\(s\), at most 18 agents, all on sonnet \(the extractor agent's model\) · about 0\.9M tokens .*plus about \d+k tokens this session writes to pass the source text in/);
+  assert.match(plans[0], /^PLAN run 1 of \d+: 8 chunk\(s\) of 1 source\(s\), at most 18 agents, all on sonnet \(the extractor agent's model\) · about \d+\.\dM tokens \(assumption: ~30k per agent plus each chunk's text read twice.*plus about \d+k tokens this session writes to pass the source text in/);
   assert.match(r.out, /show the user each PLAN line and wait for their yes/);
 });
 

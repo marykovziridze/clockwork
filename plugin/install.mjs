@@ -616,6 +616,13 @@ function main() {
     else { plan.push({ action: 'keep', dest: f, note: `${r.why}; edited locally, so left in place (delete it by hand if nothing uses it)` }); newFiles[f] = manifest.files[f]; }
   }
 
+  // A skill named verify the manifest does not list (an older kit copy whose manifest entry is gone, or the project's
+  // own): Claude Code runs a project skill named verify before every commit (verify-g3 N9). Named, never touched.
+  if (exists(P('.claude/skills/verify/SKILL.md')) && !plan.some((x) => x.action === 'remove' && x.dest === '.claude/skills/verify/SKILL.md')) {
+    const own = fs.readFileSync(P('.claude/skills/verify/SKILL.md'), 'utf8');
+    const kitLike = /Close a BUILT task with a fresh verifier/.test(own);
+    fixes.push(`.claude/skills/verify/ holds a skill named verify${kitLike ? ' that looks like an older Clockwork copy' : ''}: Claude Code tells Claude to run a project skill named verify right before each commit (https://code.claude.com/docs/en/skills). The kit's skill is now verify-task. ${kitLike ? 'Delete that folder' : 'Rename it or set disable-model-invocation: true'} if that is not what you want. Not edited.`);
+  }
   // Checks that print a fix but edit nothing.
   if (exists(P('CLAUDE.md'))) {
     const first = fs.readFileSync(P('CLAUDE.md'), 'utf8').split(/\r?\n/)[0].trim();
