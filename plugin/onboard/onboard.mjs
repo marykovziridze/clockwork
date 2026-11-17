@@ -11,6 +11,7 @@
 //   node onboard.mjs migrate <staging> [--dry-run] [--reports-dir <rel>] [--json]   mechanical fixes only
 //   node onboard.mjs compare <before.json> <after.json> [--plan <ONBOARDING-PLAN.md>] [--json]
 //   node onboard.mjs sources <staging> [--json]                         every Source citation resolves to a real line
+//   node onboard.mjs quotes <staging> <items.json> [--json]             each swept item's quote is in its source lines
 //   node onboard.mjs rebase <staging> <project> [--taken <file,file>] [--json]   take in what changed in the project since stage
 //   node onboard.mjs coverage <staging> [--json]                        every line of the old design file has a destination
 //   node onboard.mjs apply <staging> <project> [--yes] [--allow-live] [--resume] [--json]
@@ -439,9 +440,37 @@ function installedVersions(root) {
   const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
   return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion) };
 }
+// ── quotes: the sweep's quote check, in code (cross-check F-15: one agent per unit did a text match) ──
+// items.json = [{ id, path, textPath?, from?, to?, quote }]: textPath (or path) relative to the staging copy, lines
+// from..to (the whole file without them). A quote counts when it is in those lines after whitespace, quote-mark and
+// dash normalisation and is at least 8 characters long; `exact` is the source text it matched, so the row cites the
+// source's own words. A PDF cannot be read here: it is listed as not checkable.
+const normQ = (t) => String(t || '').normalize('NFC').replace(/[\u200B-\u200D\u2060]/g, '').replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\s+/gu, ' ').trim();
+export function quotes(stagingArg, items) {
+  const st = real(path.resolve(stagingArg));
+  if (!Array.isArray(items)) refuse('items.json must be a JSON array of { id, path, textPath?, from?, to?, quote }');
+  const found = [], notFound = [], notCheckable = [];
+  const cache = new Map();
+  for (const it of items) {
+    const rel = it.textPath || it.path;
+    const abs = path.resolve(st, String(rel || ''));
+    if (!rel || !within(abs, st)) { notFound.push({ id: it.id, why: `source path outside the staging copy: ${rel}` }); continue; }
+    if (/\.pdf$/i.test(abs)) { notCheckable.push({ id: it.id, why: 'PDF: not readable as text here' }); continue; }
+    let lines = cache.get(abs);
+    if (!lines) { try { lines = readText(abs).split('\n'); } catch (e) { notFound.push({ id: it.id, why: `source not readable: ${e.code || e.message}` }); continue; } cache.set(abs, lines); }
+    const from = Math.max(1, Number(it.from) || 1), to = Math.min(lines.length, Number(it.to) || lines.length);
+    const text = lines.slice(from - 1, to).join('\n'), q = normQ(it.quote);
+    if (q.length < 8) { notFound.push({ id: it.id, why: 'quote missing or shorter than 8 characters' }); continue; }
+    if (!normQ(text).includes(q)) { notFound.push({ id: it.id, why: `quote not found in ${rel} lines ${from}-${to}` }); continue; }
+    found.push({ id: it.id, exact: it.quote });
+  }
+  return { checked: items.length, found, notFound, notCheckable };
+}
+
 // ── estimate: what the onboarding workflow will start, before it starts ─────
-// Mirrors onboard/workflows/onboard.js: fixed stages, then per sweep unit (≤ 400 lines) an extractor and a quote
-// check, 1 in 5 units sampled again, a merge and a dispatch per 20 sources. Mechanical stages run on sonnet, judgement
+// Mirrors onboard/workflows/onboard.js: fixed stages, then per sweep unit (≤ 400 lines) an extractor (quotes are
+// checked in code by `quotes`, a PDF unit gets a quote-check agent), 1 in 5 units sampled again, a merge and a
+// dispatch per 20 sources. Mechanical stages run on sonnet, judgement
 // stages on the session's model; agentModel moves every one to that alias. The upper bound adds the re-extraction the
 // sample check may start (every unit once more); the workflow never starts more than the number passed as maxAgents,
 // and never more than ONBOARD_HARD_MAX (the runtime allows 1,000 per run: https://code.claude.com/docs/en/workflows
@@ -454,13 +483,14 @@ export function estimate(d, { only = null, agentModel = null } = {}) {
   const pre = only ? only.replace(/\/+$/, '') + '/' : null;
   const docs = (d.docs || []).filter((x) => SWEPT_KINDS.has(x.kind) && !x.offloaded && (!pre || x.path.startsWith(pre)));
   const units = docs.reduce((n, x) => n + (DOC_TEXT.has(path.posix.extname(x.path).toLowerCase()) ? Math.max(1, Math.ceil(x.bytes / 16_000)) : Math.max(1, Math.ceil(x.bytes / 200_000))), 0);
+  const pdfUnits = docs.filter((x) => /\.pdf$/i.test(x.path)).reduce((n, x) => n + Math.max(1, Math.ceil(x.bytes / 200_000)), 0);
   const unitCap = Math.min(units, 300);
   const batches = Math.ceil(docs.length / 20);
   const sweep = d.mode === 'sweep';
-  const sonnet = 1 + 6 + 1 + (sweep ? 0 : 2) + 1 + 1 + 2 + 1 + unitCap * 2 + Math.ceil(unitCap / 5) + batches;
+  const sonnet = 1 + 6 + 1 + (sweep ? 0 : 2) + 1 + 1 + 2 + 1 + unitCap + Math.min(pdfUnits, unitCap) + Math.ceil(unitCap / 5) + batches;
   const other = 1 + (sweep ? 0 : 3 + 2 + 1) + 1 + 1 + 1 + batches;
   const about = sonnet + other;
-  const max = Math.min(ONBOARD_HARD_MAX, about + unitCap * 2 + 2);
+  const max = Math.min(ONBOARD_HARD_MAX, about + unitCap + Math.min(pdfUnits, unitCap) + 2);
   const who = agentModel ? `all on ${agentModel} (your pin)` : `${sonnet} on sonnet, ${other} on the session's model`;
   const tokens = agentModel ? about * TOKENS.other : sonnet * TOKENS.sonnet + other * TOKENS.other;
   return { docs: docs.length, units, unitsSwept: unitCap, about, sonnet, other, max, tokens,
@@ -1974,6 +2004,13 @@ function main(argv) {
       if (a.json) json(r); else printCompare(r);
       if (r.lost.length) { process.exitCode = 1; return { err: `${r.lost.length} item(s) LOST` }; }
       return `nothing lost (${r.counts.archiveOnlyLines} line(s) only in the onboarding archive, all named by the plan · ${r.backupOnly.length} only in backups · ${r.planned.length} by the plan)`;
+    }
+    case 'quotes': {
+      if (a._.length < 2) refuse('usage: quotes <staging> <items.json> [--json]');
+      let items; try { items = JSON.parse(readText(path.resolve(a._[1]))); } catch (e) { refuse(`${a._[1]}: not readable JSON (${e.message})`); }
+      const r = quotes(a._[0], items);
+      if (a.json) json(r); else for (const x of r.notFound) out(`NOT FOUND ${x.id}: ${x.why}`);
+      return `quotes: ${r.checked} checked, ${r.found.length} found, ${r.notFound.length} not found${r.notCheckable.length ? `, ${r.notCheckable.length} not checkable (PDF)` : ''}`;
     }
     case 'sources': {
       if (!a._[0]) refuse('usage: sources <staging> [--json]');

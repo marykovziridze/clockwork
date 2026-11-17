@@ -34,6 +34,7 @@ const MANIFEST = '.claude/.clockwork-manifest.json';
 const RETIRED = {
   '.claude/skills/verify/SKILL.md': { why: 'renamed to .claude/skills/verify-task/ (Claude Code runs a project skill named verify before every commit)', edited: 'move' },
   '.claude/skills/verify/craft-audit.md': { why: 'moved to .claude/skills/verify-task/', edited: 'move' },
+  '.claude/agents/checker.md': { why: 'removed: no skill, workflow or step ever started it (decision D5, agents by role)', edited: 'keep' },
 };
 const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
@@ -659,7 +660,7 @@ function main() {
   if (elsewhere.length) console.log(`!!! Registries found in ${elsewhere.join(', ')} but not in ${registryDir}/. --apply refuses until you pass --registry-dir "${elsewhere[0]}", so no second, empty copy is created.`);
   if (preIgnored?.length) console.log(`NOTE  ${ignoredText(preIgnored)}.`);
   // What a pin costs (cross-check E-4): every kit agent moves to that model, the extractor and the verifier included.
-  if (agentModel) console.log(`NOTE  agentModel ${agentModel}: every kit agent (${['builder', 'checker', 'extractor', 'verifier'].join(', ')}) runs on ${agentModel}. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits. Without a pin, the verifier runs on the session's model and the others on their own lines.`);
+  if (agentModel) console.log(`NOTE  agentModel ${agentModel}: every kit agent (${['builder', 'extractor', 'intake-checker', 'verifier'].join(', ')}) runs on ${agentModel}. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits. Without a pin, the verifier runs on the session's model and the others on their own lines.`);
   if (liveAdopt) console.log(`!!! This folder already holds a project's own records (${isV1 ? 'Clockwork v1' : [...new Set(ownRecords)].slice(0, 4).join(', ')}). Existing projects move to Clockwork 2 only through onboarding (decision D15): run /clockwork-onboard in a Claude Code session there. It stages a copy, installs and migrates in the copy, and changes the real folder only after you approve. --apply refuses here.`);
   if (isV1) console.log(`v1 project detected (.claude/hooks/clockwork-doctor.mjs, no manifest). ${o.adopt ? '--adopt: replaced files are backed up to .claude/.clockwork-backups/ first.' : '--apply needs --adopt.'}`);
   const w = Math.max(4, ...plan.map((x) => x.dest.length));

@@ -55,6 +55,15 @@ export function lensPlan(a, rows) {
   return { lens, groups: [...groups], ruleRows: ruleRows.length, pages: pages.length };
 }
 
+// Widths from RW-1 and locales from RW-2, the way the pin agent used to copy them: the numbers and names outside any
+// unfilled {{…}} placeholder. None found = the workflow's defaults.
+export function widthsLocales(rows) {
+  const val = (id) => (rows.find((r) => r.id === id)?.value || '').replace(/\{\{[^}]*\}\}/g, ' ').replace(/`/g, ' ');
+  const widths = [...val('RW-1').matchAll(/\b(\d{3,4})\b/g)].map((m) => Number(m[1]));
+  const locales = val('RW-2').split(/[,\s]+/).map((x) => x.trim()).filter((x) => /^[a-z]{2}(-[A-Za-z]{2})?$/.test(x));
+  return { widths, locales };
+}
+
 export function modelOf(file) {
   try {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));
@@ -82,7 +91,8 @@ function main(argv) {
   if (!fs.existsSync(rulesPath)) throw new Error(`rules file not found: ${rulesPath} (run from the project root, or pass rulesPath)`);
   const p = plan(a, fs.readFileSync(rulesPath, 'utf8'), modelOf(path.join(HERE, '..', 'agents', 'verifier.md')));
   if (p.over) { console.log(`ERR ${p.lens} lens agents is over one run's maximum of ${MAX_LENS}: pass "groups" (the rule groups the change touches) or fewer pages, or split the pages over two runs`); return 1; }
-  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, maxAgents: p.maxAgents }));
+  const wl = widthsLocales(p.rows);
+  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));
   console.log(p.line);
   console.log(`OK ${p.rows.length} rule row(s) read from ${rulesPath}${p.ruleRows ? '' : ' (none to measure: the run can only be PARTIAL)'}; show the user the PLAN line and wait for their yes`);
   return 0;

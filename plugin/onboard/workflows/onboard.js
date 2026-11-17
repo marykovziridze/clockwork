@@ -77,7 +77,7 @@ const LENS_BRIEF = {
   registries: 'Each registry: counter formats, bold IDs, section names, duplicate IDs, rows vs header notes, which folder holds the live copy, mirrors (CLIENT-REQUESTS), archives, conflict copies. Task lists/TODO files/handovers/loop ledgers: open items (the sweep extracts them later; just map the file, and say if a ledger is finished). Tasks kept in GitHub Issues: Issues stay the task store; never copy issues into TASKS.md, map them as a link (DOC-MAP + AGENTS "Where things are").',
   design: 'Current design rules vs ratification history in DESIGN-SYSTEM-like docs (line ranges for each; count the sections and rules), token files and their token names, tailwind/theme.json, Figma URLs (url + file:line). Current rules → .claude/rules/design-system.md rows with a Source column (design rules live ONLY there, decision D8); history → DESIGN-SYSTEM-ARCHIVE.md verbatim. A ruling becomes a CD row only when its text names who ratified it and when (seeds[] with prefix CD, file CLIENT.md, section "## Confirmed Decisions", source = file:line); an undated or unattributed rule is a design-system row or a question, never a CD row. If the rules will not fit the design-system.md warn budget, say which sections fit and which stay binding in the old file.',
   comms: 'What each document is (meeting, email, brief, spec, proposal), its date, and whether it is still authoritative. Meetings get a MEETING-LOG entry; documents stay in place with a DOC-MAP line. Do not extract items here (the sweep does); flag contradictions between documents you notice.',
-  tooling: 'Existing hooks, commands, skills, agents, settings and CI: each is KEPT; kit hooks are wired alongside in settings.json. A file with the same name as a kit-managed file (.claude/hooks/clockwork-doctor.mjs, guard-bash.mjs, guard-edit.mjs, session-start.mjs, prompt-intake.mjs, .claude/tools/*, .claude/skills/intake|verify-task|overnight|handover|pre-send, .claude/agents/verifier|checker|builder|extractor) → a question (case A: install --adopt replaces it with a backup; say whether the old copy held project-only logic). Hook commands that would clash with kit hooks → conflicts[].',
+  tooling: 'Existing hooks, commands, skills, agents, settings and CI: each is KEPT; kit hooks are wired alongside in settings.json. A file with the same name as a kit-managed file (.claude/hooks/clockwork-doctor.mjs, guard-bash.mjs, guard-edit.mjs, session-start.mjs, prompt-intake.mjs, .claude/tools/*, .claude/skills/intake|verify-task|overnight|handover|pre-send, .claude/agents/verifier|builder|extractor|intake-checker) → a question (case A: install --adopt replaces it with a backup; say whether the old copy held project-only logic). Hook commands that would clash with kit hooks → conflicts[].',
   code: 'Case C seeding from sources only. git (read-only, in the REAL project and its sub-repositories, e.g. git -C "<repo>" log/branch/remote: staging holds no git history; never a command that writes): remotes, current and main branch, first/last commit date, unmerged branches (seeds: one "⏸ PARKED" TASKS row each, title "Branch <b>: keep, merge or drop", source = branch + last commit hash). package.json/composer.json scripts → clockwork.json commands (findings, source file:line). Code TODO/FIXME comments → seeds: one "⏸ PARKED" TASKS row per file listing the line numbers, source = file:lines. Commit messages are never turned into decisions. Unknown client, owner, deploy target, approver → questions with a default, never guessed.',
 }
 
@@ -304,6 +304,7 @@ Left out by condense: ${JSON.stringify(leftOut)}`,
   const EXTRACT = obj({ items: arr(ITEM), dropped: STRS, notCovered: STRS })
   const QCHECK = obj({ checks: arr(obj({ n: INT, found: BOOL, exact: STR })) })
   const MERGED = obj({
+    quoteCheck: obj({ checked: INT, notFound: STRS }),
     items: arr(obj({ key: STR, type: STR, summary: STR, quote: STR, sources: arr(obj({ path: STR, where: STR })), file: STR, section: STR, prefix: STR, title: STR, cells: STR, status: STR, supersededBy: STR })),
     contradictions: arr(obj({ question: STR, sides: arr(obj({ path: STR, where: STR, says: STR, dated: STR })), default: STR })),
     documents: arr(obj({ path: STR, what: STR, authoritative: { type: 'string', enum: ['yes', 'no', 'unknown'] }, why: STR })),
@@ -330,9 +331,10 @@ ${readUnit(s, u)} Source path: ${s.path} (${s.lens}).
 Extract every item following ${KIT}/templates/claude/agents/extractor.md "Extract" rules (read it first), with these sweep types too: design_rule, contact (name, title, role), access_location (WHERE a login or key is kept, never the secret), open_question, meeting (the document records a meeting: date and who). Every item needs a verbatim quote from these lines and where = the line number in that file (just the number; "p<page>" for a PDF); no quote → leave it out and list it in dropped. dated = the date the text itself gives for this item, else "". Number items from 1.${extra || ''}`
   const allUnits = sweepSrc.flatMap((s) => (s.units.length ? s.units : [{ label: '1', from: 1, to: 400 }]).map((u) => ({ s, u, id: `${s.path}#${u.label}` })))
   // No silent cap: units past what this run may start are named in the result and the plan as NOT swept. Per unit:
-  // extract + quote check + a 1-in-5 sample; per batch of BATCH sources: merge + dispatch; after the sweep: checks
-  // (3), verifier, sweep checker, re-extraction merge + dispatch (8 kept back).
-  const fit = Math.max(0, Math.floor((left() - 8 - 2 * Math.ceil(sweepSrc.length / BATCH)) / 2.2))
+  // an extractor (+ a quote-check agent for a PDF unit) + a 1-in-5 sample; per batch of BATCH sources: merge +
+  // dispatch; after the sweep: checks (3), verifier, sweep checker, re-extraction merge + dispatch (8 kept back).
+  const perUnit = 1.2 + (sweepSrc.length ? sweepSrc.filter((s) => s.reader === 'pdf').length / sweepSrc.length : 0)
+  const fit = Math.max(0, Math.floor((left() - 8 - 2 * Math.ceil(sweepSrc.length / BATCH)) / perUnit))
   const unitCap = Math.min(MAX_UNITS, fit)
   const units = allUnits.slice(0, unitCap)
   const notSwept = [...new Set(allUnits.slice(unitCap).map((x) => x.s.path))]
@@ -342,8 +344,12 @@ Extract every item following ${KIT}/templates/claude/agents/extractor.md "Extrac
   const sweepBatches = []
   for (let i = 0; i < sweepList.length; i += BATCH) sweepBatches.push(new Set(sweepList.slice(i, i + BATCH).map((s) => s.path)))
   log(`sweep: ${sweepList.length} source(s), ${units.length} unit(s), ${sweepBatches.length} batch(es) of up to ${BATCH} sources`)
+  // Quotes are checked in code: the merge agent runs `onboard.mjs quotes` on every text unit's items before it merges
+  // (cross-check F-15: one agent per unit did a text match, 300 of 707 agents). Only a PDF unit, which code cannot
+  // read, still gets a quote-check agent.
   const quoteCheck = async (items, s, u, label) => {
     if (!items.length) return { kept: items, failed: [] }
+    if (s.reader !== 'pdf') return { kept: items, failed: [], inCode: items.length }
     const r = await call(`${READONLY}\n${readUnit(s, u)}\nFor each item, find its quote in those lines. found=true only if the words appear there; exact = the exact source text (fix only whitespace or quote marks), or "". Do not judge the item.\n${JSON.stringify(items.map((i) => ({ n: i.n, quote: i.quote })))}`,
       { label: `quotes-${label}`, phase: 'Sweep', schema: QCHECK, model: M('sonnet'), effort: 'low' })
     // No checked quote, no row (CONTRACT-ONBOARD §4b.2): unchecked items are listed as dropped, never written.
@@ -362,21 +368,31 @@ Extract every item following ${KIT}/templates/claude/agents/extractor.md "Extrac
       async (ex, x) => {
         if (!ex) return null
         const q = await quoteCheck(ex.items, x.s, x.u, x.id)
-        return { id: x.id, path: x.s.path, lens: x.s.lens, items: q.kept, quoteFailed: q.failed, dropped: ex.dropped, notCovered: ex.notCovered, before: ex.items.length }
+        return { id: x.id, path: x.s.path, textPath: x.s.textPath, from: x.u.from, to: x.u.to, lens: x.s.lens, items: q.kept, inCode: q.inCode || 0, quoteFailed: q.failed, dropped: ex.dropped, notCovered: ex.notCovered, before: ex.items.length }
       })
     const ok = got.filter(Boolean)
+    const toCheck = ok.filter((r) => r.inCode).flatMap((r) => r.items.map((i) => ({ id: `${r.id}#${i.n}`, path: r.path, textPath: r.textPath, from: r.from, to: r.to, quote: i.quote })))
+    const QFILE = `${WD}/quotes-batch-${b + 1}.json`
     const holes = bu.filter((x, i) => !got[i]).map((x) => x.id)
     // Barrier on purpose: de-duplication and contradiction detection need every item of the batch together.
     const merged = ok.some((r) => r.items.length) ? await call(`${GUARD}
-Merge the swept items of batch ${b + 1}/${sweepBatches.length}. Also read "${REPORTS}/sweep-manifest.md" if it exists (items written by earlier batches or seeding) and the staging registries in "${S}/${REG}/" so nothing is written twice.
+Merge the swept items of batch ${b + 1}/${sweepBatches.length}.${toCheck.length ? `
+FIRST, the quote check (code, not judgement): write this JSON array exactly, as the whole file, to "${QFILE}":
+${JSON.stringify(toCheck)}
+then run: ${OB} quotes "${S}" "${QFILE}" --json
+Drop every item whose id (<unit id>#<n>) it lists under notFound or notCheckable before merging, and name each in dropped[] with the reason. Return quoteCheck = { checked: the "checked" number it printed, notFound: those ids }.` : ''}
+Also read "${REPORTS}/sweep-manifest.md" if it exists (items written by earlier batches or seeding) and the staging registries in "${S}/${REG}/" so nothing is written twice.
 - Same item in several documents → one item, every source kept.
 - Two documents disagree (date, price, name, rule) → a contradiction with both sides and a suggested default (usually the newest DATED source); never pick one, never dispatch either side.
 - An explicit later decision supersedes an earlier item → record supersededBy, dispatch only the current one.
 - ${SWEEP_ROUTES}
 - documents[]: one entry per source path in this batch: what it is (meeting, brief, spec…), and whether it is still authoritative (yes / no / unknown = a plan question); the script writes its DOC-MAP line.
 Items: ${JSON.stringify(ok.map((r) => ({ path: r.path, items: r.items })))}`,
-      { label: `merge-${b + 1}`, phase: 'Sweep', schema: MERGED, model: M(SESSION) }) : { items: [], contradictions: [], duplicatesMerged: 0, dropped: [] }
-    const toWrite = merged ? merged.items.filter((i) => !i.supersededBy) : []
+      { label: `merge-${b + 1}`, phase: 'Sweep', schema: MERGED, model: M(SESSION) }) : { items: [], contradictions: [], duplicatesMerged: 0, dropped: [], quoteCheck: { checked: 0, notFound: [] } }
+    // No checked quote, no row: a merge that did not run the quote check on every item writes nothing for the batch.
+    const quotesUnchecked = !!(merged && toCheck.length && (!merged.quoteCheck || merged.quoteCheck.checked !== toCheck.length))
+    if (quotesUnchecked) log(`!! sweep batch ${b + 1}: the quote check did not run on all ${toCheck.length} item(s); nothing from this batch is written`)
+    const toWrite = merged && !quotesUnchecked ? merged.items.filter((i) => !i.supersededBy) : []
     // CONTRACT-ONBOARD §4b.5: every swept document gets a DOC-MAP line (path · what · extracted? · authoritative?),
     // so a later session does not mint again from a document that was already swept.
     const docDetails = [...sweepBatches[b]].map((p) => {
@@ -388,7 +404,7 @@ Items: ${JSON.stringify(ok.map((r) => ({ path: r.path, items: r.items })))}`,
     const docLines = folderLines([...sweepBatches[b]], 'swept', 'docmap')
     const disp = toWrite.length || docLines.length ? await dispatchRows([...toWrite.map((i) => ({ key: i.key, file: i.file, section: i.section, prefix: i.prefix, title: i.title, cells: i.cells, status: i.status, source: i.sources.map((s) => `${s.path}:${s.where}`).join('; '), quote: i.quote })), ...docLines], `dispatch-${b + 1}`, 'Sweep', docDetails) : null
     sweepResults.push({
-      batch: b + 1, units: bu.length, extracted: ok.reduce((n, r) => n + r.before, 0), quoteKept: ok.reduce((n, r) => n + r.items.length, 0), holes,
+      batch: b + 1, units: bu.length, quoteCheck: merged ? merged.quoteCheck || null : null, quotesUnchecked, extracted: ok.reduce((n, r) => n + r.before, 0), quoteKept: ok.reduce((n, r) => n + r.items.length, 0), holes,
       merged: merged ? { items: merged.items.length, contradictions: merged.contradictions, duplicatesMerged: merged.duplicatesMerged, dropped: merged.dropped } : null,
       dispatched: disp, dispatchDidNotRun: (toWrite.length > 0 || docLines.length > 0) && !disp, docMapLines: docLines.length,
       ratified: merged && merged.ratified ? merged.ratified : [],
@@ -462,21 +478,28 @@ Then compare with "${REPORTS}/sweep-manifest.md": return found = how many items 
   let rerun = null
   if (rerunLenses.length) {
     log(`!! sample misses over 10% for: ${rerunLenses.join(', ')} — re-extracting those sources once`)
-    // Re-extraction only while the agent maximum leaves room (2 per unit, 2 kept back for its merge and dispatch).
+    // Re-extraction only while the agent maximum leaves room (1 per unit, 2 for a PDF unit; 2 kept back for its merge
+    // and dispatch).
     const want = units.filter((x) => rerunLenses.includes(x.s.lens))
-    const ru = want.slice(0, Math.max(0, Math.floor((left() - 2) / 2)))
+    let room = left() - 2, take = 0
+    for (const x of want) { const c = x.s.reader === 'pdf' ? 2 : 1; if (room < c) break; room -= c; take++ }
+    const ru = want.slice(0, take)
     if (ru.length < want.length) log(`!! re-extraction: ${want.length - ru.length} of ${want.length} unit(s) NOT re-extracted (agent maximum ${MAX_AGENTS}); listed in the result`)
     const got = await pipeline(ru,
       (_, x) => call(extractPrompt(x.s, x.u, `\nA sample check found this source type under-extracted. Read slower: every table row, list item, date and "we will". Return ONLY items that "${REPORTS}/sweep-manifest.md" does not already contain.`), { label: `re-extract-${x.id}`, phase: 'Verify', schema: EXTRACT, model: M('sonnet'), effort: 'high' }),
       async (ex, x) => {
         if (!ex) return null
         const q = await quoteCheck(ex.items, x.s, x.u, `re-${x.id}`)
-        return { path: x.s.path, items: q.kept, quoteFailed: q.failed }
+        return { id: x.id, path: x.s.path, textPath: x.s.textPath, from: x.u.from, to: x.u.to, items: q.kept, inCode: q.inCode || 0, quoteFailed: q.failed }
       })
     const extra = got.filter(Boolean).filter((r) => r.items.length)
-    const m2 = extra.length ? await call(`${GUARD}\nMerge these re-extracted items exactly as the sweep merge does (${SWEEP_ROUTES}\nSkip anything already in "${REPORTS}/sweep-manifest.md" or the registries; contradictions are never dispatched).\nItems: ${JSON.stringify(extra.map((r) => ({ path: r.path, items: r.items })))}`, { label: 'merge-rerun', phase: 'Verify', schema: MERGED, model: M(SESSION) }) : null
-    const d2 = m2 && m2.items.length ? await dispatchRows(m2.items.filter((i) => !i.supersededBy).map((i) => ({ key: `rerun-${i.key}`, file: i.file, section: i.section, prefix: i.prefix, title: i.title, cells: i.cells, status: i.status, source: i.sources.map((s) => `${s.path} ${s.where}`).join('; '), quote: i.quote })), 'dispatch-rerun', 'Verify') : null
-    rerun = { lenses: rerunLenses, units: ru.length, notReExtracted: want.slice(ru.length).map((x) => x.id), newItems: m2 ? m2.items.length : 0, contradictions: m2 ? m2.contradictions : [], dispatched: d2, quoteFailed: got.filter(Boolean).flatMap((r) => r.quoteFailed) }
+    const reCheck = extra.filter((r) => r.inCode).flatMap((r) => r.items.map((i) => ({ id: `${r.id}#${i.n}`, path: r.path, textPath: r.textPath, from: r.from, to: r.to, quote: i.quote })))
+    const RQFILE = `${WD}/quotes-rerun.json`
+    const m2 = extra.length ? await call(`${GUARD}\n${reCheck.length ? `FIRST write this JSON array exactly, as the whole file, to "${RQFILE}": ${JSON.stringify(reCheck)}\nthen run: ${OB} quotes "${S}" "${RQFILE}" --json\nDrop every item it lists under notFound or notCheckable; return quoteCheck = { checked, notFound }.\n` : ''}Merge these re-extracted items exactly as the sweep merge does (${SWEEP_ROUTES}\nSkip anything already in "${REPORTS}/sweep-manifest.md" or the registries; contradictions are never dispatched).\nItems: ${JSON.stringify(extra.map((r) => ({ path: r.path, items: r.items })))}`, { label: 'merge-rerun', phase: 'Verify', schema: MERGED, model: M(SESSION) }) : null
+    const reUnchecked = !!(m2 && reCheck.length && (!m2.quoteCheck || m2.quoteCheck.checked !== reCheck.length))
+    if (reUnchecked) log('!! re-extraction: the quote check did not run on every item; nothing from it is written')
+    const d2 = m2 && !reUnchecked && m2.items.length ? await dispatchRows(m2.items.filter((i) => !i.supersededBy).map((i) => ({ key: `rerun-${i.key}`, file: i.file, section: i.section, prefix: i.prefix, title: i.title, cells: i.cells, status: i.status, source: i.sources.map((s) => `${s.path} ${s.where}`).join('; '), quote: i.quote })), 'dispatch-rerun', 'Verify') : null
+    rerun = { lenses: rerunLenses, units: ru.length, quotesUnchecked: reUnchecked, notReExtracted: want.slice(ru.length).map((x) => x.id), newItems: m2 ? m2.items.length : 0, contradictions: m2 ? m2.contradictions : [], dispatched: d2, quoteFailed: got.filter(Boolean).flatMap((r) => r.quoteFailed) }
     if (d2 && (d2.minted.length || d2.lines.length)) checks = await runChecks('re-check-after-rerun')
   }
 

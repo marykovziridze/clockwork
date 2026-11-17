@@ -18,7 +18,12 @@ const lens = (over = {}) => ({ harness_ok: true, harness: 'visible 390', negativ
   findings: [], passes: [{ rule: 'DS-1', evidence: '128px at 390' }], not_measured: [], coverage: '40 elements', ...over });
 const BLOCK = { severity: 'BLOCK', rule: 'DS-1', expected: '128px', measured: '96px', evidence: 'styles() at 1440', method: 'computed style' };
 
+const DEFAULT_PIN = { pinned: true, served_sha_evidence: 'dpl_x matches', rows: ROWS, widths: [390, 1440], locales: ['nl', 'de'], known_hangs: [], not_measured: [] };
 async function run(args, { pin, lensFor = () => lens(), refute = () => ({ remeasured: true, refuted: false, method: 'ink', evidence: 'same 96px' }), budget } = {}) {
+  // Fix 21: rows, widths and locales come in args (verify-plan.mjs reads them in code); the pin agent only proves the
+  // build. The stubs below keep giving them per test, so they move into args the way verify-plan.mjs would pass them.
+  const p0 = pin === undefined ? DEFAULT_PIN : pin;
+  if (args && !('rows' in args) && p0 && p0.rows) args = { ...args, rows: p0.rows, ...(!args.widths && p0.widths?.length ? { widths: p0.widths } : {}), ...(!args.locales && p0.locales?.length ? { locales: p0.locales } : {}) };
   const calls = [];
   let live = 0, maxLive = 0;
   const agent = async (prompt, opts) => {
@@ -26,7 +31,7 @@ async function run(args, { pin, lensFor = () => lens(), refute = () => ({ remeas
     live++; maxLive = Math.max(maxLive, live);
     await new Promise((r) => setTimeout(r, 2));
     live--;
-    if (opts.label === 'pin') return pin === undefined ? { pinned: true, served_sha_evidence: 'dpl_x matches', rows: ROWS, widths: [390, 1440], locales: ['nl', 'de'], known_hangs: [], not_measured: [] } : pin;
+    if (opts.label === 'pin') return p0;
     if (opts.label.startsWith('refute-')) return refute(prompt, opts);
     return lensFor(opts.label, prompt);
   };
@@ -178,7 +183,7 @@ test('D14: design rows with an unfilled {{…}} are not sent to any lens and do 
   assert.deepEqual(out.unfilled_rows.map((r) => r.id), ['MO-2', 'SP-6']);
   assert.ok(out.unfilled_rows.every((r) => r.why === 'not measurable: unfilled'));
   assert.ok(!calls.some((c) => /MO-2|SP-6/.test(c.prompt) && c.opts.label !== 'pin'), 'no lens is asked to measure an unfilled row');
-  assert.match(calls.find((c) => c.opts.label === 'pin').prompt, /keep any \{\{…\}\} placeholder exactly as written/);
+  assert.doesNotMatch(calls.find((c) => c.opts.label === 'pin').prompt, /every row of every table|placeholder exactly as written/, 'Fix 21: the pin agent no longer copies the rules table');
 });
 
 // Blank is not skip (2026-10-01): an unfilled row is held to the Baseline row that backs it.
@@ -208,7 +213,7 @@ test('an unfilled row a Baseline row backs is measured against that floor; only 
   assert.ok(!calls.some((c) => c.opts.label !== 'pin' && /SP-2:|SP-3:|MO-2/.test(c.prompt)), 'the unfilled rows themselves reach no lens');
   assert.match(out.verdict_line, /^PASS · not measurable \(unfilled, no baseline\): MO-2 · held to Baseline: SP-2→BL-2, SP-3→BL-2$/);
   assert.ok(logs.some((l) => l.includes(out.verdict_line)), 'the verdict log line carries the not-measurable list');
-  assert.match(calls.find((c) => c.opts.label === 'pin').prompt, /the Baseline BL-n rows included/);
+  assert.deepEqual(calls.filter((c) => c.opts.label !== 'pin' && /BL-1/.test(c.prompt)).length > 0, true, 'Baseline rows from args reach a lens');
 });
 
 test('negative control: with no Baseline rows in the table, an unfilled SP-2 is still not measurable (the floor comes only from a backing row)', async () => {
@@ -272,4 +277,20 @@ test('Fix 12 (C-17): zero rule rows read -> PARTIAL, never PASS', async () => {
   assert.ok(out.not_measured.some((n) => n.what === 'design-system rows' && /no rule rows read from \.claude\/rules\/design-system\.md/.test(n.why)));
   const allUnfilled = await run({ ...ARGS, flows: [] }, { pin: { pinned: true, served_sha_evidence: 'ok', rows: [{ id: 'SP-2', rule: 'pad', value: '{{x}}', how: 'y' }], widths: [390], locales: ['nl'], known_hangs: [], not_measured: [] } });
   assert.equal(allUnfilled.out.verdict, 'PARTIAL', 'only unfilled rows and no Baseline: nothing of the design system was measured');
+});
+
+test('Fix 21 (C-19): rows come in args from verify-plan.mjs; the pin agent only proves the build; no rows in args refuses before any agent', async () => {
+  let n = 0;
+  const agent = async () => { n++; return null; };
+  const body2 = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
+  await assert.rejects(() => body2(agent, async () => [], async () => [], () => {}, () => {}, { url: 'https://x.test', sha: 'a', maxAgents: 50 }), /needs args\.rows: run \.claude\/tools\/verify-plan\.mjs/);
+  assert.equal(n, 0);
+  const { calls } = await run(ARGS);
+  const pinCall = calls.find((c) => c.opts.label === 'pin');
+  assert.doesNotMatch(pinCall.prompt, /Read \.claude\/rules|every row of every table/);
+  assert.deepEqual(pinCall.opts.schema.required, ['pinned', 'served_sha_evidence', 'not_measured']);
+  const vp = await import(path.join(here, '..', 'plugin', 'templates', 'claude', 'tools', 'verify-plan.mjs'));
+  const rows = vp.rowsOf(fs.readFileSync(path.join(here, '..', 'plugin', 'templates', 'claude', 'rules', 'design-system.md'), 'utf8'));
+  assert.ok(rows.some((r) => r.id === 'BL-1') && rows.some((r) => r.id === 'BAN-5') && rows.length > 60, `${rows.length} rows read in code`);
+  assert.deepEqual(vp.widthsLocales(rows).widths.slice(0, 3), [320, 360, 390]);
 });

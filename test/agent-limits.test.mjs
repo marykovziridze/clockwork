@@ -47,10 +47,9 @@ function schemaDefault(s) {
 
 // ── intake ─────────────────────────────────────────────────────────────────
 const INTAKE_WF = read(TPL, 'claude', 'workflows', 'intake.js');
-const chunk = (i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12 });
+const chunk = (i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12, text: Array.from({ length: 30 }, (_, n) => `quote chunk ${i} ${n}`).join('\n') });
 const intakeAnswer = (o) => {
-  if (o.label.startsWith('extract-')) return { coverage: { speakers: [], attachments: [], pages: [], lines: '' }, not_covered: [], items: Array.from({ length: 30 }, (_, n) => ({ n: n + 1, type: 'task', summary: `s${o.label}${n}`, quote: `quote ${o.label} ${n}`, speaker: '', where: '', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [] })) };
-  if (o.label.startsWith('quotes-')) return { checks: [] };
+  if (o.label.startsWith('extract-')) return { coverage: { speakers: [], attachments: [], pages: [], lines: '' }, not_covered: [], items: Array.from({ length: 30 }, (_, n) => ({ n: n + 1, type: 'task', summary: `s${o.label}${n}`, quote: `quote chunk ${/chunk-(\d+)/.exec(o.label)[1]} ${n}`, speaker: '', where: '', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [] })) };
   if (o.label.startsWith('critic-')) return { missed: [], gaps: [] };
   if (o.label.startsWith('conflicts-')) return { updates: [], not_checked: [] };
   return null;
@@ -60,21 +59,21 @@ test('Fix 9 intake: the workflow refuses before any agent without maxAgents (the
   const calls = [];
   const agent = async (p, o) => { calls.push(o); return null; };
   const args = { sources: [{ source: 'PM/meetings/x/source.md', chunks: [chunk(1), chunk(2)] }] };
-  await assert.rejects(() => runWf(INTAKE_WF, args, agent), /up to 10 agents.*maxAgents: 10/);
-  await assert.rejects(() => runWf(INTAKE_WF, { ...args, maxAgents: 9 }, agent), /up to 10 agents/);
+  await assert.rejects(() => runWf(INTAKE_WF, args, agent), /up to 6 agents.*maxAgents: 6/);
+  await assert.rejects(() => runWf(INTAKE_WF, { ...args, maxAgents: 5 }, agent), /up to 6 agents/);
   await assert.rejects(() => runWf(INTAKE_WF, { sources: [{ source: 's.md', chunks: Array.from({ length: 9 }, (_, i) => chunk(i + 1)) }], maxAgents: 999 }, agent), /over one run's maximum \(8 chunks/);
   assert.equal(calls.length, 0, 'no agent started');
 });
 
 test('Fix 9 intake: at most two contradiction-check agents per source, every item still checked', async () => {
   const chunks = Array.from({ length: 8 }, (_, i) => chunk(i + 1));
-  const r = await runWf(INTAKE_WF, { sources: [{ source: 'PM/meetings/x/source.md', chunks }], maxAgents: 34 }, intakeAnswer);
+  const r = await runWf(INTAKE_WF, { sources: [{ source: 'PM/meetings/x/source.md', chunks }], maxAgents: 18 }, intakeAnswer);
   const conf = r.calls.filter((c) => c.label.startsWith('conflicts-'));
   assert.equal(conf.length, 2, '240 items in 2 batches, not 6');
   const checked = conf.reduce((n, c) => n + JSON.parse(c.prompt.slice(c.prompt.lastIndexOf('\n[') + 1)).length, 0);
   assert.equal(checked, 240);
-  assert.ok(r.calls.length <= 34, `${r.calls.length} agents`);
-  assert.match(r.logs[0], /at most 34 agents \(the user accepted 34\)/);
+  assert.ok(r.calls.length <= 18, `${r.calls.length} agents`);
+  assert.match(r.logs[0], /at most 18 agents \(the user accepted 18\)/);
 });
 
 test('Fix 9 intake: intake.mjs agents splits into runs and prints a PLAN line per run, with the extractor\'s model; RUN_MAX matches the workflow', async () => {
@@ -91,7 +90,7 @@ test('Fix 9 intake: intake.mjs agents splits into runs and prints a PLAN line pe
   for (const run of runs) assert.ok(run.sources.reduce((n, s) => n + s.chunks.length, 0) <= 8);
   const plans = r.out.split('\n').filter((l) => l.startsWith('PLAN '));
   assert.equal(plans.length, runs.length);
-  assert.match(plans[0], /^PLAN run 1 of \d+: 8 chunk\(s\) of 1 source\(s\), at most 34 agents, all on sonnet \(the extractor agent's model\) · about 1\.7M tokens/);
+  assert.match(plans[0], /^PLAN run 1 of \d+: 8 chunk\(s\) of 1 source\(s\), at most 18 agents, all on sonnet \(the extractor agent's model\) · about 0\.9M tokens .*plus about \d+k tokens this session writes to pass the source text in/);
   assert.match(r.out, /show the user each PLAN line and wait for their yes/);
 });
 
@@ -105,7 +104,7 @@ const vcAnswer = (findings) => (o) => {
   if (o.label.startsWith('refute-')) return { remeasured: true, refuted: false, method: 'x', evidence: 'y' };
   return o.label.startsWith('adversarial') ? lens({ findings }) : lens();
 };
-const VARGS = { url: 'https://preview.example.test', sha: 'abc1234', pages: ['/'], flows: [], browserAgents: 2 };
+const VARGS = { url: 'https://preview.example.test', sha: 'abc1234', pages: ['/'], flows: [], browserAgents: 2, rows: ROWS };
 
 test('Fix 9 verify-change: refuses before any agent without maxAgents', async () => {
   let n = 0;

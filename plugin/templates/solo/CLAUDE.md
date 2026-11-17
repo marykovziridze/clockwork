@@ -2,7 +2,7 @@
 
 # Claude Code only
 - Skills: `/intake` (pasted material: notes, feedback, research) · `/verify-task` · `/overnight` · `/handover`.
-- Agents: verifier · checker · builder · extractor. Workflows: intake · verify-change · build-slices (watch runs in `/workflows`).
+- Agents: verifier · builder · extractor · intake-checker. Workflows: intake · verify-change · build-slices (watch runs in `/workflows`).
 - Start sessions named: `claude -n <project>-<role>`; code work in a worktree: `claude -w <role>`.
 - Unattended runs (`/overnight`): build only what has a pass/fail; propose judgement calls with their cost; queue anything touching production, main, anything published or billing for the user.
 - Hooks enforce the hard rules. A block is the rule working: take the safe path it names; never work around it.

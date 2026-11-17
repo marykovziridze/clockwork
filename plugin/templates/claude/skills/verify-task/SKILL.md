@@ -29,7 +29,7 @@ The verifier starts with no context. Everything it needs is in the brief:
 ```
 Verify T-<n> on <preview URL> at sha <sha>.
 Closes when: <user action> → <visible result>.
-Changed: <exact files>. Must NOT change: <pages/components/selectors, from the checker>.
+Changed: <exact files>. Must NOT change: <pages/components/selectors that share the changed files>.
 I believe <X>; I may be wrong: measure it, do not trust it.
 Disputed numbers (each is your explicit job): <number, where, who says what>.
 Known instrument hangs: <networkidle0, full-page screenshots, ...>.

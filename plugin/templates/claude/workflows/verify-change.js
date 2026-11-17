@@ -3,7 +3,7 @@ export const meta = {
   description: 'Fresh multi-lens verification of one deployed change at a pinned URL + sha: design-system rows (one agent per rule group, Baseline floors included), craft review by eye, design fidelity against the Figma frame or reference, screenshot review, flows, widths x locales, accessibility, adversarial refuter. Returns PASS / BLOCK / PARTIAL with evidence and a not-measured list.',
   whenToUse: 'Closing a BUILT row that touches several pages or needs more than one lens. Args: {url, sha, pages, rulesPath, rows, maxAgents, flows, design?: {<page>: <Figma frame URL or reference>}, groups?: ["SP","TY"], widths?, locales?, date?, scratchDir?, browserAgents?}. rows and maxAgents come from .claude/tools/verify-plan.mjs; maxAgents is the count the user said yes to. At most 40 lens agents and 10 refuters per run. One page, one lens: use the verifier agent directly.',
   phases: [
-    { title: 'Pin', detail: 'confirm the URL serves the sha; read the rules table' },
+    { title: 'Pin', detail: 'confirm the URL serves the sha' },
     { title: 'Measure', detail: 'one fresh verifier per lens and page' },
     { title: 'Refute', detail: 'every BLOCK gets a second independent refuter' },
     { title: 'Verdict', detail: 'computed in code from the evidence' },
@@ -34,7 +34,9 @@ const BUDGET = typeof budget !== 'undefined' && budget && budget.total ? budget 
 const MAX_LENS = 40, MAX_REFUTERS = 10
 const MAX_AGENTS = Number(A.maxAgents)
 if (!(MAX_AGENTS > 0)) throw new Error('verify-change needs args.maxAgents: run .claude/tools/verify-plan.mjs, show the user its PLAN line, and pass its maxAgents only after their yes')
-const givenRows = Array.isArray(A.rows) ? A.rows : null
+// The rules rows come in args, read by verify-plan.mjs in code (cross-check C-19: an agent that only copied the table
+// to the script was a relay, and a lazy copy could drop rows unseen, C-17).
+if (!Array.isArray(A.rows)) throw new Error('verify-change needs args.rows: run .claude/tools/verify-plan.mjs and pass the args it prints')
 
 const S = (extra) => ({ type: 'object', ...extra })
 const STR = { type: 'string' }
@@ -63,13 +65,10 @@ const PIN = S({
   properties: {
     pinned: { type: 'boolean' },
     served_sha_evidence: STR,
-    rows: { type: 'array', items: S({ properties: { id: STR, rule: STR, value: STR, how: STR }, required: ['id', 'rule', 'how'] }) },
-    widths: { type: 'array', items: { type: 'number' } },
-    locales: { type: 'array', items: STR },
     known_hangs: { type: 'array', items: STR },
     not_measured: NOT_MEASURED,
   },
-  required: ['pinned', 'served_sha_evidence', 'rows', 'widths', 'locales', 'not_measured'],
+  required: ['pinned', 'served_sha_evidence', 'not_measured'],
 })
 const REFUTE = S({
   properties: { remeasured: { type: 'boolean' }, refuted: { type: 'boolean' }, method: STR, evidence: STR },
@@ -93,7 +92,7 @@ async function limited(n, thunks) {
 
 phase('Pin')
 const pin = await agent(`${COMMON}
-Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) ${givenRows ? `Rows: return rows: [] (the caller read them from ${rulesPath}).` : `Read ${rulesPath}: return every row of every table in it (the Baseline BL-n rows included) as {id, rule, value, how}: rule and value cells copied verbatim (keep any {{…}} placeholder exactly as written), "how to measure" column verbatim.`} Return its widths and locales rows${A.widths ? ` (caller overrides widths: ${JSON.stringify(A.widths)})` : ''}${A.locales ? ` (caller overrides locales: ${JSON.stringify(A.locales)})` : ''}. (3) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
+Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
   { label: 'pin', phase: 'Pin', schema: PIN, agentType: TYPE, effort: 'low' })
 
 if (!pin || !pin.pinned) {
@@ -104,10 +103,10 @@ if (!pin || !pin.pinned) {
     not_measured: [{ what: 'everything', why: 'target not pinned to the sha; a verdict on another build is not a verdict' }],
   }
 }
-const widths = A.widths || (pin.widths.length ? pin.widths : [320, 390, 768, 1024, 1440, 1710, 1920, 2560])
-const locales = A.locales || (pin.locales.length ? pin.locales : ['default'])
+const widths = Array.isArray(A.widths) && A.widths.length ? A.widths : [320, 390, 768, 1024, 1440, 1710, 1920, 2560]
+const locales = Array.isArray(A.locales) && A.locales.length ? A.locales : ['default']
 const hangs = (pin.known_hangs || []).length ? `Known instrument hangs, avoid them: ${pin.known_hangs.join('; ')}.` : ''
-const allRows = givenRows || pin.rows
+const allRows = A.rows
 const rowText = (r) => `- ${r.id}: ${r.rule}${r.value ? ` = ${r.value}` : ''} | how: ${r.how}`
 // Rows judged by looking (how = "screenshot review") get their own lens; the rest split by group (SP, TY, CO …),
 // so one agent measures a handful of rows, not the whole table, and a PASS is reachable.
