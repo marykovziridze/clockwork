@@ -14,7 +14,8 @@
 #
 # Flags verified with `claude --help` (2.1.285): -n/--name, --permission-mode auto, --settings <file>.
 # Verified in raw docs 2026-09-30:
-#  - Claude Code >= 2.1.234 for auto-continue (interactive-mode.md "Wait for a usage limit to reset").
+#  - Claude Code >= 2.1.295: hook onFailure (2.1.295), exec-form hook args (2.1.139), auto-continue (2.1.234,
+#    interactive-mode.md "Wait for a usage limit to reset").
 #  - `claude "/goal ..."` as the initial prompt runs /goal (tested: `claude "/goal"` opened the goal panel).
 #  - autoContinueAtUsageLimit is read from user settings, --settings and managed settings only; a
 #    project/local file that sets it while none of those does turns the feature OFF (settings-reference.md).
@@ -32,7 +33,10 @@
 #    never auto-approved and routed to the auto-mode classifier (permission-modes.md "Protected paths").
 set -euo pipefail
 
-MIN_CLAUDE="2.1.234"
+# 2.1.295: hook onFailure ("block": a guard that cannot start or times out blocks the call instead of letting it
+# through); exec-form hook args came in 2.1.139, auto-continue after a usage-limit reset in 2.1.234 (Claude Code
+# CHANGELOG.md, read 2026-11-17). Below it the guards fail OPEN, so the night is refused (verify-g1 N6, N12).
+MIN_CLAUDE="2.1.295"
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 
@@ -180,6 +184,13 @@ case "$PLAN" in "$PROJECT"/*) PLAN_REL="${PLAN#"$PROJECT"/}" ;; *) PLAN_REL="$PL
 
 if [ -f "$PROJECT/.claude/clockwork.json" ]; then
   pass "project: $PROJECT (has .claude/clockwork.json)"
+  # verify-g1 N5: a file that does not parse passes every other check, then the guards refuse EVERY command all night.
+  CFG_ERR=$(node -e 'try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!j || typeof j !== "object" || Array.isArray(j)) console.log("NOTOBJ"); } catch (e) { console.log(String(e.message).replace(/\s+/g, " ")); }' "$PROJECT/.claude/clockwork.json" 2>&1 || true)
+  if [ "$CFG_ERR" = "NOTOBJ" ]; then
+    fail ".claude/clockwork.json is not a JSON object: overnight the guards would refuse every command. Fix the file (it holds { ... } settings), then run this again"
+  elif [ -n "$CFG_ERR" ]; then
+    fail ".claude/clockwork.json is not valid JSON ($CFG_ERR): overnight the guards would refuse every command. Fix the file (one stray comma is enough), then run this again"
+  fi
 else
   warn "project has no .claude/clockwork.json; Clockwork is not installed here (run install.mjs)"
 fi
@@ -206,9 +217,9 @@ else
   if [ -z "$CLAUDE_VER" ]; then
     fail "could not read the claude version (claude --version printed nothing usable)"
   elif [ "$(printf '%s\n%s\n' "$MIN_CLAUDE" "$CLAUDE_VER" | sort -V | head -n1)" = "$MIN_CLAUDE" ]; then
-    pass "claude $CLAUDE_VER (>= $MIN_CLAUDE, needed for auto-continue after a usage-limit reset)"
+    pass "claude $CLAUDE_VER (>= $MIN_CLAUDE: hook onFailure, so a guard that cannot run blocks; exec-form hook args; auto-continue after a usage-limit reset)"
   else
-    fail "claude $CLAUDE_VER is older than $MIN_CLAUDE (auto-continue after a usage-limit reset needs it). Run: claude update"
+    fail "claude $CLAUDE_VER is older than $MIN_CLAUDE: older versions ignore the hooks' onFailure, so a guard that cannot start or times out lets the command through overnight (below 2.1.139 no kit hook runs at all). Run: claude update"
   fi
 fi
 

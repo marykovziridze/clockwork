@@ -48,7 +48,7 @@ Ledger: PM/overnight/OVERNIGHT-LEDGER.md
 `;
 
 let counter = 0;
-function fixture({ plan = VALID_PLAN, power = 'ac', version = '2.1.285', settingsFile = true, projectSettings, localSettings, userSettings, claudeSecs = 3, guard = true, files = {} } = {}) {
+function fixture({ plan = VALID_PLAN, power = 'ac', version = '2.1.326', settingsFile = true, projectSettings, localSettings, userSettings, claudeSecs = 3, guard = true, files = {} } = {}) {
   const dir = path.join(tmpRoot, `fx${++counter}`);
   const project = path.join(dir, 'Casa Lumen'); // a space on purpose
   const bin = path.join(dir, 'bin');
@@ -110,7 +110,7 @@ test('dry-run on AC power with a complete plan passes and writes nothing', opts,
   const r = run(fx, ['--dry-run']);
   assert.equal(r.code, 0, r.out);
   has(r.out, /PASS {2}AC power connected/);
-  has(r.out, /PASS {2}claude 2\.1\.285/);
+  has(r.out, /PASS {2}claude 2\.1\.326/);
   has(r.out, /PASS {2}plan: goal set/);
   has(r.out, /PASS {2}stop time 06:00/);
   has(r.out, /WARN {2}keep the lid OPEN/);
@@ -133,12 +133,28 @@ test('battery power is refused, and only --allow-battery turns it into a warning
   has(allowed.out, /WARN {2}ON BATTERY, allowed by --allow-battery/);
 });
 
-test('claude older than 2.1.234 fails; 2.1.234 itself passes', opts, () => {
-  const old = run(fixture({ version: '2.1.233' }), ['--dry-run']);
-  assert.equal(old.code, 1, old.out);
-  has(old.out, /FAIL {2}claude 2\.1\.233 is older than 2\.1\.234/);
-  const edge = run(fixture({ version: '2.1.234' }), ['--dry-run']);
+// verify-g1 N6, N12: the guards need onFailure (Claude Code 2.1.295) and exec-form args (2.1.139); below 2.1.295 a guard
+// that cannot run lets the command through, so the preflight refuses the night.
+test('claude older than 2.1.295 fails (onFailure, args); 2.1.295 itself passes', opts, () => {
+  for (const v of ['2.1.234', '2.1.294']) {
+    const old = run(fixture({ version: v }), ['--dry-run']);
+    assert.equal(old.code, 1, old.out);
+    has(old.out, new RegExp(`FAIL {2}claude ${v.replace(/\./g, '\\.')} is older than 2\\.1\\.295`));
+    has(old.out, /onFailure/);
+  }
+  const edge = run(fixture({ version: '2.1.295' }), ['--dry-run']);
   assert.equal(edge.code, 0, edge.out);
+  has(edge.out, /PASS {2}claude 2\.1\.295 \(>= 2\.1\.295.*onFailure/);
+});
+
+// verify-g1 N5: a clockwork.json that does not parse made every command of the night refuse; the preflight said PASS.
+test('a clockwork.json that is not valid JSON (or not an object) fails the preflight with the parser message', opts, () => {
+  const bad = run(fixture({ files: { '.claude/clockwork.json': '{"overnight": {"stopAt": "06:00"},}' } }), ['--dry-run']);
+  assert.equal(bad.code, 1, bad.out);
+  has(bad.out, /FAIL {2}\.claude\/clockwork\.json is not valid JSON \(.+\)/);
+  const list = run(fixture({ files: { '.claude/clockwork.json': '[]' } }), ['--dry-run']);
+  assert.equal(list.code, 1, list.out);
+  has(list.out, /FAIL {2}\.claude\/clockwork\.json is not a JSON object/);
 });
 
 test('each missing plan field fails by name', opts, () => {
