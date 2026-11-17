@@ -564,13 +564,17 @@ function cmdCompact(ctx, a) {
       const st2 = fs.statSync(hfile);
       if (st2.mtimeMs !== hstat.mtimeMs || st2.size !== hstat.size) throw new Conflict(`${hname} changed while it was being read`);
     }
-    const body = [row.text, ...plan.moved].join('\n');
+    // verify-g2 N14: a CRLF registry's row carries a trailing \r; the history file is written with one line ending,
+    // its own when it exists, else the registry's.
+    const rowText = row.text.replace(/\r$/, '');
+    const body = [rowText, ...plan.moved].join('\n');
     const fence = '`'.repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1)));
     const block = `\n## ${stampNow().replace(/-(\d\d)(\d\d)$/, ' $1:$2')}, compact ${id} in ${live.name} (kept ${keep} segment${keep === 1 ? '' : 's'})\n\n`
       + `Moved out of the status cell, verbatim, one segment per line, in row order:\n\n${fence}text\n${plan.moved.join('\n')}\n${fence}\n\n`
-      + `The whole row before compaction, verbatim:\n\n${fence}text\n${row.text}\n${fence}\n`;
+      + `The whole row before compaction, verbatim:\n\n${fence}text\n${rowText}\n${fence}\n`;
     const base = old ?? `# ${id} status history\n\nStatus text moved out of the ${id} row in ${live.name} by \`registry.mjs compact\`, verbatim. Append-only: each compaction adds a dated section.\n`;
-    const content = base + (base.endsWith('\n') ? '' : '\n') + block;
+    const crlf = /\r\n/.test(old ?? live.text ?? '');
+    const content = crlf ? (base + (base.endsWith('\n') ? '' : '\n') + block).replace(/\r?\n/g, '\r\n') : base + (base.endsWith('\n') ? '' : '\n') + block;
     const hreg = { file: hfile, name: hname, stat: hstat, text: old };
     // History first: from here on the moved text exists in at least one place at every moment.
     writeChecked(hreg, content);
@@ -588,7 +592,7 @@ function cmdCompact(ctx, a) {
       throw e;
     }
     const reHist = fs.readFileSync(hfile, 'utf8');
-    if ((old !== null && !reHist.startsWith(old)) || !reHist.includes(row.text) || plan.moved.some((s) => !reHist.includes(s)))
+    if ((old !== null && !reHist.startsWith(old)) || !reHist.includes(rowText) || plan.moved.some((s) => !reHist.includes(s)))
       throw new Error(`${hname}: verify after write failed (earlier history kept, row and moved text present)`);
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
     if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
