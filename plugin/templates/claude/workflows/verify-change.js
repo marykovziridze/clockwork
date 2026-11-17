@@ -136,11 +136,12 @@ for (const r of ruleRows.filter((x) => !looked.includes(x))) {
   // Baseline floors run whatever args.groups says: they are what catches a page with no padding at all.
   if (!onlyGroups || onlyGroups.includes(g) || g === 'BL') (groups[g] = groups[g] || []).push(r)
 }
-const skippedGroups = onlyGroups ? [...new Set(ruleRows.map((r) => String(r.id).split('-')[0]))].filter((g) => !onlyGroups.includes(g) && g !== 'BL') : []
-// Craft lens: one agent per page (all three widths in it), reading the installed design-audit skill. Chosen over
-// impeccable critique (needs its own detector script and two sub-agents) and interface-design (dashboards only):
-// bencium's audit is purely visual and covers spacing, rhythm, alignment and every viewport.
-const CRAFT_SKILL = '$HOME/.claude/skills/bencium-design-audit'
+// Groups outside args.groups are out of scope, not unmeasured: the caller scoped the run to the rows the change touches.
+const outOfScope = onlyGroups ? [...new Set(ruleRows.map((r) => String(r.id).split('-')[0]))].filter((g) => !onlyGroups.includes(g) && g !== 'BL') : []
+// Craft lens: one agent per page (all three widths in it), judging by the kit's own audit dimensions, a managed file
+// installed with this workflow. Nothing is read from the user's home folder (cross-check C-3: a path to the author's
+// personal skill made every run PARTIAL on any other machine).
+const CRAFT = '.claude/skills/verify/craft-audit.md'
 const BASE_NOTE = 'Baseline rows (BL-n): install measure.js, emulate each width the row names, run window.__cw.baselineScan() and read the list the row names; every item in it is a finding with its numbers (BLOCK), unless it falls under the exemption the row itself states. '
 
 // One task per lens x page (flows: one per flow). Each is independent, so they run without a barrier.
@@ -151,7 +152,7 @@ for (const page of pages) {
   for (const [g, rows] of Object.entries(groups)) tasks.push({ lens: `design-system ${g}`, page, prompt: `Lens: design-system rows ${g} on ${page}. ${g === 'BL' ? BASE_NOTE : ''}Measure EVERY row below with its "how" method (locale ${locales[0]}) at 390 and 1440, and at every width the row itself names; "@W" in a row means all of ${widths.join(', ')}. (The responsive lens covers every width for overflow and cut text.) A row you cannot measure goes in not_measured; never pass it by reading source.\n${rows.map(rowText).join('\n')}` })
   if (design[page]) tasks.push({ lens: 'design-fidelity', page, prompt: `Lens: design fidelity on ${page} against its design source ${design[page]}. Fetch the frame with the Figma tools (get_screenshot for the picture, get_design_context or get_metadata for sizes) or open the reference. Emulate the frame's width. Compare rendered geometry with the frame: position, width and height of each section, heading, image and button; gaps and padding; font size, weight and line height. Take your own screenshot at that width and look at both side by side. Each difference over 2px, or any element missing, moved or added, is a finding with both numbers.` })
   if (looked.length) tasks.push({ lens: 'screenshot-review', page, prompt: `Lens: screenshot review on ${page}. Take viewport screenshots at 390 and 1440 (never full-page), open each image and look at it. Judge each row below by what you see, naming the element and the screenshot; a pass needs the screenshot path as evidence.\n${looked.map(rowText).join('\n')}` })
-  tasks.push({ lens: 'craft', page, prompt: `Lens: craft review on ${page}, by eye, as a senior designer would. First read ${CRAFT_SKILL}/SKILL.md and ${CRAFT_SKILL}/design-principles.md (the installed design-audit skill): use its Step 1 audit dimensions only, not its plan output; ${rulesPath} wins wherever they differ. If the skill is missing, list that in not_measured and judge with the list below. At 390, 768 and 1440 (this one agent does all three): viewport screenshots only (never full-page), scroll through the whole page, open each image and look at it. Judge execution, never the design choice: an unusual layout, asymmetry, bold or sparse composition, or the absence of a hero, eyebrow or cards is never a finding by itself. Report every obvious craft defect: text or a control touching the screen edge or its box edge, missing or cramped padding, uneven spacing between like elements, edges that should line up and do not, a heading nearer the block above than its own text, stretched images, default-looking UI (browser-default buttons, fields, fonts or lists). Each finding names the element, the width and the screenshot path; a BLOCK also needs a number read with styles() or baselineScan(), a look without a number is a WARN. A pass needs the screenshot paths as evidence.` })
+  tasks.push({ lens: 'craft', page, prompt: `Lens: craft review on ${page}, by eye, as a senior designer would. First read ${CRAFT} (the audit dimensions and what makes a finding a BLOCK); ${rulesPath} wins wherever they differ. At 390, 768 and 1440 (this one agent does all three): viewport screenshots only (never full-page), scroll through the whole page, open each image and look at it. Judge execution, never the design choice: an unusual layout, asymmetry, bold or sparse composition, or the absence of a hero, eyebrow or cards is never a finding by itself. Report every obvious craft defect: text or a control touching the screen edge or its box edge, missing or cramped padding, uneven spacing between like elements, edges that should line up and do not, a heading nearer the block above than its own text, stretched images, default-looking UI (browser-default buttons, fields, fonts or lists). Each finding names the element, the width and the screenshot path; a BLOCK also needs a number read with styles() or baselineScan(), a look without a number is a WARN. A pass needs the screenshot paths as evidence.` })
   tasks.push({ lens: 'responsive-locales', page, prompt: `Lens: responsive + locales on ${page}. For each width in ${widths.join(', ')} and each locale in ${locales.join(', ')}: overflowScan, textCut, images (imageResolution), anchors. Name the widths and locales covered and not covered.` })
   tasks.push({ lens: 'accessibility', page, prompt: `Lens: accessibility on ${page}. renderedContrast on all text (needsPixelCheck items: two screenshots with hideInk, report the floor), focus ring after real Tab presses (focusState), targetSizes, pause control on auto-moving content, fragment targets (anchorLanding). Widths: 390 and 1440 minimum.` })
 }
@@ -203,7 +204,9 @@ phase('Verdict')
 const confirmed = [], unconfirmed = [], refuted = [], warnings = [], notMeasured = [], lenses = []
 let passes = 0
 for (const t of dropped) notMeasured.push({ what: `${t.lens} on ${t.page}`, why: 'not run: the token budget ran out' })
-for (const g of skippedGroups) notMeasured.push({ what: `design-system rows ${g}`, why: 'outside args.groups (scoped to the changed area)' })
+// No design rule read at all (wrong rulesPath, an empty table, rows lost on the way): nothing of the design system was
+// measured, so the run cannot PASS (cross-check C-17).
+if (!ruleRows.length) notMeasured.push({ what: 'design-system rows', why: `no rule rows read from ${rulesPath}` })
 for (const res of results) {
   if (!res || res.dead) {
     const t = res ? res.task : { lens: 'unknown', page: '' }
@@ -229,11 +232,12 @@ for (const res of results) {
 
 const verdict = confirmed.length ? 'BLOCK' : (notMeasured.length || unconfirmed.length || passes === 0) ? 'PARTIAL' : 'PASS'
 // The rows nobody could measure (unfilled, no Baseline row) are part of the verdict line, never a footnote.
-const verdictLine = `${verdict}${unfilled.length ? ` · not measurable (unfilled, no baseline): ${unfilled.map((u) => u.id).join(', ')}` : ''}${heldToBaseline.length ? ` · held to Baseline: ${heldToBaseline.map((h) => `${h.id}→${h.via}`).join(', ')}` : ''}`
+const scopeNote = onlyGroups && verdict === 'PASS' ? ` (scoped to ${onlyGroups.join(', ')}${outOfScope.length ? `; not measured in this run: ${outOfScope.join(', ')}` : ''})` : ''
+const verdictLine = `${verdict}${scopeNote}${unfilled.length ? ` · not measurable (unfilled, no baseline): ${unfilled.map((u) => u.id).join(', ')}` : ''}${heldToBaseline.length ? ` · held to Baseline: ${heldToBaseline.map((h) => `${h.id}→${h.via}`).join(', ')}` : ''}`
 log(`verify-change ${verdictLine} · ${confirmed.length} confirmed BLOCK, ${unconfirmed.length} unconfirmed, ${refuted.length} refuted, ${notMeasured.length} not measured`)
 return {
   verdict, verdict_line: verdictLine, url: A.url, sha: A.sha, date: A.date || null, served_sha_evidence: pin.served_sha_evidence,
   widths, locales, pages, confirmed_blocks: confirmed, unconfirmed_blocks: unconfirmed, refuted, warnings,
-  passes, not_measured: notMeasured, unfilled_rows: unfilled,
+  passes, not_measured: notMeasured, unfilled_rows: unfilled, scoped: !!onlyGroups, out_of_scope: outOfScope.map((g) => `design-system rows ${g}`),
   baseline: { held: heldToBaseline, superseded: superseded.map((b) => b.id), applied: activeBase.map((b) => b.id) }, lenses, scratch,
 }

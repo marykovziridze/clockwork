@@ -84,7 +84,7 @@ function main(argv) {
   if (p.over) { console.log(`ERR ${p.lens} lens agents is over one run's maximum of ${MAX_LENS}: pass "groups" (the rule groups the change touches) or fewer pages, or split the pages over two runs`); return 1; }
   console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, maxAgents: p.maxAgents }));
   console.log(p.line);
-  console.log(`OK ${p.rows.length} rule row(s) read from ${rulesPath}; show the user the PLAN line and wait for their yes`);
+  console.log(`OK ${p.rows.length} rule row(s) read from ${rulesPath}${p.ruleRows ? '' : ' (none to measure: the run can only be PARTIAL)'}; show the user the PLAN line and wait for their yes`);
   return 0;
 }
 

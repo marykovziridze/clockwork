@@ -51,6 +51,7 @@ The workflow pins the build, runs one fresh verifier per lens and page (design-s
 ## 4. Read the verdict
 - **Re-derive before acting.** A BLOCK, a cleanup claim or a named cause from a verifier is a claim. The workflow already ran a second reader; for a single verifier's BLOCK, check it against the source of truth (design file, rules row, served HTML) yourself or run a refuter.
 - **Check the not-measured list first.** PASS with anything unmeasured is PARTIAL, whatever the headline says.
+- **A scoped run** (`groups`) returns `PASS (scoped to SP; not measured in this run: TY, CO)` when everything in scope passed: a pass for the rows the change touches. Write that verdict line into the row as it is, so the scope stays visible. No design rule read at all is PARTIAL.
 
 | Verdict | Row update |
 |---|---|

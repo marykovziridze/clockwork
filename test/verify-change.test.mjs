@@ -136,7 +136,7 @@ test('design rows split into one agent per group; screenshot-review rows get the
   assert.match(shot.prompt, /BAN-1/); assert.doesNotMatch(calls.find((c) => c.opts.label.startsWith('design-system-DS')).prompt, /BAN-1|SP-1/);
   const scoped = await run({ ...ARGS, pages: ['/'], groups: ['SP'] }, { pin });
   assert.ok(!scoped.calls.some((c) => c.opts.label.startsWith('design-system-DS')));
-  assert.ok(scoped.out.not_measured.some((n) => /rows DS/.test(n.what) && /args\.groups/.test(n.why)), 'a scoped-out group is listed, never silently skipped');
+  assert.ok(scoped.out.out_of_scope.includes('design-system rows DS'), 'a scoped-out group is listed, never silently skipped (Fix 12: as out of scope)');
 });
 
 test('design fidelity lens runs only for pages with a design source, and uses the Figma frame', async () => {
@@ -223,15 +223,15 @@ test('args.groups scopes project rows but never drops the Baseline floors', asyn
   const { calls, out } = await run({ ...ARGS, pages: ['/'], flows: [], groups: ['SP'] }, { pin: pinWith(rows) });
   assert.ok(calls.some((c) => c.opts.label.startsWith('design-system-BL')));
   assert.ok(!out.not_measured.some((n) => /rows BL/.test(n.what)));
-  assert.ok(out.not_measured.some((n) => /rows DS/.test(n.what)));
+  assert.ok(out.out_of_scope.includes('design-system rows DS'), 'Fix 12: scoped-out groups are out of scope, not unmeasured');
 });
 
-test('craft lens: one agent per page, three widths, names the installed audit skill; its BLOCK goes to the second refuter', async () => {
+test('craft lens: one agent per page, three widths, reads the kit\'s craft-audit.md (Fix 12: no home-folder skill); its BLOCK goes to the second refuter', async () => {
   const CRAFT_BLOCK = { severity: 'BLOCK', rule: 'craft: card text touches its edge', expected: '≥ 16px inset', measured: '4px', evidence: 'baselineScan().cards at 390; shot-390.png', method: 'screenshot + baselineScan' };
   const { out, calls, logs } = await run(ARGS, { lensFor: (l) => l.startsWith('craft') ? lens({ findings: [CRAFT_BLOCK] }) : lens() });
   const craft = calls.filter((c) => c.opts.label.startsWith('craft'));
   assert.equal(craft.length, 2, 'one per page, not per width');
-  assert.match(craft[0].prompt, /\$HOME\/\.claude\/skills\/bencium-design-audit\/SKILL\.md/);
+  assert.match(craft[0].prompt, /First read \.claude\/skills\/verify\/craft-audit\.md/);
   assert.match(craft[0].prompt, /At 390, 768 and 1440 \(this one agent does all three\)/);
   assert.match(craft[0].prompt, /missing or cramped padding/);
   const ref = calls.filter((c) => c.opts.label.startsWith('refute-craft'));
@@ -239,4 +239,37 @@ test('craft lens: one agent per page, three widths, names the installed audit sk
   assert.equal(out.verdict, 'BLOCK');
   assert.ok(out.confirmed_blocks.every((b) => b.lens === 'craft'));
   assert.match(logs[0], /1 craft agent per page/);
+});
+
+// ── Fix 12 (cross-check C-3, C-4, C-17) ─────────────────────────────────────
+test('Fix 12 (C-3): no prompt names a path in the home folder, and the craft dimensions ship with the kit', async () => {
+  const { calls } = await run(ARGS);
+  assert.ok(calls.every((c) => !/\$HOME|~\/\.claude|\/Users\//.test(c.prompt)), 'no home-folder path in any prompt');
+  assert.doesNotMatch(SRC, /\$HOME|bencium/);
+  const craftFile = path.join(here, '..', 'plugin', 'templates', 'claude', 'skills', 'verify', 'craft-audit.md');
+  const text = fs.readFileSync(craftFile, 'utf8');
+  for (const d of ['Edges', 'Padding', 'Rhythm', 'Alignment', 'Grouping', 'Type', 'Images', 'Defaults', 'Widths']) assert.match(text, new RegExp(`\\| ${d} \\|`));
+  // the craft lens doing what its prompt says on any machine: it reads the kit file, finds nothing -> PASS is reachable
+  const r = await run({ ...ARGS, flows: [] });
+  assert.equal(r.out.verdict, 'PASS', JSON.stringify(r.out.not_measured));
+});
+
+test('Fix 12 (C-4): a scoped run where everything in scope passes returns PASS (scoped), with the rest out of scope', async () => {
+  const rows = [...ROWS, { id: 'SP-1', rule: 'gap scale', value: '8px', how: 'styles() gaps' }, { id: 'TY-1', rule: 'body size', value: '16px', how: 'styles()' }];
+  const { out, logs } = await run({ ...ARGS, pages: ['/'], flows: [], groups: ['SP'] }, { pin: { pinned: true, served_sha_evidence: 'ok', rows, widths: [390], locales: ['nl'], known_hangs: [], not_measured: [] } });
+  assert.equal(out.verdict, 'PASS', JSON.stringify(out.not_measured));
+  assert.equal(out.scoped, true);
+  assert.deepEqual(out.out_of_scope.sort(), ['design-system rows DS', 'design-system rows TY']);
+  assert.match(out.verdict_line, /^PASS \(scoped to SP; not measured in this run: DS, TY\)/);
+  assert.ok(logs.some((l) => l.includes('PASS (scoped to SP')));
+  const unscoped = await run({ ...ARGS, pages: ['/'], flows: [] }, { pin: { pinned: true, served_sha_evidence: 'ok', rows, widths: [390], locales: ['nl'], known_hangs: [], not_measured: [] } });
+  assert.equal(unscoped.out.verdict_line.startsWith('PASS ('), false, 'an unscoped PASS carries no scope note');
+});
+
+test('Fix 12 (C-17): zero rule rows read -> PARTIAL, never PASS', async () => {
+  const { out } = await run({ ...ARGS, flows: [] }, { pin: { pinned: true, served_sha_evidence: 'ok', rows: [], widths: [390], locales: ['nl'], known_hangs: [], not_measured: [] } });
+  assert.equal(out.verdict, 'PARTIAL');
+  assert.ok(out.not_measured.some((n) => n.what === 'design-system rows' && /no rule rows read from \.claude\/rules\/design-system\.md/.test(n.why)));
+  const allUnfilled = await run({ ...ARGS, flows: [] }, { pin: { pinned: true, served_sha_evidence: 'ok', rows: [{ id: 'SP-2', rule: 'pad', value: '{{x}}', how: 'y' }], widths: [390], locales: ['nl'], known_hangs: [], not_measured: [] } });
+  assert.equal(allUnfilled.out.verdict, 'PARTIAL', 'only unfilled rows and no Baseline: nothing of the design system was measured');
 });
