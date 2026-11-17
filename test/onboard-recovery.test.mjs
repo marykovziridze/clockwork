@@ -128,8 +128,37 @@ test('Fix 19 (F-11): onboard.mjs allow prints rules that allow edits in staging 
   assert.ok(rules.includes(`Edit(/${to}/**)`), 'an absolute Edit rule (//path) for staging only');
   assert.ok(rules.every((x) => !x.includes(p) || x.includes(to)), 'no rule names the real project');
   assert.ok(!rules.some((x) => / (apply|stage|clean|rebase) \*\)$/.test(x)), 'apply, stage, clean and rebase are never allowed');
-  assert.ok(rules.some((x) => /onboard\.mjs" census \*\)$/.test(x)) && rules.some((x) => /registry\.mjs" \*\)$/.test(x)));
+  assert.ok(rules.includes(`Bash(node "${OB}" census "${to}" --out "${path.join(to, '.clockwork-onboard', 'census-after.json')}")`), 'verify-g3 N5: census only to the after-count file');
+  assert.ok(!rules.some((x) => / census \*\)$/.test(x)) && rules.some((x) => /registry\.mjs" \*\)$/.test(x)));
   for (const x of rules) assert.match(x, /^(Edit|Bash)\(.+\)$/);
   assert.match(r.last, /Add them with \/permissions \(Allow, user settings/);
   assert.equal(run(['allow', p]).code, 1, 'a folder that is not a staging copy is refused');
+});
+
+test('verify-g3 N4: the before-count is written once, and apply refuses a baseline taken again after staging changed', () => {
+  const { p, to } = staged();
+  const cb = path.join(to, '.clockwork-onboard', 'census-before.json');
+  assert.equal(run(['census', to, '--out', cb]).code, 0);
+  put(to, { 'docs/notes.md': 'line one\nline three\n', 'ONBOARDING-PLAN.md': '---\napproved: true\n---\n# Plan\n' });
+  const again = run(['census', to, '--out', cb]);
+  assert.equal(again.code, 1); assert.match(again.last, /exists: the before-count is taken once/);
+  // a baseline rewritten by other means (not the CLI) no longer matches the before-copy
+  const tmpOut = path.join(to, '.clockwork-onboard', 'now.json');
+  assert.equal(run(['census', to, '--out', tmpOut]).code, 0);
+  fs.copyFileSync(tmpOut, cb);
+  const snap = tree(p);
+  const r = run(['apply', to, p, '--yes']);
+  assert.equal(r.code, 1); assert.match(r.last, /does not match the before-copy .*the baseline was taken again after staging changed/);
+  assert.equal(tree(p), snap, 'the project keeps its line');
+});
+
+test('verify-g3 N5: census --out never writes outside the staging copy\'s .clockwork-onboard/ or over a file that is not a census', () => {
+  const { p, to } = staged();
+  const before = read(path.join(p, 'CLAUDE.md'));
+  const r = run(['census', to, '--out', path.join(p, 'CLAUDE.md')]);
+  assert.equal(r.code, 1); assert.match(r.last, /--out for a staging copy must be inside/);
+  assert.equal(read(path.join(p, 'CLAUDE.md')), before);
+  const inside = path.join(to, '.clockwork-onboard', 'notes.json'); fs.writeFileSync(inside, 'not a census');
+  assert.equal(run(['census', to, '--out', inside]).code, 1, 'an existing non-census file is not overwritten');
+  assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-after.json')]).code, 0);
 });

@@ -281,7 +281,8 @@ test('migrate normalises every legacy counter format and bold IDs, voids duplica
 
 test('compare catches a dropped ID and a dropped rule line; old backups do not hide a loss', () => {
   const { to } = migrateFixture();
-  const b = path.join(TMP, `before ${++n}.json`), a = path.join(TMP, `after ${n}.json`);
+  // verify-g3 N5: a census of a staging copy is written only inside its .clockwork-onboard/ folder
+  const b = path.join(to, '.clockwork-onboard', `before ${++n}.json`), a = path.join(to, '.clockwork-onboard', `after ${n}.json`);
   put(to, { 'PM/archive/registry-backups/2026-09-01/CLAUDE.md': read(to, 'CLAUDE.md') }); // a pre-existing backup
   assert.equal(run(['census', to, '--out', b]).code, 0);
   fs.writeFileSync(path.join(to, '.claude/CLIENT.md'), read(to, '.claude/CLIENT.md').replace(/^\| CD-3 .*\n/m, ''));
@@ -300,7 +301,7 @@ test('compare catches a dropped ID and a dropped rule line; old backups do not h
   assert.ok(r2.json.lost.some((x) => x.where === 'CLAUDE.md:2' && x.type === 'line-plan-no-copy' && /no copy holds it/.test(x.text)));
   // the same plan line with a verbatim copy made during onboarding accounts for it
   put(to, { 'PM/archive/old-claude.md': '- Never deploy on Fridays.\n' });
-  const a2 = path.join(TMP, `after ${n}b.json`);
+  const a2 = path.join(to, '.clockwork-onboard', `after ${n}b.json`);
   assert.equal(run(['census', to, '--out', a2]).code, 0);
   const r3 = run(['compare', b, a2, '--plan', plan, '--json']);
   assert.ok(!r3.json.lost.some((x) => x.where === 'CLAUDE.md:2'), JSON.stringify(r3.json.lost));
@@ -475,7 +476,7 @@ test('offloaded files (faked): discover lists them, stage does not copy them, co
   assert.deepEqual(man.excluded.offloaded.map((x) => x.path).sort(), ['.claude/ROUTING.md', 'notes/plan.md']);
   assert.ok(!man.files['notes/plan.md'], 'not in the manifest: apply never treats it as removed');
   // census: recorded as offloaded (never read); compare: not LOST, named under NOT CHECKED
-  const b = path.join(TMP, `before ${++n}.json`), a = path.join(TMP, `after ${n}.json`), b0 = path.join(TMP, `before-local ${n}.json`);
+  const b = path.join(TMP, `before ${++n}.json`), a = path.join(to, '.clockwork-onboard', `after ${n}.json`), b0 = path.join(TMP, `before-local ${n}.json`); // verify-g3 N5: staging census output stays in staging
   assert.equal(run(['census', p, '--out', b], OFF).code, 0);
   assert.equal(JSON.parse(fs.readFileSync(b, 'utf8')).files['notes/plan.md'].offloaded, true);
   assert.equal(run(['census', to, '--out', a]).code, 0);
@@ -674,6 +675,6 @@ test('coverage: when it cannot check (an old design file iCloud kept out of stag
   assert.equal(c.code, 1); assert.match(c.last, /^ERR design coverage could not run: no before-copy/);
   const qsnap = treeHash(q);
   const qa = run(['apply', qto, q, '--yes']);
-  assert.equal(qa.code, 1); assert.match(qa.last, /^ERR design coverage could not run: no before-copy .*Nothing written\./);
+  assert.equal(qa.code, 1); assert.match(qa.last, /^ERR (design coverage could not run: )?no before-copy .*Nothing written\./, 'verify-g3 N4: apply also needs the before-copy as its baseline');
   assert.equal(treeHash(q), qsnap);
 });
