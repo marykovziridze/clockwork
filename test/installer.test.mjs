@@ -798,3 +798,40 @@ test('N9: after --remove, folders left in place and the backup folder stay git-i
   assert.deepEqual(ig.stdout.trim().split('\n'), ['.claude/.state/claims.json', `${b}/.claude/settings.json`]);
   assert.doesNotMatch(read(path.join(p, '.gitignore')), /PM\/\.scratch/, 'a line for a folder that is not there goes');
 });
+
+// ── verify-g2 N3: a 2.5.0 install written from a CRLF kit (simulated on macOS) upgrades and removes cleanly ─────────
+test('N3: a manifest holding the raw hash of CRLF files (2.5.0 from a CRLF kit) gives no false conflicts on upgrade or removal', () => {
+  for (const convertedToLf of [false, true]) {
+    const t = kit(); const p = proj(`CRLF 250 ${convertedToLf}`);
+    assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+    // What 2.5.0 left on Windows: CRLF files, and the manifest holding sha256 of those CRLF bytes.
+    const m = manifest(p);
+    for (const f of Object.keys(m.files)) {
+      const fp = path.join(p, f);
+      const crlf = read(fp).replace(/\r?\n/g, '\r\n');
+      fs.writeFileSync(fp, crlf);
+      m.files[f] = crypto.createHash('sha256').update(crlf).digest('hex');
+      if (convertedToLf) fs.writeFileSync(fp, crlf.replace(/\r\n/g, '\n')); // the file went back to LF since (a renormalising checkout)
+    }
+    put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify({ version: '2.5.0', files: m.files }, null, 2));
+    // The new kit changes two files.
+    put(path.join(t, 'claude/hooks/session-start.mjs'), '// start v3\n');
+    put(path.join(t, 'claude/tools/registry.mjs'), '// registry v3\n');
+    const r = run(t, [p, '--apply']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(row(r.out, '.claude/hooks/session-start.mjs'), /^replace .*kit update, no local edits/);
+    assert.doesNotMatch(r.out, /\nconflict /, `converted=${convertedToLf}: no false conflict`);
+    // A file the user really edited is still a conflict.
+    fs.appendFileSync(path.join(p, '.claude/tools/registry.mjs'), '// mine\n');
+    put(path.join(t, 'claude/tools/registry.mjs'), '// registry v4\n');
+    assert.match(row(run(t, [p]).out, '.claude/tools/registry.mjs'), /^conflict /);
+  }
+  // Removal of such an install: every untouched kit file goes.
+  const t = kit(); const p = proj('CRLF 250 remove');
+  assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  const m = manifest(p);
+  for (const f of Object.keys(m.files)) { const crlf = read(path.join(p, f)).replace(/\r?\n/g, '\r\n'); fs.writeFileSync(path.join(p, f), crlf); m.files[f] = crypto.createHash('sha256').update(crlf).digest('hex'); }
+  put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify({ version: '2.5.0', files: m.files }, null, 2));
+  const r = run(t, [p, '--remove']);
+  assert.doesNotMatch(r.out, /kit file you edited since install/, r.out);
+});
