@@ -29,9 +29,9 @@ Plain file work plus one workflow. Quote every path: paths contain spaces.
 KIT="${CLOCKWORK_KIT:-/path/to/clockwork}"
 node "$KIT/onboard/onboard.mjs" discover "<project>" --save
 ```
-The last line must start with `OK saved <file>`: `<discover>` is that file, a new temp folder of its own. Read the JSON in it. `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense, no upgrade); say so.
-Tell the user in at most 6 short lines: the case (A = Clockwork v1, B = other docs, C = none) and why, the stack, documents and registries, synced (iCloud) or not, every `warnings` line, anything under `notChecked`. A warning about a LINKED worktree: stop and offer the main checkout. Live sessions or files changed in the last hour: say the project will move while this runs, so apply will need `rebase` first. If more than 250 documents are listed, say the sweep reads at most 300 pieces per run and offer `--only <subfolder>`; carry on with their answer, or with the whole project if they just say go.
-Ask, then wait: client or solo project (D17, mapping.md)? One `agentModel` for all agents?
+The last line must start with `OK saved <file>`: `<discover>` is that file, in a new temp folder. Read the JSON in it. `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense, no upgrade); say so.
+Tell the user in at most 6 short lines: the case (A = Clockwork v1, B = other docs, C = none) and why, stack, documents and registries, synced (iCloud) or not, every `warnings` line, anything under `notChecked`. A warning about a LINKED worktree: stop and offer the main checkout. Live sessions or files changed in the last hour: say the project will move while this runs, so apply will need `rebase` first. If more than 250 documents are listed, say the sweep reads at most 300 pieces per run and offer `--only <subfolder>`; carry on with their answer, or with the whole project if they just say go.
+Ask, then wait: client or solo project (D17, mapping.md; sweep: use `clockwork.projectMode`, don't ask)? One `agentModel` for all agents?
 
 ## 2. Copy to staging (after their yes)
 ```bash

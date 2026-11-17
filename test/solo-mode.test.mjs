@@ -171,3 +171,64 @@ test('solo: intake routes a decision, an ask and a design rule with no client fi
   again = node(p, [I, 'start', '--file', 'notes.md', '--date', '2026-11-04', '--topic', 'Again', '--kind', 'recap']);
   assert.equal(again.code, 3, again.out);
 });
+
+// ---------- Fix 24 (cross-check D-13, C-20, B-15, E-17, F-17) ----------
+test('Fix 24: a solo install routes nothing to client files: ROUTING.md, intake SKILL.md, extractor and overnight (D-13, C-20)', () => {
+  const p = fresh('solo text');
+  assert.equal(install(p, '--mode', 'solo', '--apply').code, 0);
+  const routing = read(path.join(p, '.claude/ROUTING.md'));
+  assert.doesNotMatch(routing, /mint (C|CD|Q)\b|pre-send|MEETING-LOG|APPROVAL-QUEUE|CLIENT/, 'solo ROUTING.md');
+  assert.match(routing, /DECISIONS/); assert.match(routing, /INTAKE-LOG/);
+  const skill = read(path.join(p, '.claude/skills/intake/SKILL.md'));
+  // every client-only name is qualified for solo on the same line
+  for (const l of skill.split('\n').filter((x) => /MEETING-LOG|pre-send|CLIENT\.md/.test(x))) assert.match(l, /solo|client mode/, l.slice(0, 120));
+  assert.match(/^description: (.*)$/m.exec(skill)[1], /^Log source material \(client or project\)/);
+  assert.doesNotMatch(read(path.join(p, '.claude/agents/extractor.md')), /client source material/);
+  for (const f of ['SKILL.md', 'plan-template.md']) assert.doesNotMatch(read(path.join(p, '.claude/skills/overnight', f)), /client's decision/, f);
+});
+
+test('Fix 24: a reversed (✖ VOID) or unconfirmed decision is not "settled" for the doctor (B-15)', () => {
+  const p = fresh('solo void');
+  assert.equal(install(p, '--mode', 'solo', '--apply').code, 0);
+  const R = (...a) => node(p, [path.join(p, '.claude/tools/registry.mjs'), ...a]);
+  R('mint', 'D', '--title', 'Use **server side rendering** for all pages', '--cells', 'speed|2026-11-17', '--status', '✅ VERIFIED');
+  R('mint', 'A', '--title', 'should we use server side rendering?', '--cells', 'chat|-');
+  const doctor = () => node(p, [path.join(p, '.claude/hooks/clockwork-doctor.mjs'), '--report', '--root', p]).out;
+  assert.match(doctor(), /restate a phrase the Decisions table already settled/, 'control: a settled row is found');
+  assert.equal(R('status', 'D-1', '✖ VOID replaced by D-2').code, 0);
+  assert.doesNotMatch(doctor(), /already settled/, 'a voided decision settles nothing');
+  R('mint', 'D', '--title', 'Use **server side rendering** after all', '--cells', 'from a source|2026-11-18', '--status', '⬜ OPEN to confirm with the user');
+  assert.doesNotMatch(doctor(), /already settled/, 'a decision still to confirm settles nothing');
+});
+
+test('Fix 24: session start in solo says "published or sent", not "sent to a client" (B-15)', () => {
+  const r = spawnSync(process.execPath, [path.join(solo, '.claude/hooks/session-start.mjs')], { input: JSON.stringify({ session_id: 's', cwd: solo, hook_event_name: 'SessionStart', source: 'startup' }), cwd: solo, env: { ...env(solo), CLAUDE_PROJECT_DIR: solo }, encoding: 'utf8', timeout: 60000 });
+  const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  assert.match(ctx, /anything published or sent need the user/);
+  assert.doesNotMatch(ctx, /sent to a client/);
+});
+
+test('Fix 24: the switch-to-solo notice is complete, and following it gives a solo project (E-17)', () => {
+  const p = fresh('switch');
+  assert.equal(install(p, '--apply').code, 0);
+  const r = install(p, '--mode', 'solo');
+  assert.match(r.out, /delete \.claude\/skills\/intake\/routing\.md and \.claude\/ROUTING\.md/);
+  assert.match(r.out, /The re-run creates DECISIONS\.md/);
+  assert.doesNotMatch(r.out, /create DECISIONS\.md from the kit's templates/);
+  const cfgFile = path.join(p, '.claude/clockwork.json'); const cfg = JSON.parse(read(cfgFile));
+  cfg.mode = 'solo'; cfg.idPrefixes = { T: 'TASKS.md', A: 'OPEN-ASKS.md', D: 'DECISIONS.md' }; fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2));
+  fs.rmSync(path.join(p, '.claude/skills/intake/routing.md')); fs.rmSync(path.join(p, '.claude/ROUTING.md'));
+  const again = install(p, '--apply');
+  assert.equal(again.code, 0, again.out);
+  assert.ok(fs.existsSync(path.join(p, '.claude/DECISIONS.md')));
+  assert.match(read(path.join(p, '.claude/skills/intake/routing.md')), /\| decision \| DECISIONS\.md/);
+  assert.doesNotMatch(read(path.join(p, '.claude/ROUTING.md')), /mint CD/);
+  assert.match(again.out, /pre-send\/SKILL\.md is not used in solo mode/);
+  assert.doesNotMatch(again.out, /pre-send\/SKILL\.md is no longer shipped/);
+});
+
+test('Fix 24: onboard.mjs discover reports the installed mode (F-17)', () => {
+  const d = node(solo, [path.join(KIT, 'onboard/onboard.mjs'), 'discover', solo, '--json']);
+  const j = JSON.parse(d.out.slice(0, d.out.lastIndexOf('\nOK ')));
+  assert.equal(j.mode, 'sweep'); assert.equal(j.clockwork.projectMode, 'solo');
+});
