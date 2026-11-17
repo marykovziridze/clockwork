@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'templates', 'claude', 'workflows', 'verify-change.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(here, '..', 'plugin', 'templates', 'claude', 'workflows', 'verify-change.js'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const body = SRC.replace(/^export const meta = /, 'const meta = ');
 const metaText = SRC.slice(SRC.indexOf('{'), SRC.indexOf('\n}\n') + 2);

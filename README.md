@@ -13,10 +13,8 @@ Small samples, real sessions: [docs/benchmarks.md](docs/benchmarks.md).
 
 Clockwork is a kit of hooks, scripts and rules for client projects built with Claude Code. The rules that must always hold run as code, so parallel sessions and overnight runs can share one project without overwriting each other's work.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cycle-dark.svg">
-  <img src="docs/assets/cycle-light.svg" width="880" alt="One session drawn as a dial: 1 session start, 2 guard, 3 task list, 4 verify, 5 stop check. The hand stops red before guard and stop check, the two steps that can refuse. Every step reads or writes the registries.">
-</picture>
+![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](docs/assets/cycle-light.svg#gh-light-mode-only)
+![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](docs/assets/cycle-dark.svg#gh-dark-mode-only)
 
 ## How a session runs
 
@@ -48,8 +46,8 @@ Or from a clone:
 
 ```sh
 git clone https://github.com/marykovziridze/clockwork ~/dev/clockwork
-node ~/dev/clockwork/install.mjs ~/dev/my-site --stack nextjs          # prints the plan
-node ~/dev/clockwork/install.mjs ~/dev/my-site --stack nextjs --apply  # writes it
+node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs          # prints the plan
+node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs --apply  # writes it
 ```
 
 An existing project comes in through `/clockwork-sessions:onboard` (plugin) or `/clockwork-onboard` (clone). Upgrades, flags and what lands where: [docs/install.md](docs/install.md).

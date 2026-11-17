@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw solo test ')));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 

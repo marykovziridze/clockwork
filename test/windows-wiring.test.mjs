@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const CLAUDE_DIR = path.join(KIT, 'templates', 'claude');
 const GUARD = path.join(CLAUDE_DIR, 'hooks', 'guard-bash.mjs');
 const EDIT = path.join(CLAUDE_DIR, 'hooks', 'guard-edit.mjs');

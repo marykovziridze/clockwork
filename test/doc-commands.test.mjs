@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw doc commands '));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));

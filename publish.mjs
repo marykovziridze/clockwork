@@ -97,7 +97,7 @@ function main() {
   if (dirty) fail(`the kit has uncommitted changes; commit them first, so what is published is a commit you have:\n${dirty}`);
   const head = git(['rev-parse', '--short', 'HEAD'], { cwd: KIT }).stdout.trim();
   let version = 'unknown';
-  try { version = fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim() || version; } catch { /* stays unknown */ }
+  for (const v of ['plugin/VERSION', 'VERSION']) { try { version = fs.readFileSync(path.join(KIT, v), 'utf8').trim() || version; break; } catch { /* next */ } } // the plugin folder holds VERSION
 
   // The kit as committed, without the excluded paths.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-publish-'));

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const SCRIPT = path.join(ROOT, 'templates/claude/tools/overnight.sh');
 const SKILL_DIR = path.join(ROOT, 'templates/claude/skills/overnight');
 const SETTINGS_TEMPLATE = path.join(ROOT, 'templates/claude/overnight-settings.json');

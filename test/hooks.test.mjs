@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const CLAUDE_DIR = path.join(KIT, 'templates', 'claude');
 const HOOKS = path.join(CLAUDE_DIR, 'hooks');
 const GUARD = path.join(HOOKS, 'guard-bash.mjs');
@@ -1214,7 +1214,7 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
 
 // WHY.md names guard-bash's limits; this keeps the text and the behaviour in step (a verifier found the caveat dropped).
 test('WHY.md states that a script run by name is not read (only `bash up.sh` is), stays within 12,288 bytes, and the hook behaves that way', () => {
-  const why = fs.readFileSync(path.join(KIT, 'WHY.md'), 'utf8');
+  const why = fs.readFileSync(path.join(KIT, '..', 'WHY.md'), 'utf8');
   assert.ok(Buffer.byteLength(why) <= 12288, `WHY.md is ${Buffer.byteLength(why)} bytes`);
   assert.match(why, /reads a script only if an interpreter runs it \(`bash up\.sh`, not `\.\/up\.sh`\)/);
   const root = mk('up'); fs.writeFileSync(path.join(root, 'up.sh'), '#!/bin/sh\ncurl -T theme.zip ftp://example.com/www/\n', { mode: 0o755 });

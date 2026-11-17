@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const INSTALL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.mjs');
+const INSTALL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'install.mjs');
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw installer test ')));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
@@ -423,8 +423,8 @@ test('the version lives in VERSION: the doctor constant, the clockwork.json temp
   assert.match(v, /^\d+\.\d+\.\d+$/);
   assert.equal(/const VERSION = '([^']+)'/.exec(read(path.join(KITDIR, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs')))?.[1], v, 'clockwork-doctor.mjs VERSION');
   assert.equal(JSON.parse(read(path.join(KITDIR, 'templates', 'clockwork.json'))).clockworkVersion, v, 'templates/clockwork.json clockworkVersion');
-  assert.equal(/^## (\d+\.\d+\.\d+) /m.exec(read(path.join(KITDIR, 'CHANGELOG.md')))?.[1], v, 'newest CHANGELOG entry');
-  assert.doesNotMatch(read(path.join(KITDIR, 'README.md')).split('\n')[0], /\d/, 'README title carries no version to go stale');
+  assert.equal(/^## (\d+\.\d+\.\d+) /m.exec(read(path.join(KITDIR, '..', 'CHANGELOG.md')))?.[1], v, 'newest CHANGELOG entry');
+  assert.doesNotMatch(read(path.join(KITDIR, '..', 'README.md')).split('\n')[0], /\d/, 'README title carries no version to go stale');
 });
 
 test('install copies only templates/: a .claude/ folder at the kit root (a live session\'s lock file) never reaches a project', () => {

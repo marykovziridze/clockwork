@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FILE = path.join(here, '..', 'templates', 'claude', 'tools', 'measure.js');
+const FILE = path.join(here, '..', 'plugin', 'templates', 'claude', 'tools', 'measure.js');
 const SRC = fs.readFileSync(FILE, 'utf8');
 const cw = createRequire(import.meta.url)(FILE);
 

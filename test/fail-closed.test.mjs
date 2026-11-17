@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const HOOKS = path.join(KIT, 'templates', 'claude', 'hooks');
 const GUARD = path.join(HOOKS, 'guard-bash.mjs');
 const EDIT = path.join(HOOKS, 'guard-edit.mjs');
