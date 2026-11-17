@@ -429,14 +429,25 @@ function gitRefCopies(absGitDir) {
   return out;
 }
 
+// Semver order of two versions, by their first three numbers ("2.10.0" > "2.9.1"): -1, 0 or 1; null when either is
+// not a version (verify-g2 N4: "behind" was "different", so an older kit offered to roll a newer project back).
+export const cmpVersions = (a, b) => {
+  const parse = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? '').trim()); return m ? m.slice(1).map(Number) : null; };
+  const x = parse(a), y = parse(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+};
 // The Clockwork version a project runs (its install record, else clockwork.json) and the version of this kit, so a
-// re-run of onboarding on an installed project can say the project is behind and offer the upgrade (E-2, F-4).
+// re-run of onboarding on an installed project can say the project is behind and offer the upgrade (E-2, F-4), or that
+// it is ahead of this kit, which then must not install anything there.
 function installedVersions(root) {
   const j = (rel) => { try { return JSON.parse(readText(path.join(root, rel))); } catch { return null; } };
   let kitVersion = null;
   try { kitVersion = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'VERSION'), 'utf8').trim() || null; } catch { /* no VERSION beside the kit */ }
   const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
-  return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion) };
+  const c = cmpVersions(installedVersion, kitVersion);
+  return { installedVersion, kitVersion, behind: c === -1, ahead: c === 1 };
 }
 export function discover(projectArg) {
   const root = real(path.resolve(projectArg));
@@ -577,6 +588,7 @@ export function discover(projectArg) {
   const warnings = [];
   if (offloaded.length) warnings.push(`${offloaded.length} file(s) are offloaded by iCloud and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
   const ver = installedVersions(root);
+  if (v2 && ver.ahead) warnings.push(`this project runs Clockwork ${ver.installedVersion}, newer than this kit (${ver.kitVersion}): do not upgrade or install from this kit, it would roll the project back. Update the plugin first (claude plugin update clockwork-sessions@clockwork) or use a newer kit`);
   if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);
   // Earlier staging copies stay until the user removes them (F-3): name them on every run.
   const oldCopies = clean(null).copies;

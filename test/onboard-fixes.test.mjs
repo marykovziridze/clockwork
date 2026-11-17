@@ -703,3 +703,29 @@ test('Fix 8: clean lists staging copies with their size and removes them only wi
   assert.equal(read(home, 'not-a-copy/keep.md'), 'mine\n');
   assert.ok(fs.existsSync(path.join(p, 'README.md')), 'the project is untouched');
 });
+
+// ── verify-g2 N4, N5: versions compared in order; testable with a kit copy at any VERSION ──────────────────────────
+test('N4, N5: discover says "behind" only for an older project; a newer one is "ahead" and is never offered the upgrade', async () => {
+  const { cmpVersions } = await import(TOOL);
+  assert.deepEqual([cmpVersions('2.5.0', '2.10.0'), cmpVersions('2.10.0', '2.9.9'), cmpVersions('2.5.0', '2.5.0'), cmpVersions('2.5.0', 'unknown'), cmpVersions(null, '2.5.0')], [-1, 1, 0, null, null]);
+  const copy = path.join(TMP, `kit copy ${++n}`);
+  fs.cpSync(KIT, copy, { recursive: true });
+  const p = put(dir('Ahead v2'), { 'README.md': '# a\n' });
+  const inst = spawnSync(process.execPath, [path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--project', 'Ahead', '--apply'], { env: ENV, encoding: 'utf8' });
+  assert.match(inst.stdout.trim().split('\n').pop(), /^OK/, inst.stdout + inst.stderr);
+  const mf = path.join(p, '.claude/.clockwork-manifest.json');
+  const disc = (kitVersion, projectVersion) => {
+    fs.writeFileSync(path.join(copy, 'VERSION'), `${kitVersion}\n`);
+    fs.writeFileSync(mf, JSON.stringify({ ...JSON.parse(fs.readFileSync(mf, 'utf8')), version: projectVersion }));
+    const r = spawnSync(process.execPath, [path.join(copy, 'onboard', 'onboard.mjs'), 'discover', p, '--json'], { env: ENV, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const lines = r.stdout.trim().split('\n');
+    return JSON.parse(lines.slice(0, -1).join('\n'));
+  };
+  let d = disc('2.5.0', '2.7.0');
+  assert.deepEqual([d.clockwork.behind, d.clockwork.ahead], [false, true]);
+  assert.ok(!d.warnings.some((w) => /Offer the upgrade/.test(w)), 'no upgrade offered to a newer project');
+  assert.ok(d.warnings.some((w) => /runs Clockwork 2\.7\.0, newer than this kit \(2\.5\.0\): do not upgrade/.test(w)), d.warnings.join('\n'));
+  d = disc('2.10.0', '2.9.0');
+  assert.deepEqual([d.clockwork.behind, d.clockwork.ahead], [true, false], '2.9.0 is behind 2.10.0 (not a string comparison)');
+  assert.ok(d.warnings.some((w) => /Offer the upgrade first/.test(w)));
+});
