@@ -81,11 +81,14 @@ const LENS_BRIEF = {
   code: 'Case C seeding from sources only. git (read-only, in the REAL project and its sub-repositories, e.g. git -C "<repo>" log/branch/remote: staging holds no git history; never a command that writes): remotes, current and main branch, first/last commit date, unmerged branches (seeds: one "⏸ PARKED" TASKS row each, title "Branch <b>: keep, merge or drop", source = branch + last commit hash). package.json/composer.json scripts → clockwork.json commands (findings, source file:line). Code TODO/FIXME comments → seeds: one "⏸ PARKED" TASKS row per file listing the line numbers, source = file:lines. Commit messages are never turned into decisions. Unknown client, owner, deploy target, approver → questions with a default, never guessed.',
 }
 
+// The result lives outside main(), so a stage that fails (an agent awaited directly ends the run with its error:
+// stalled 6 times, schema failed 5 times, a third usage-limit hit) still leaves what ran, and the Report step below
+// always writes workflow-result.json (cross-check F-6).
+const R = { status: 'running', stoppedAt: null, why: null, lastPhase: null }
 async function main() {
-  const R = { status: 'running', stoppedAt: null, why: null }
 
   // ── Discover ──────────────────────────────────────────────────────────────
-  phase('Discover')
+  phase('Discover'); R.lastPhase = 'Discover'
   const UNIT = obj({ label: STR, from: INT, to: INT }) // lines, or pages for a PDF
   const INVENTORY = obj({
     sources: arr(obj({ path: STR, bytes: INT, lens: { type: 'string', enum: LENSES }, reader: { type: 'string', enum: ['text', 'converted', 'pdf', 'not-read'] }, textPath: STR, units: arr(UNIT), registeredInV1DocMap: BOOL, sweep: BOOL, why: STR })),
@@ -131,7 +134,7 @@ Sources: ${JSON.stringify((byLens[l] || []).map((s) => ({ path: s.path, textPath
   R.discovery = { lenses, didNotRun: deadLenses }
 
   // ── Map ───────────────────────────────────────────────────────────────────
-  phase('Map')
+  phase('Map'); R.lastPhase = 'Map'
   const JOB = obj({ id: STR, kind: { type: 'string', enum: ['instructions', 'design', 'legacy-docs', 'reference-layer', 'other'] }, sources: STRS, targets: STRS, brief: STR })
   const MAPPING = obj({
     planPath: STR, registryDir: STR, siteDir: STR, stack: { type: 'string', enum: ['nextjs', 'wordpress', 'python', 'other'] }, projectName: STR,
@@ -167,7 +170,7 @@ FINDINGS: ${JSON.stringify(discovered.filter((d) => d.out))}`,
   R.map = { registryDir: REG, siteDir: map.siteDir, stack: map.stack, projectName: map.projectName, install: map.install, condenseJobs: map.condense.map((j) => j.id), seeds: map.seeds.length, sweepSources: map.sweepSources.length, questions: map.questions.length }
 
   // ── Install + migrate (one serial chain; condense and seeding need the installed files) ───────────────
-  phase('Install')
+  phase('Install'); R.lastPhase = 'Install'
   const INSTALLED = obj({ installExit: INT, installLast: STR, installTail: STR, migrateExit: INT, migrateLast: STR, migrateQuestions: STRS, conflicts: STRS, stopped: BOOL, why: STR })
   const flags = [`--project "${map.projectName}"`, `--stack ${map.stack}`, REG !== '.claude' ? `--registry-dir "${REG}"` : '', map.siteDir && map.siteDir !== '.' ? `--site-dir "${map.siteDir}"` : '', map.install.adopt ? '--adopt' : '', map.install.allowSynced ? '--allow-synced' : '', SOLO ? '--mode solo' : '', A.agentModel ? `--agent-model ${A.agentModel}` : ''].filter(Boolean).join(' ')
   const installSteps = SWEEP_ONLY
@@ -191,7 +194,7 @@ Return exit codes, install's last line (installLast) and the last 30 lines of in
   if (inst.conflicts.length) log(`install left ${inst.conflicts.length} conflict(s) untouched; each becomes a question`)
 
   // ── Condense (parallel by target group; one owner per file) ────────────────
-  phase('Condense')
+  phase('Condense'); R.lastPhase = 'Condense'
   const groups = [] // jobs sharing any target file run in one serial chain
   const jobs = SWEEP_ONLY ? [] : map.condense
   if (SWEEP_ONLY && map.condense.length) log(`sweep mode: ${map.condense.length} condense job(s) the plan asked for were NOT run`)
@@ -203,7 +206,7 @@ Return exit codes, install's last line (installLast) and the last 30 lines of in
   const condenseOne = (j) => call(`${GUARD}
 Condense job "${j.id}" (${j.kind}) on the STAGING copy ${S}. Brief from the plan: ${j.brief}
 Sources: ${JSON.stringify(j.sources)} → targets: ${JSON.stringify(j.targets)}. Rules: ${KIT}/onboard/mapping.md and the plan ${PLAN} (its Mapping and Questions sections; where a question is open, do what its Default says and name it).
-1. FIRST archive every source you will rewrite or replace, byte-identical: copy to "${REPORTS}/originals/<its path>" (or the copy the plan names, e.g. DESIGN-SYSTEM-ARCHIVE.md), then prove it with shasum -a 256 on both. Never delete a source; if the plan says "renamed", copy it and leave the old file (apply never deletes; the user removes it by hand).
+1. FIRST archive every source you will rewrite or replace, byte-identical, FROM THE BEFORE-COPY "${WD}/pristine/<its path>" (never from the working file, which a relaunched run may already have condensed): copy to "${REPORTS}/originals/<its path>" (or the copy the plan names, e.g. DESIGN-SYSTEM-ARCHIVE.md), then prove it with shasum -a 256 on both. An archive copy that already exists is never overwritten: if it differs from the before-copy, stop and report it. Never delete a source; if the plan says "renamed", copy it and leave the old file (apply never deletes; the user removes it by hand).
 2. Write the targets. Budgets: read "sizeBudgets" and "mustReadBudget" in ${S}/.claude/clockwork.json and stay under each WARN level (defaults: AGENTS.md 7000 B and 120 lines, CLAUDE.md 1800 B and 30 lines, design-system.md 20480 B), not the error level. Formats: AGENTS.md from ${KIT}/templates/AGENTS.md (keep its sections; add project rules), CLAUDE.md from ${KIT}/templates/CLAUDE.md (line 1 exactly "@AGENTS.md"), .claude/rules/design-system.md from ${KIT}/templates/claude/rules/design-system.md (every row you fill has a Source = path:line in the before-copy "${WD}/pristine/" — relative path, the real line, one that says what the row says; an unknown value stays {{…}}). ROUTING/DOC-MAP: add lines only, never remove.
    Overflow goes to .claude/rules/project-<topic>.md, which MUST start with "paths:" frontmatter naming the files it applies to (a rule file without paths: loads in EVERY session, so it silently breaks the must-read budget; raw https://code.claude.com/docs/en/memory.md). A rule that truly applies everywhere and does not fit is a question for the user with the byte counts, never an unscoped rule file. Design rules go ONLY into design-system.md (decision D8), never into project-*.md.
    Filling the design table (D14): a {{…}} value, or an empty value marked "decide per project", is filled ONLY from THIS project's sources (its tokens file, tailwind config, theme.json, DESIGN-SYSTEM rows, ratified decisions), with Source = path:line; never from the kit's defaults, a skill or another project. A row no source gives stays unfilled: return it in unfilled ("<row id>: <why>"). A kit row that contradicts this project's own source (e.g. "Tools are light-only" in a dark-first project) is a question with both sides, never silently kept or dropped.
@@ -277,7 +280,7 @@ A cell the source does not give (e.g. "Closes when", "Deploy class" of a parked 
 Also append each document line below to "${DOCS}" (a plain report file, not a registry; create it with the line "# Documents onboarding kept in place or swept: path · what it is · extracted? · still authoritative?" when missing), skipping a document whose path already has a line there: ${JSON.stringify(details)}` : ''}
 Rows: ${JSON.stringify(rows)}`,
   { label, phase: phaseName, schema: DISPATCHED, model: M('sonnet'), effort: 'low' })
-  phase('Seed')
+  phase('Seed'); R.lastPhase = 'Seed'
   // Every range condense left out (lives only in the archive now) is named in the plan, so the user sees it and
   // compare does not count it as LOST; the plan's "Kept in place" documents each get their DOC-MAP line.
   const leftOut = condensed.filter((c) => c.r).flatMap((c) => c.r.leftOut.map((x) => ({ job: c.job, ...x })))
@@ -298,7 +301,7 @@ Left out by condense: ${JSON.stringify(leftOut)}`,
   R.planArchived = planned ? { added: planned.added.length, keptInPlace: planned.keptInPlace.length } : { didNotRun: true, leftOut: leftOut.length }
 
   // ── Sweep: extract → quote check per unit (pipeline), merge + dispatch per batch ─────────────────
-  phase('Sweep')
+  phase('Sweep'); R.lastPhase = 'Sweep'
   const TYPES = ['decision', 'client_ask', 'task', 'fact', 'deadline', 'risk', 'question_for_user', 'commitment', 'design_rule', 'contact', 'access_location', 'open_question', 'meeting']
   const ITEM = obj({ n: INT, type: { type: 'string', enum: TYPES }, summary: STR, quote: STR, where: STR, owner: STR, due: STR, dated: STR, confidence: { type: 'string', enum: ['high', 'medium', 'low'] } })
   const EXTRACT = obj({ items: arr(ITEM), dropped: STRS, notCovered: STRS })
@@ -425,7 +428,7 @@ Run on the STAGING copy and report the raw results (do not fix anything):
 4. ${REGTOOL} check > "${WD}/registry-check.txt" (last 30 lines)
 5. sizes (wc -c, wc -l) of AGENTS.md, CLAUDE.md, .claude/rules/design-system.md and every registry in ${REG}/.`,
   { label, phase: 'Check', schema: CHECKED, model: M('sonnet'), effort: 'low' })
-  phase('Check')
+  phase('Check'); R.lastPhase = 'Check'
   let checks = await runChecks('check')
   let repaired = null
   if (checks && checks.lost > 0) {
@@ -443,7 +446,7 @@ Return each restored item as "path:line ← pristine path:line: <text>", and any
   if (!checks) log('!! the check agent did not return: census/compare, doctor and registry check are NOT confirmed')
 
   // ── Verify: fresh agents that did not map or condense ──────────────────────
-  phase('Verify')
+  phase('Verify'); R.lastPhase = 'Verify'
   const VERDICT = obj({
     verdict: { type: 'string', enum: ['problems_found', 'nothing_found'] },
     lost: arr(obj({ what: STR, before: STR, evidence: STR })),
@@ -521,7 +524,11 @@ Then compare with "${REPORTS}/sweep-manifest.md": return found = how many items 
   return R
 }
 
-const RESULT = await main()
+let RESULT
+try { RESULT = await main() } catch (e) {
+  RESULT = { ...R, status: 'stopped', stoppedAt: R.lastPhase || 'start', why: `a step failed and ended the run: ${e && e.message ? e.message : String(e)}. Staging may hold that step's partial changes; relaunch with the same script and resumeFromRunId, or re-stage` }
+  log(`!! ${RESULT.why}`)
+}
 RESULT.agents = { used, max: MAX_AGENTS, notStarted: refused }
 
 // ── Report: finish the plan for the user; approved stays false; the workflow never applies ─────────────

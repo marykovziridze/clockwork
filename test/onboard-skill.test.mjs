@@ -166,7 +166,7 @@ test('SKILL.md and the workflow use only install.mjs, registry.mjs and doctor fl
     for (const m of text.matchAll(/clockwork-doctor\.mjs"([^\n]*)/g)) for (const f of m[1].split(/\s>{1,2}\s|;|`/)[0].matchAll(/--([a-z][a-z-]*)/g)) assert.ok(doc.has(f[1]), `${name}: doctor has no --${f[1]}`);
   }
   // Every other --flag the skill mentions belongs to a known tool, the claude CLI (--add-dir) or the skill itself (--only).
-  const known = new Set([...Object.values(onboardCli().subs).flatMap((s) => [...s]), ...inst, ...regFlags, ...doc, 'add-dir', 'only']);
+  const known = new Set([...Object.values(onboardCli().subs).flatMap((s) => [...s]), ...inst, ...regFlags, ...doc, 'add-dir', 'only', 'staging']); // Fix 19: --staging is the skill's own argument (come back to a run)
   for (const m of SKILL.matchAll(/(?<![\w-])--([a-z][a-z-]*)/g)) assert.ok(known.has(m[1]), `SKILL.md mentions unknown flag --${m[1]}`);
 });
 
@@ -269,9 +269,13 @@ test('plan template: approved: false, the "Archived verbatim" section compare re
   const afterC = census(dir);
   assert.ok(compare(before, afterC, PLAN_TPL).lost.length > 0, 'the bare template accounts for nothing');
   const filled = PLAN_TPL.replace(/(## Archived verbatim\n(?:<!--[\s\S]*?-->\n)?)/, '$1- `docs/old guide.md` → .claude/reports/onboarding-2026-09-30/originals/docs/old guide.md\n');
-  const r = compare(before, afterC, filled);
-  assert.equal(r.lost.length, 0, `named in Archived verbatim → accounted for: ${JSON.stringify(r.lost)}`);
-  assert.ok(r.planned.length > 0);
+  // Fix 19 (F-8): named in the plan but held by no copy is still LOST; named AND copied verbatim is accounted for.
+  assert.equal(compare(before, afterC, filled).lost.length, 3, 'the plan\'s word alone proves nothing');
+  fs.mkdirSync(path.join(dir, '.claude/reports/onboarding-2026-09-30/originals/docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude/reports/onboarding-2026-09-30/originals/docs/old guide.md'), '# Old guide\nRule one stays.\nRule two stays.\n');
+  const r = compare(before, census(dir), filled);
+  assert.equal(r.lost.length, 0, `named in Archived verbatim and copied → accounted for: ${JSON.stringify(r.lost)}`);
+  assert.ok(r.reportOnly.length > 0);
 });
 
 test('mapping.md: a table per case and every source type the contract names', () => {

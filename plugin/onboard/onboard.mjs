@@ -12,6 +12,7 @@
 //   node onboard.mjs compare <before.json> <after.json> [--plan <ONBOARDING-PLAN.md>] [--json]
 //   node onboard.mjs sources <staging> [--json]                         every Source citation resolves to a real line
 //   node onboard.mjs quotes <staging> <items.json> [--json]             each swept item's quote is in its source lines
+//   node onboard.mjs allow <staging> [--json]                           allow rules for the run, so agents do not prompt
 //   node onboard.mjs rebase <staging> <project> [--taken <file,file>] [--json]   take in what changed in the project since stage
 //   node onboard.mjs coverage <staging> [--json]                        every line of the old design file has a destination
 //   node onboard.mjs apply <staging> <project> [--yes] [--allow-live] [--resume] [--json]
@@ -465,6 +466,29 @@ export function quotes(stagingArg, items) {
     found.push({ id: it.id, exact: it.quote });
   }
   return { checked: items.length, found, notFound, notCheckable };
+}
+
+// ── allow: the permission rules one onboarding run needs ─────────────────────
+// In the default permission mode every agent action the rules do not allow asks the user, and a run waits at each
+// prompt (https://code.claude.com/docs/en/workflows: "To avoid prompts on a long run, add the tools the agents need
+// to your allow rules before starting"; rule syntax: https://code.claude.com/docs/en/permissions, read 2026-11-17).
+// These allow only edits inside this staging copy and the kit commands the workflow runs on it: never `apply`,
+// `stage`, `clean` or `rebase`, and nothing in the real project.
+const permPath = (abs) => { const x = abs.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`); return `/${x.startsWith('/') ? x : `/${x}`}`; };
+export function allowRules(stagingArg) {
+  const st = real(path.resolve(stagingArg));
+  if (!exists(path.join(st, MANIFEST))) refuse(`${st} has no ${MANIFEST}; not a staging copy made by "onboard.mjs stage"`);
+  const kit = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const ob = `node "${path.join(kit, 'onboard', 'onboard.mjs')}"`;
+  const rules = [
+    [`Edit(${permPath(st)}/**)`, 'create and edit files inside this staging copy only'],
+    ...['census', 'compare', 'migrate', 'sources', 'quotes', 'coverage'].map((c) => [`Bash(${ob} ${c} *)`, `onboarding's ${c} step (read-only, or writes in staging)`]),
+    [`Bash(node "${path.join(kit, 'install.mjs')}" "${st}" *)`, 'the installer, on this staging copy only'],
+    [`Bash(node "${path.join(st, '.claude', 'hooks', 'clockwork-doctor.mjs')}" *)`, "the staging copy's doctor report"],
+    [`Bash(env -u CLAUDE_PROJECT_DIR CLOCKWORK_ROOT="${st}" node "${path.join(st, '.claude', 'tools', 'registry.mjs')}" *)`, 'registry rows in the staging copy, one at a time'],
+    ...(process.platform === 'darwin' ? [['Bash(textutil -convert txt -stdout *)', 'read .docx/.pages/.rtf as text (macOS)']] : []),
+  ];
+  return { staging: st, rules: rules.map(([rule, why]) => ({ rule, why })) };
 }
 
 // ── estimate: what the onboarding workflow will start, before it starts ─────
@@ -1003,7 +1027,10 @@ export function compare(before, after, planText = null) {
       const newCopies = aRows.filter((r) => !before.files[r.file]);
       const where = `${b.rows[0].file}:${b.rows[0].line}`;
       if (bLive.length) {
-        if (planIds.has(k)) planned.push({ type: 'id-row', id: k, where, text: `${k}: its only row after is in ${aRows[0]?.file || 'nothing'} (the plan names it under Archived verbatim)` });
+        // The plan names it, but that counts only while a copy still holds its row (F-8: an agent-written plan line is
+        // not proof by itself).
+        if (planIds.has(k) && aRows.length) planned.push({ type: 'id-row', id: k, where, text: `${k}: its only row after is in ${aRows[0].file} (the plan names it under Archived verbatim)` });
+        else if (planIds.has(k)) lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); the plan names it under Archived verbatim, but no copy holds it` });
         else if (newCopies.length || aRows.length) lost.push({ type: 'id-not-live', id: k, where, to: `${aRows[0].file}:${aRows[0].line}`, text: `${k} had a live row (${where}); after, its only row is in ${aRows[0].file}:${aRows[0].line}, which no agent reads — NOT LIVE ANY MORE` });
         else lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); no row after` });
       } else if (!aRows.length) lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); no row after` });
@@ -1041,7 +1068,9 @@ export function compare(before, after, planText = null) {
   const archived = (f, ln, h, prev) => {
     const hit = copyOf(f, h);
     if (hit && /(^|\/)migrate-originals\.md$/.test(hit.f)) { migrated.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); return; }
-    if (inPlan(f, ln)) { (hit ? reportOnly : planned).push({ type: 'line', where: `${f}:${ln}`, ...(hit ? { to: `${hit.f}:${hit.ln}` } : {}), text: prev }); return; }
+    // Named by the plan AND held verbatim by a copy made during onboarding: accounted for. Named but held by no copy:
+    // LOST (cross-check F-8: the plan is written by agents, so its word alone proves nothing).
+    if (inPlan(f, ln)) { if (hit) reportOnly.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); else lost.push({ type: 'line-plan-no-copy', where: `${f}:${ln}`, text: `${prev} (the plan names it under Archived verbatim, but no copy holds it)` }); return; }
     if (hit) { lost.push({ type: 'line-archive-only', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); return; }
     lost.push({ type: 'line', where: `${f}:${ln}`, text: prev });
   };
@@ -1074,13 +1103,12 @@ export function compare(before, after, planText = null) {
         const hit = copyOf(f, h);
         if (hit) { backupOnly.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); continue; }
         if (!isCopyIn(before, f) && anyAfter.has(h)) continue; // an old backup or report still has it
-        if (inPlan(f, ln)) { planned.push({ type: 'line', where: `${f}:${ln}`, text: prev }); continue; }
-        lost.push({ type: 'line', where: `${f}:${ln}`, text: prev });
+        lost.push(inPlan(f, ln) ? { type: 'line-plan-no-copy', where: `${f}:${ln}`, text: `${prev} (the plan names it, but no copy holds it)` } : { type: 'line', where: `${f}:${ln}`, text: prev });
       }
     }
     if (x.binary && !after.files[f]) {
       const same = Object.entries(after.files).some(([g, y]) => y.binary && y.bytes === x.bytes && path.posix.basename(g) === path.posix.basename(f));
-      if (!same && !acc.some((a) => a.file === f)) lost.push({ type: 'file', where: f, text: `document ${f} (${kb(x.bytes)}) is gone` });
+      if (!same) lost.push({ type: 'file', where: f, text: `document ${f} (${kb(x.bytes)}) is gone${acc.some((a) => a.file === f) ? ' (the plan names it, but no copy of it exists)' : ''}` });
     }
   }
   const archiveOnlyLines = reportOnly.length + lost.filter((x) => x.type === 'line-archive-only').length;
@@ -1388,7 +1416,19 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
   if (mainOf) refuse(`${proj} is a linked git worktree of ${mainOf}; registry.mjs would refuse to run here. Onboard the main checkout (${mainOf}) instead. Nothing written.`);
   const planPath = path.join(st, PLAN);
   const planText = exists(planPath) ? readText(planPath) : null;
-  if (!yes && !approved(planText)) refuse(`${planText === null ? `no ${PLAN} in the staging folder` : `${PLAN} does not say "approved: true"`}; the user approves the plan first (or pass --yes when they say so in this session). Nothing written.`);
+  if (planText === null) refuse(`no ${PLAN} in the staging folder; apply needs the plan the user read, --yes included. Nothing written.`);
+  if (!yes && !approved(planText)) refuse(`${PLAN} does not say "approved: true"; the user approves the plan first (or pass --yes when they say so in this session). Nothing written.`);
+  // The proof is re-run here, not taken from the session's word (cross-check F-9: apply --yes wrote a project that
+  // compare had just called LOST). census-before.json is the census of the fresh copy (skill step 4).
+  {
+    const cbPath = path.join(st, WORKDIR, 'census-before.json');
+    let before = null;
+    try { before = JSON.parse(readText(cbPath)); } catch { /* checked below */ }
+    if (!before || before.version !== 1 || !before.files) refuse(`${path.relative(st, cbPath)} is missing or not a census: run onboard.mjs census on the fresh staging copy (skill step 4) before anything changes it, or re-stage. Nothing written.`);
+    const cmp = compare(before, census(st), planText);
+    if (cmp.lost.length) refuse(`compare finds ${cmp.lost.length} item(s) LOST (${cmp.lost.slice(0, 3).map((x) => x.where || x.id).join(', ')}${cmp.lost.length > 3 ? ' …' : ''}): run onboard.mjs compare and fix staging first. Nothing written.`);
+    say.push(`compare re-run before writing: nothing lost (${cmp.reportOnly.length} line(s) only in the onboarding archive, named by the plan)`);
+  }
   // Every line of the old design file needs a destination before anything is written (no side-by-side for the user).
   const cov = designCoverage(st);
   if (cov.cannotRun) refuse(`design coverage could not run: ${cov.cannotRun}. Nothing written.`);
@@ -2004,6 +2044,12 @@ function main(argv) {
       if (a.json) json(r); else printCompare(r);
       if (r.lost.length) { process.exitCode = 1; return { err: `${r.lost.length} item(s) LOST` }; }
       return `nothing lost (${r.counts.archiveOnlyLines} line(s) only in the onboarding archive, all named by the plan · ${r.backupOnly.length} only in backups · ${r.planned.length} by the plan)`;
+    }
+    case 'allow': {
+      if (!a._[0]) refuse('usage: allow <staging> [--json]');
+      const r = allowRules(a._[0]);
+      if (a.json) json(r); else for (const x of r.rules) out(`ALLOW ${x.rule}    · ${x.why}`);
+      return `allow: ${r.rules.length} rule(s) for this run. Add them with /permissions (Allow, user settings, so the project is not written) before the workflow; remove them after apply. Nothing here allows apply or a write in the real project`;
     }
     case 'quotes': {
       if (a._.length < 2) refuse('usage: quotes <staging> <items.json> [--json]');
