@@ -355,7 +355,8 @@ function globalSkill(apply) {
   const skill = want.get('SKILL.md').toString('utf8');
   const recorded = /KIT="\$\{CLOCKWORK_KIT:-([^}"]+)\}"/.exec(skill)?.[1];
   if (!recorded) fail(`onboard/SKILL.md has no KIT="\${CLOCKWORK_KIT:-…}" line, so the copy could not find the kit; nothing written`);
-  want.set('SKILL.md', Buffer.from(skill.split(recorded).join(KIT)));
+  // Its step 0 compares this stamp with "$KIT/VERSION", so a copy older than its kit says so (E-24).
+  want.set('SKILL.md', Buffer.from(skill.split(recorded).join(KIT).replaceAll('0.0.0-unstamped', version)));
   const stamp = { skill: 'clockwork-onboard', clockworkVersion: version, kit: KIT, installedAt: new Date().toISOString(), files: Object.fromEntries([...want].map(([r, b]) => [r, sha(b)])) };
   // Up to date = same files, same bytes, same kit and version (the date does not count).
   let current = false, had = [];

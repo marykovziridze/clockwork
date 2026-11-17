@@ -395,6 +395,7 @@ test('--global-skill copies the onboarding skill into ~/.claude/skills with the 
   const skill = read(path.join(dest, 'SKILL.md'));
   assert.ok(skill.includes(`KIT="\${CLOCKWORK_KIT:-${k}}"`), 'the copy records this kit as its default');
   assert.ok(!skill.includes('/path/to/clockwork}'), 'the source default is replaced everywhere');
+  assert.ok(skill.includes(`cat "$KIT/VERSION"\` prints \`${read(path.join(REAL, 'VERSION')).trim()}\``) && !skill.includes('0.0.0-unstamped'), 'Fix 6 (E-24): the copy carries its version, which step 0 compares with the kit\'s');
   const stamp = JSON.parse(read(path.join(dest, 'clockwork-kit.json')));
   assert.equal(stamp.clockworkVersion, read(path.join(REAL, 'VERSION')).trim()); assert.equal(stamp.kit, k);
   // the skill's own shell line finds the kit: the recorded path, or $CLOCKWORK_KIT when set

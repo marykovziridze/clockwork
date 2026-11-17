@@ -79,3 +79,25 @@ test('claude plugin validate passes: the plugin with --profile directory --stric
     assert.match(r.stdout, /Validation passed/);
   }
 });
+
+test('Fix 6: the plugin carries /clockwork-sessions:upgrade, generated from onboard/upgrade-skill.md, that runs this copy\'s installer', () => {
+  const s = read('plugin/skills/upgrade/SKILL.md');
+  assert.match(s, /^name: upgrade$/m);
+  assert.match(s, /^disable-model-invocation: true$/m, 'only the user starts it');
+  assert.doesNotMatch(s, /\/path\/to\/clockwork|\/clockwork-upgrade\b|\/clockwork-onboard\b/);
+  assert.equal((s.match(/KIT="\$\{CLOCKWORK_KIT:-\$\{CLAUDE_PLUGIN_ROOT\}\}"/g) || []).length, 3, 'every block finds the installer in the plugin folder');
+  // Every installer flag the skill names exists, and the steps run plan, apply and removal.
+  const usage = /const USAGE = '([^']+)'/.exec(read('plugin/install.mjs'))[1];
+  for (const m of s.matchAll(/(?<![\w-])--([a-z][a-z-]*)/g)) assert.ok(usage.includes(`--${m[1]}`), `install.mjs has no --${m[1]}`);
+  for (const cmd of [/install\.mjs" "<project>"\n/, /install\.mjs" "<project>" --apply/, /install\.mjs" "<project>" --remove\n/]) assert.match(s, cmd);
+  assert.ok(s.indexOf('--apply') > s.indexOf('end your turn'), 'apply comes after the stop');
+});
+
+test('Fix 6: the onboarding skill carries its version and finds mapping.md in the plugin (E-24, E-16)', () => {
+  const src = read('plugin/onboard/SKILL.md'), s = read('plugin/skills/onboard/SKILL.md');
+  assert.equal((src.match(/0\.0\.0-unstamped/g) || []).length, 1, 'the source holds the version mark once');
+  assert.match(s, new RegExp(`cat "\\$KIT/VERSION"\` prints \`${read('plugin/VERSION').trim().replace(/\./g, '\\.')}\``), 'the plugin copy compares the kit with its own version');
+  for (const m of s.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/(onboard\/[\w.-]+)/g)) assert.ok(fs.existsSync(path.join(PLUGIN, m[1])), `${m[1]} is in the plugin`);
+  assert.doesNotMatch(s.replace(/\$\{CLAUDE_PLUGIN_ROOT\}\/onboard\/(mapping|plan-template)\.md/g, ''), /(?<![/\w])mapping\.md/, 'no bare mapping.md: the skill folder has only SKILL.md');
+  assert.equal(pluginSkill('KIT="${CLOCKWORK_KIT:-/path/to/clockwork}" 0.0.0-unstamped /clockwork-upgrade', '9.9.9'), 'KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}" 9.9.9 /clockwork-sessions:upgrade');
+});

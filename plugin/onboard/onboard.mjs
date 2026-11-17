@@ -424,6 +424,15 @@ function gitRefCopies(absGitDir) {
   return out;
 }
 
+// The Clockwork version a project runs (its install record, else clockwork.json) and the version of this kit, so a
+// re-run of onboarding on an installed project can say the project is behind and offer the upgrade (E-2, F-4).
+function installedVersions(root) {
+  const j = (rel) => { try { return JSON.parse(readText(path.join(root, rel))); } catch { return null; } };
+  let kitVersion = null;
+  try { kitVersion = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'VERSION'), 'utf8').trim() || null; } catch { /* no VERSION beside the kit */ }
+  const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
+  return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion) };
+}
 export function discover(projectArg) {
   const root = real(path.resolve(projectArg));
   if (!exists(root) || !fs.statSync(root).isDirectory()) refuse(`project folder does not exist: ${root}`);
@@ -562,6 +571,8 @@ export function discover(projectArg) {
   const subRepos = gitInfo.filter((g) => g.isRepo && g.dir && g.dir !== '.').map((g) => g.dir);
   const warnings = [];
   if (offloaded.length) warnings.push(`${offloaded.length} file(s) are offloaded by iCloud and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
+  const ver = installedVersions(root);
+  if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);
   if (live.checked && live.sessions.length) warnings.push(`${live.sessions.length} other Claude session(s) are live in the project: files will keep changing while onboarding runs (then: rebase before apply)`);
   if (recent.length) warnings.push(`${recent.length} file(s) changed in the last hour (newest: ${recent.slice(0, 3).map((f) => f.rel).join(', ')})`);
   if (registryFolders.length > 1) warnings.push(`registries sit in ${registryFolders.length} folders (${registryFolders.map((x) => `${x.dir}: ${x.files.join(', ')}`).join(' · ')}); registry.mjs reaches only one — the plan must ask which`);
@@ -569,7 +580,7 @@ export function discover(projectArg) {
   if ((!rootRepo || !rootRepo.isRepo) && subRepos.length) warnings.push(`the project root is not a git repository; code is in ${subRepos.join(', ')}. Worktrees are made from that repo, so a root .worktreeinclude is never read — the plan must ask`);
   return {
     project: root, slug: slugOf(root), case: kase, mode: v2 ? 'sweep' : 'full', caseReasons: reasons,
-    clockwork: { v2, v1Doctors: doctors },
+    clockwork: { v2, v1Doctors: doctors, ...ver },
     stack: { guess: main.stack, detail: main.detail, why: main.why, from: main.dir, all: stacks },
     git: gitInfo,
     docs: docs.sort((a, b) => b.bytes - a.bytes), docsTotalBytes: docs.reduce((n, d) => n + d.bytes, 0),
