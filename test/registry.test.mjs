@@ -734,3 +734,20 @@ test('compact keeps every date the doctor reads: BUILT age, a BUILT row whose on
   assert.equal(rowOf(root, 'T-3'), `| T-3 | c | ⬜ OPEN · ask: due 2026-09-20 for the launch, ${note} · history reports/T-3-history.md |`);
   assert.equal(doctor(), before, 'the doctor reads the same ages, due dates and undated counts after compact');
 });
+
+// verify-g2 N14: compact on a CRLF registry writes a history file with one kind of line ending (CRLF, like the registry).
+test('N14: compact on a CRLF registry writes a pure CRLF history file and keeps the registry CRLF', () => {
+  const status = `🔧 BUILT round 3 abc1234 · ${LONG[0]} · opened 2026-10-01 · ${LONG[1]} · ${LONG[2]}`;
+  const root = project({ rows: ['| T-1 | first | ⬜ OPEN |', `| T-2 | second | closes when x | ${status} |`] });
+  fs.writeFileSync(tasks(root), fs.readFileSync(tasks(root), 'utf8').replace(/\r?\n/g, '\r\n'));
+  const r = run(root, ['compact', 'T-2']);
+  assert.equal(r.code, 0, r.out);
+  const h = fs.readFileSync(hist(root, 'T-2'), 'utf8');
+  assert.equal(h.split('\r\n').length, h.split('\n').length, 'every line ends in CRLF');
+  assert.ok(h.includes(`${LONG[0]}\r\n${LONG[1]}\r\n${LONG[2]}\r\n`));
+  const t = fs.readFileSync(tasks(root), 'utf8');
+  assert.equal(t.split('\r\n').length, t.split('\n').length, 'the registry stays CRLF');
+  // A second compaction appends to the CRLF history and keeps it pure.
+  const r2 = run(root, ['append', 'T-2', `${LONG[1]} again`]);
+  if (r2.code === 0) { run(root, ['compact', 'T-2']); const h2 = fs.readFileSync(hist(root, 'T-2'), 'utf8'); assert.ok(h2.startsWith(h)); assert.equal(h2.split('\r\n').length, h2.split('\n').length); }
+});
