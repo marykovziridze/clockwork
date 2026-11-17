@@ -24,7 +24,7 @@ Each part below exists because something went wrong in a real project. Lesson ID
 
 **prompt-intake hook and intake skill.** v1 asked, in prose, for pasted client material to be logged. It did not happen. Now a hook spots a paste and the skill saves the raw source once, pulls quote-backed items, and routes each to a row. L139-L145, L18.
 
-**verify-task skill, verifier and checker agents, measure.js.** Builders' screenshots and "done" claims were often wrong, so closure needs a fresh verifier. It checks the browser is really showing the page, runs a check that can fail, and reads rendered values, never class names. L37, L39, L54, L55, L56, L59, L60, L63.
+**verify-task skill, verifier agent, measure.js.** Builders' screenshots and "done" claims were often wrong, so closure needs a fresh verifier. It checks the browser is really showing the page, runs a check that can fail, and reads rendered values, never class names. L37, L39, L54, L55, L56, L59, L60, L63.
 
 **design-system.md as a table.** v1 appended every ruling, so files grew to 45-260 KB, one rule written four times. A table of current rules, each with a number and a method, is rewritten in place. L80, L81, L88, L94. P1 and P2 are two live projects, not named. Project rows ship no spacing numbers (tokens are per project); where the author's design standards and P1/P2 disagree (hover, backplates, OKLCH vs hex) the row says "decide per project" (D14). BAN-1 bans pills and glass unless a row allows it. 2026-10-01, blank is not skip: sourced Baseline floors (M3, WCAG, Apple HIG, installed design skills) hold each unfilled row they back, so a page with no padding cannot pass. Budget 16 KB (project 20/28 KB): loads only for UI files.
 

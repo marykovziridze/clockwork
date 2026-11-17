@@ -67,7 +67,7 @@ test('item.schema.json accepts well-formed items and rejects bad ones', () => {
 test('the workflow embeds exactly the item shape of item.schema.json', async () => {
   let seen;
   const agent = async (p, o) => { seen = seen || o.schema; return null; };
-  await runWorkflow({ sources: [{ source: 's.md', chunks: [{ label: 'chunk-1', startLine: 8, endLine: 20 }] }], maxAgents: 6 }, agent);
+  await runWorkflow({ sources: [{ source: 's.md', chunks: [{ label: 'chunk-1', startLine: 8, endLine: 20, text: 'x' }] }], maxAgents: 4 }, agent);
   const wfItem = seen.properties.items.items; const sItem = schema.$defs.item;
   assert.deepEqual([...wfItem.required].sort(), [...sItem.required].sort());
   assert.deepEqual(Object.keys(wfItem.properties).sort(), Object.keys(sItem.properties).sort());
@@ -130,7 +130,7 @@ test('a project routing.md from before 2.2.0 (type question_for_<name>) still ro
   assert.equal(routes.question_for_user.file, 'reply');
 });
 
-test('budgets and frontmatter: SKILL ≤ 10 KB model-invocable, extractor ≤ 5 KB read-only on sonnet', () => {
+test('budgets and frontmatter: SKILL ≤ 10 KB model-invocable, extractor ≤ 5 KB with no file tools on sonnet (Fix 21), intake-checker read-only', () => {
   const skill = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
   assert.ok(Buffer.byteLength(skill) <= 10240);
   const fm = /^---\n([\s\S]*?)\n---/.exec(skill)[1];
@@ -142,7 +142,13 @@ test('budgets and frontmatter: SKILL ≤ 10 KB model-invocable, extractor ≤ 5 
   const ag = fs.readFileSync(path.join(TPL, 'claude', 'agents', 'extractor.md'), 'utf8');
   assert.ok(Buffer.byteLength(ag) <= 5120);
   assert.match(ag, /^model: sonnet\b/m);
-  assert.match(ag, /^tools: Read, Grep, Glob$/m);
+  // Fix 21 (D-6): the agent that reads untrusted text has no tool that reads a file, runs a command or reaches the web.
+  assert.doesNotMatch(ag, /^tools:/m);
+  const denied = /^disallowedTools: (.*)$/m.exec(ag)[1].split(/,\s*/);
+  for (const t of ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Skill', 'mcp__*']) assert.ok(denied.includes(t), `extractor denies ${t}`);
+  const ck = fs.readFileSync(path.join(TPL, 'claude', 'agents', 'intake-checker.md'), 'utf8');
+  assert.match(ck, /^tools: Read, Grep, Glob$/m);
+  assert.match(ck, /^model: sonnet\b/m);
 });
 
 test('the idempotency hash ignores whitespace and paste tags, not words', () => {
@@ -315,32 +321,38 @@ test('workflow meta is a pure literal and the body uses no forbidden APIs', () =
   assert.doesNotMatch(WF, /model: '/, 'model comes from the extractor agent file, not the script');
 });
 
-test('workflow: dedupes chunk overlaps, applies quote fixes and conflicts, reports dead agents', async () => {
+test('workflow: dedupes chunk overlaps, checks quotes in code against the chunk text, applies conflicts, reports dead agents (Fix 21)', async () => {
   const q1 = 'Can you add a Dutch version of the contact form?';
-  const calls = [];
+  const calls = [], prompts = [];
   const agent = async (prompt, o) => {
-    calls.push(o);
+    calls.push(o); prompts.push({ label: o.label, prompt });
     if (o.label.endsWith(':chunk-3') && o.label.startsWith('extract-')) return null; // an extractor died
     if (o.label.startsWith('extract-')) return { coverage: { speakers: ['Anna Visser'], attachments: [], pages: [], lines: '' }, not_covered: [],
-      items: [item({ n: 1, type: 'client_ask', quote: q1.replace('Dutch', ' Dutch ') })] };
-    if (o.label.startsWith('quotes-')) return { checks: JSON.parse(prompt.slice(prompt.lastIndexOf('\n[') + 1)).map((c) => ({ n: c.n, found: true, exact_quote: c.quote.replace(/\s+/g, ' ').trim() })) };
+      items: [item({ n: 1, type: 'client_ask', quote: q1.replace('Dutch', ' Dutch ') }), item({ n: 2, type: 'task', summary: 'invented', quote: 'nobody said this sentence at all' })] };
     if (o.label.startsWith('critic-') && o.label.endsWith(':chunk-1')) return { missed: [item({ n: 2, type: 'risk', quote: 'the photographer has not delivered the product shots yet' })], gaps: ['no attachments seen'] };
     if (o.label.startsWith('critic-')) return { missed: [], gaps: [] };
     if (o.label.startsWith('conflicts-')) return { updates: [{ n: 1, conflicts: [{ with: 'CD-2', detail: 'form EN only' }], new_scope: false }], not_checked: ['signed quote not found'] };
     throw new Error('unexpected ' + o.label);
   };
-  const chunks = [1, 2, 3].map((i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12 }));
-  const out = await runWorkflow({ sources: [{ source: 'PM/meetings/29 Sep 26 - X/source.md', chunks }], date: '2026-09-29', maxAgents: 14 }, agent);
+  const text = `Anna Visser   10:02\n${q1}\nAnna Visser   10:04\nAlso, the photographer has not delivered the product shots yet.\n`;
+  const chunks = [1, 2, 3].map((i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12, text }));
+  const out = await runWorkflow({ sources: [{ source: 'PM/meetings/29 Sep 26 - X/source.md', header: 'Caveat: paraphrase, not transcript.', chunks }], date: '2026-09-29', maxAgents: 8 }, agent);
   const ex = out.extractions[0];
-  assert.equal(ex.items.length, 2, 'the same quote from two overlapping chunks is kept once');
-  assert.equal(ex.items[0].quote, q1);
+  assert.equal(ex.items.length, 2, 'the same quote from two overlapping chunks is kept once; the invented one is dropped');
+  assert.equal(ex.items[0].quote.replace(/\s+/g, ' ').trim(), q1);
+  assert.ok(ex.not_covered.some((x) => /quote not found in the source text, item dropped: "invented"/.test(x)), 'a quote not in the chunk text is dropped and named');
+  assert.ok(!calls.some((c) => c.label.startsWith('quotes-')), 'no quote-check agent: code checks the quotes');
+  const exPrompt = prompts.find((p) => p.label.startsWith('extract-')).prompt;
+  assert.ok(exPrompt.includes(q1) && /<<<SOURCE TEXT/.test(exPrompt) && /paraphrase, not transcript/.test(exPrompt), 'the extractor gets the chunk text and the header in its prompt');
+  assert.doesNotMatch(exPrompt, /Read tool/);
   assert.deepEqual(ex.items[0].conflicts, [{ with: 'CD-2', detail: 'form EN only' }]);
   assert.deepEqual(ex.items.map((i) => i.n), [1, 2]);
   assert.equal(out.complete, false);
   assert.ok(ex.not_covered.some((x) => /lines 30-42: extractor died, NOT extracted/.test(x)));
   assert.ok(ex.not_covered.some((x) => /signed quote not found/.test(x)));
   assert.deepEqual(lib.validate(schema, ex), [], 'the workflow output is a valid items.json');
-  assert.ok(calls.every((c) => c.agentType === 'extractor'));
+  assert.ok(calls.filter((c) => !c.label.startsWith('conflicts-')).every((c) => c.agentType === 'extractor'));
+  assert.ok(calls.filter((c) => c.label.startsWith('conflicts-')).every((c) => c.agentType === 'intake-checker'), 'only the contradiction check reads files');
   await assert.rejects(() => runWorkflow({}, agent), /needs args\.sources/);
 });
 
@@ -419,5 +431,30 @@ test('offloaded files (faked): start/hash refuse with the download message; an o
     assert.equal(r.code, 0, r.out + r.err);
     assert.ok(r.err.includes(`NOTE ${off(saved)}`), r.err);
     assert.doesNotThrow(() => JSON.parse(r.out.trim().split('\n')[0]), 'stdout line 1 stays the JSON');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Fix 21: the workflow\'s quote normalisation agrees with intake.mjs quoteFound', async () => {
+  const src = WF.slice(WF.indexOf('const normQuote ='), WF.indexOf('\n', WF.indexOf('.replace(/…/g', WF.indexOf('const normQuote ='))));
+  const normQuote = new Function(`${src}; return normQuote`)();
+  const body = 'Anna:  “We’ll ship\u00a0it — next  week…”\n\u200bOK.';
+  for (const q of ['"We\'ll ship it - next week..."', 'We’ll ship it — next week', 'ship it - next', 'we will ship it', 'short']) {
+    const wf = normQuote(q).length >= 8 && normQuote(body).includes(normQuote(q));
+    assert.equal(wf, lib.quoteFound(body, q).ok, q);
+  }
+});
+
+test('Fix 21: intake.mjs agents gives every chunk its text and the source header, so the extractor needs no file tools', () => {
+  const root = tmpProject();
+  try {
+    const inc = path.join(root, 'incoming.md'); fs.writeFileSync(inc, TRANSCRIPT);
+    const info = JSON.parse(run(root, ['start', '--file', 'incoming.md', '--date', '2026-09-29', '--topic', 'Text', '--kind', 'recap']).out.trim().split('\n')[0]);
+    const r = run(root, ['agents', info.source]);
+    assert.equal(r.code, 0, r.out);
+    const [run1] = JSON.parse(r.out.split('\n')[0]);
+    const src = fs.readFileSync(path.join(root, info.source), 'utf8').split('\n');
+    for (const c of run1.sources[0].chunks) assert.equal(c.text, src.slice(c.startLine - 1, c.endLine).join('\n'));
+    assert.match(run1.sources[0].header, /paraphrase, not transcript/);
+    assert.match(r.out, /^PLAN run 1 of 1: \d+ chunk\(s\) of 1 source\(s\), at most \d+ agents/m);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -99,7 +99,8 @@ const HAPPY = {
   'install+migrate': { installExit: 0, installLast: 'OK applied 40 change(s)', migrateExit: 0, migrateLast: 'OK migrate 0 change(s)', stopped: false },
   extract: { items: [{ n: 1, type: 'task', summary: 'Do x', quote: 'we will do x', where: 'line 3', owner: '', due: '', dated: '', confidence: 'high' }, { n: 2, type: 'fact', summary: 'Y', quote: 'made up', where: 'line 9', owner: '', due: '', dated: '', confidence: 'low' }] },
   quotes: { checks: [{ n: 1, found: true, exact: 'we will do x' }, { n: 2, found: false, exact: '' }] },
-  merge: { items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: 'done|tbd|PM/notes 1.md line 3', status: '⬜ OPEN', supersededBy: '' }] },
+  // Fix 21: the merge agent runs onboard.mjs quotes on the batch's items first and reports how many it checked.
+  merge: (base, prompt) => { const m = /FIRST, the quote check[^\n]*\n(\[[^\n]*\])\n/.exec(prompt); return { ...base, ...{ items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: 'done|tbd|PM/notes 1.md line 3', status: '⬜ OPEN', supersededBy: '' }] }, quoteCheck: { checked: m ? JSON.parse(m[1]).length : 0, notFound: [] } }; },
   dispatch: { minted: [{ key: 'k1', id: 'T-1', file: 'TASKS.md' }] },
   check: { lost: 0, doctorExit: 0, registryCheckExit: 0 },
   verifier: { verdict: 'nothing_found' },
@@ -206,11 +207,15 @@ test('workflow: a full stubbed run uses the right models, guards every prompt an
   assert.match(inst, /install\.mjs" "\/Users\/x\/dev\/\.clockwork-onboard\/demo-project-20260930-1200" --project "Demo" --stack nextjs\s+\(dry run\)/);
   assert.match(inst, /--apply/);
   assert.match(inst, /migrate "\/Users\/x\/dev[^"]*" --dry-run --reports-dir "\.claude\/reports\/onboarding-2026-09-30"/);
-  // a quote the checker could not find is reported, not silently dropped
+  // Fix 21 (F-15): no quote-check agent for text units; the merge agent runs onboard.mjs quotes on the batch first
+  assert.equal(by(/^quotes-/).length, 0, 'no quote-check agent per unit');
+  const merge1 = by(/^merge-1$/)[0].prompt;
+  assert.match(merge1, /onboard\.mjs" quotes "\/Users\/x\/dev\/[^"]*" "[^"]*\/quotes-batch-1\.json" --json/);
+  assert.equal(JSON.parse(/FIRST, the quote check[^\n]*\n(\[[^\n]*\])\n/.exec(merge1)[1]).length, 6, 'every extracted item of the batch is checked in code');
   const report = by(/^report$/)[0].prompt;
   const data = JSON.parse(report.slice(report.indexOf('DATA: ') + 6));
   assert.equal(data.status, 'staged-for-review');
-  assert.ok(data.sweep.dropped.some((d) => /quote not found/.test(d)), 'failed quotes are listed as dropped');
+  assert.match(calls.filter((c) => /^dispatch-/.test(c.label) && c.phase === 'Sweep').map((c) => c.prompt).join('\n'), /"key":"k1"/, 'a checked batch is dispatched');
   assert.equal(data.sweep.units, 3);
   assert.match(report, /approved: false/);
   assert.ok(logs.some((l) => /^STOP\. Nothing was applied/.test(l)), 'last log line tells the session to stop');
@@ -366,13 +371,19 @@ test('workflow: the design table is filled from this project only; unfilled rows
   assert.match(calls.find((c) => c.label === 'seed-rows').prompt, /is "not set", never an invented value/);
 });
 
-test('workflow: an item whose quote was never checked is dropped and listed, never written', async () => {
-  const { calls } = await simulate(ARGS, { ...HAPPY, quotes: () => null });
+test('workflow: an item whose quote was never checked is never written (Fix 21: a merge without the code check writes nothing; a PDF unit whose quote agent died is dropped)', async () => {
+  const { calls, logs } = await simulate(ARGS, { ...HAPPY, merge: (base) => ({ ...base, items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: '', status: '', supersededBy: '' }], quoteCheck: { checked: 0, notFound: [] } }) });
+  assert.ok(logs.some((l) => /quote check did not run on all 6 item\(s\); nothing from this batch is written/.test(l)));
   const report = calls.find((c) => c.label === 'report').prompt;
   const data = JSON.parse(report.slice(report.indexOf('DATA: ') + 6));
-  assert.ok(data.sweep.dropped.some((x) => /quote NOT CHECKED/.test(x)), data.sweep.dropped.join('\n'));
-  const merge = calls.find((c) => c.label === 'merge-1');
-  assert.ok(!merge, 'nothing unchecked reaches the merge step');
+  const disp = calls.filter((c) => /^dispatch-/.test(c.label) && c.phase === 'Sweep').map((c) => c.prompt).join('\n');
+  assert.doesNotMatch(disp, /"key":"k1"/, 'the unchecked batch\'s rows are not dispatched');
+  assert.ok(data.sweep.batches >= 1 && data.sweep.contradictions !== undefined);
+  const pdfInv = { ...HAPPY.inventory, sources: [{ path: 'docs/deck.pdf', bytes: 9000, lens: 'comms', reader: 'pdf', textPath: 'docs/deck.pdf', units: [{ label: '1', from: 1, to: 10 }], registeredInV1DocMap: false, sweep: true, why: '' }] };
+  const pdf = await simulate(ARGS, { ...HAPPY, inventory: pdfInv, map: { ...HAPPY.map, sweepSources: ['docs/deck.pdf'] }, quotes: () => null });
+  const pdata = JSON.parse(pdf.calls.find((c) => c.label === 'report').prompt.split('DATA: ')[1]);
+  assert.ok(pdata.sweep.dropped.some((x) => /quote NOT CHECKED/.test(x)), 'a PDF unit still gets a quote agent; when it dies, nothing unchecked is written');
+  assert.ok(!pdf.calls.find((c) => c.label === 'merge-1'), 'nothing unchecked reaches the merge step');
   assert.match(calls.find((c) => c.label === 'sweep-checker').prompt, /every path under the plan's "## Kept in place"/);
 });
 

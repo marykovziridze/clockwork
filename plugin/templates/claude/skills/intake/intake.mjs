@@ -129,11 +129,11 @@ export function chunkLines(text, max = 8000) {
   return out;
 }
 
-// Hard maxima of one intake workflow run. workflows/intake.js holds the same numbers (test/intake.test.mjs checks
-// they match): extract + quote check + critic + quote check of the critic's finds per chunk, and at most two
-// contradiction-check agents per source. 8 x 4 + 4 x 2 = 40 agents at most, far under the runtime's 1,000
+// Hard maxima of one intake workflow run. workflows/intake.js holds the same numbers (a test checks they match): an
+// extractor and a critic per chunk (quotes are checked in code), and at most two contradiction-check agents per
+// source. 8 x 2 + 4 x 2 = 24 agents at most, under the 25 that Claude Code flags as large and far under its 1,000
 // (https://code.claude.com/docs/en/workflows "Behavior and limits", read 2026-11-17).
-export const RUN_MAX = { chunks: 8, sources: 4, perChunk: 4, conflictsPerSource: 2 };
+export const RUN_MAX = { chunks: 8, sources: 4, perChunk: 2, conflictsPerSource: 2 };
 export const TOKENS_PER_AGENT = 50_000; // assumption, not measured: shown as an estimate, never as a price
 // The model an agent file pins (`model:` in its frontmatter); null = inherit = the session's model.
 export function agentModelOf(file) {
@@ -152,13 +152,15 @@ export function planRuns(sources, model = null) {
       let e = cur.sources.find((x) => x.source === s.source);
       if (!e) { e = { source: s.source, chunks: [] }; cur.sources.push(e); }
       e.chunks.push(c); cur.chunks++;
+      if (s.header !== undefined) e.header = s.header;
     }
   }
   const who = model ? `on ${model} (the extractor agent's model)` : "on the session's model (the extractor agent sets none)";
   return runs.map((r, i) => {
     const maxAgents = r.chunks * RUN_MAX.perChunk + r.sources.length * RUN_MAX.conflictsPerSource;
+    const textBytes = r.sources.reduce((n, s) => n + s.chunks.reduce((m, c) => m + Buffer.byteLength(c.text || ''), 0), 0);
     return { sources: r.sources, maxAgents,
-      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(maxAgents * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)` };
+      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(maxAgents * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)${textBytes ? `, plus about ${Math.ceil(textBytes / 4000)}k tokens this session writes to pass the source text in` : ''}` };
   });
 }
 
@@ -361,7 +363,12 @@ const CMD = {
   agents(a) {
     const files = a._.slice(1);
     if (!files.length) refuse('usage: agents <source.md> [<source.md> …]');
-    const runs = planRuns(files.map((f) => ({ source: f, chunks: chunkLines(readUtf8(f), Number(a.max) || 8000) })), agentModelOf(path.join(HERE, '..', '..', 'agents', 'extractor.md')));
+    // Each chunk carries its text: the extractor has no file tools and reads only its brief (cross-check D-6).
+    const runs = planRuns(files.map((f) => {
+      const text = readUtf8(f), lines = text.split('\n');
+      return { source: f, header: splitSource(text).header.replace(MARKER, '').trim(),
+        chunks: chunkLines(text, Number(a.max) || 8000).map((c) => ({ ...c, text: lines.slice(c.startLine - 1, c.endLine).join('\n') })) };
+    }), agentModelOf(path.join(HERE, '..', '..', 'agents', 'extractor.md')));
     say(JSON.stringify(runs.map((r) => ({ sources: r.sources, maxAgents: r.maxAgents }))));
     for (const r of runs) say(r.line);
     return `${runs.length} run(s), at most ${runs.reduce((n, r) => n + r.maxAgents, 0)} agents in all: show the user each PLAN line and wait for their yes`;
