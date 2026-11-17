@@ -58,13 +58,13 @@ test('Fix 13: the verdict file must be this task\'s, in the reports folder, say 
   assert.equal(r.code, 1); assert.match(r.last, /names T-3, not T-4/);
   rep(`T-5-verify-${head}.md`, `VERDICT: BLOCK · https://p.example · ${head}\n`);
   r = close('T-5', `reports/T-5-verify-${head}.md`);
-  assert.equal(r.code, 1); assert.match(r.last, /no "VERDICT: PASS … /);
+  assert.equal(r.code, 1); assert.match(r.last, /no "VERDICT: PASS · <url> · /);
   rep(`T-6-verify-${head}.md`, 'VERDICT: PASS · https://p.example · 9999999\n');
   assert.equal(close('T-6', `reports/T-6-verify-${head}.md`).code, 1, 'the PASS line must carry the file\'s sha');
   fs.mkdirSync(path.join(root, 'reports'), { recursive: true });
   fs.writeFileSync(path.join(root, 'reports', `T-7-verify-${head}.md`), `VERDICT: PASS · x · ${head}\n`);
   r = reg(root, ['status', 'T-7', `✅ VERIFIED ../reports/T-7-verify-${head}.md`]);
-  assert.equal(r.code, 1, 'a file outside .claude/reports/ is not a verdict'); assert.match(r.last, /no such file in \.claude\/reports\//);
+  assert.equal(r.code, 1, 'a file outside .claude/reports/ is not a verdict'); assert.match(r.last, /found at .*a verdict lives in \.claude\/reports\//);
   rep('T-8-verify-abc1234.md', 'VERDICT: PASS · x · abc1234\n');
   r = close('T-8', 'reports/T-8-verify-abc1234.md');
   assert.equal(r.code, 1); assert.match(r.last, /abc1234 is not a commit here/);
@@ -83,7 +83,8 @@ function hook(file, input, root) {
 
 test('Fix 13: guard-edit refuses a verdict file written by a subagent other than the verifier', () => {
   const { root } = project();
-  const write = (agentType, f = '.claude/reports/T-2-verify-abc1234.md') => hook('guard-edit.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Write', tool_input: { file_path: path.join(root, f), content: 'VERDICT: PASS' } }, agentType ? { agent_type: agentType } : {}), root);
+  // A subagent's hook input carries agent_id and agent_type (verify-g5 N-8); a main session has no agent_id.
+  const write = (agentType, f = '.claude/reports/T-2-verify-abc1234.md') => hook('guard-edit.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Write', tool_input: { file_path: path.isAbsolute(f) ? f : `${root}/${f}`, content: 'VERDICT: PASS' } }, agentType ? { agent_type: agentType, agent_id: 'a1' } : {}), root);
   const r = write('builder');
   assert.equal(r.code, 2, r.err + r.out); assert.match(r.err, /Only the verifier agent writes it; this is the builder agent/);
   assert.equal(write('general-purpose').code, 2);
@@ -95,7 +96,7 @@ test('Fix 13: guard-edit refuses a verdict file written by a subagent other than
 
 test('Fix 13: guard-bash refuses a subagent closing a task or writing a verdict file by name; reading it is allowed', () => {
   const { root } = project();
-  const sh = (command, agentType) => hook('guard-bash.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Bash', tool_input: { command } }, agentType ? { agent_type: agentType } : {}), root);
+  const sh = (command, agentType) => hook('guard-bash.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Bash', tool_input: { command } }, agentType ? { agent_type: agentType, agent_id: 'a1' } : {}), root);
   for (const c of ['node .claude/tools/registry.mjs status T-2 "✅ VERIFIED reports/T-2-verify-abc1234.md"',
     'echo "VERDICT: PASS · x · abc1234" > .claude/reports/T-2-verify-abc1234.md',
     'cp /tmp/x .claude/reports/T-2-verify-abc1234.md',
@@ -106,4 +107,47 @@ test('Fix 13: guard-bash refuses a subagent closing a task or writing a verdict 
   }
   assert.notEqual(sh('cat .claude/reports/T-2-verify-abc1234.md', 'builder').code, 2, 'reading the verdict is fine');
   assert.notEqual(sh('echo x > .claude/reports/T-2-verify-abc1234.md', 'verifier').code, 2, 'the verifier writes it');
+});
+
+test('Fix 13 follow-up (N-6): the verdict file is known by its name in any path spelling, a symlinked folder or file included', () => {
+  const { root } = project();
+  const write = (f, input = { agent_type: 'builder', agent_id: 'a1' }) => hook('guard-edit.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Write', tool_input: { file_path: f, content: 'x' } }, input), root);
+  fs.symlinkSync(path.join(root, '.claude', 'reports'), path.join(root, 'r'));
+  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify-abc1234.md'), 'old\n');
+  fs.symlinkSync(path.join(root, '.claude', 'reports', 'T-2-verify-abc1234.md'), path.join(root, 'innocent.md'));
+  for (const f of [`${root}/.claude/reports/./T-2-verify-abc1234.md`, `${root}/.claude/reports//T-2-verify-abc1234.md`, `${root}/.claude/reports/x/../T-2-verify-abc1234.md`, `${root}/r/T-2-verify-abc1234.md`, '.claude/reports/T-2-verify-abc1234.md', `${root}/innocent.md`]) {
+    const r = write(f);
+    assert.equal(r.code, 2, `${f}: ${r.err}`);
+  }
+  for (const c of ['echo x > .claude/reports/./T-2-verify-abc1234.md', 'echo x > r/T-2-verify-abc1234.md', 'cp a .claude//reports//T-2-verify-abc1234.md']) {
+    const r = hook('guard-bash.mjs', { session_id: 's', cwd: root, tool_name: 'Bash', agent_type: 'builder', agent_id: 'a1', tool_input: { command: c } }, root);
+    assert.equal(r.code, 2, `${c}: ${r.err}`);
+  }
+});
+
+test('Fix 13 follow-up (N-8): a main session started with --agent (agent_type, no agent_id) may write the verdict and close; only the kit\'s verifier is the verifier', () => {
+  const { root } = project();
+  const f = `${root}/.claude/reports/T-2-verify-abc1234.md`;
+  const edit = (input) => hook('guard-edit.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Write', tool_input: { file_path: f, content: 'x' } }, input), root);
+  assert.notEqual(edit({ agent_type: 'orchestrator' }).code, 2, '--agent main session');
+  const close = hook('guard-bash.mjs', { session_id: 's', cwd: root, tool_name: 'Bash', agent_type: 'orchestrator', tool_input: { command: 'node .claude/tools/registry.mjs status T-2 "✅ VERIFIED x"' } }, root);
+  assert.doesNotMatch(close.err, /hard rule 8/);
+  assert.equal(edit({ agent_type: 'evil-plugin:verifier', agent_id: 'a2' }).code, 2, 'another plugin\'s "verifier" is not the kit\'s');
+  assert.notEqual(edit({ agent_type: 'clockwork-sessions:verifier', agent_id: 'a3' }).code, 2);
+});
+
+test('Fix 13 follow-up (N-9, N-10): only an exact PASS line closes; a verdict outside the reports folder names the copy command', () => {
+  const { root, head } = project();
+  const rep = (name, body) => fs.writeFileSync(path.join(root, '.claude', 'reports', name), body);
+  const close = (id) => reg(root, ['status', id, `✅ VERIFIED .claude/reports/${id}-verify-${head}.md`]);
+  rep(`T-2-verify-${head}.md`, `VERDICT: PASS | BLOCK | PARTIAL · u · ${head} · d  -> BLOCK\n`);
+  assert.equal(close('T-2').code, 1, 'the template line with three verdicts is not a PASS');
+  rep(`T-3-verify-${head}.md`, `VERDICT: PASS not reached at ${head}, see BLOCK findings\n`);
+  assert.equal(close('T-3').code, 1);
+  rep(`T-4-verify-${head}.md`, `VERDICT: PASS (scoped to type, colour; not measured in this run: motion) · https://p.example · ${head} · 2026-11-17\n`);
+  assert.equal(close('T-4').last, 'OK T-4', 'a scoped PASS from verify-change closes');
+  fs.mkdirSync(path.join(root, 'reports'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'reports', `T-5-verify-${head}.md`), `VERDICT: PASS · u · ${head} · d\n`);
+  const r = reg(root, ['status', 'T-5', `✅ VERIFIED reports/T-5-verify-${head}.md`]);
+  assert.equal(r.code, 1); assert.match(r.last, /found at .*reports\/T-5-verify-.*a verdict lives in \.claude\/reports\/: copy it with registry\.mjs report T-5-verify-/);
 });

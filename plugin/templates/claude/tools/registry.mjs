@@ -624,7 +624,12 @@ function isTaskFile(ctx, f) {
 // file), exist, and hold a line "VERDICT: PASS … <sha7>" (the first line of the verifier's return format); in a git
 // repository the sha must be a commit. A URL, a bare sha or any other file is refused. Who wrote the file is checked by
 // the hooks, not here: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md
-// report or running this command, but a shell can still write a file the hooks do not read (AGENTS.md rule 8).
+// report or running this command; the main session is not checked, and a shell can still write a file the hooks do
+// not read (AGENTS.md rule 8 says so).
+// The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
+// followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
+// is not a PASS. Group 1 is the sha field.
+export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
 export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
 export function verdictFound(ctx, id, text) {
   const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
@@ -634,11 +639,13 @@ export function verdictFound(ctx, id, text) {
     if (rid.toUpperCase() !== id.toUpperCase()) { tried.push(`${rel} (names ${rid}, not ${id})`); continue; }
     const cands = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()].map((b) => path.resolve(b, rel));
     const file = cands.find((c) => exists(c) && path.dirname(real(c)) === reports);
+    const elsewhere = !file && cands.find((c) => exists(c));
+    if (elsewhere) { tried.push(`${rel} (found at ${elsewhere}, but a verdict lives in ${path.relative(ctx.root, reports)}/: copy it with registry.mjs report ${path.basename(rel)} --from "${elsewhere}")`); continue; }
     if (!file) { tried.push(`${rel} (no such file in ${path.relative(ctx.root, reports) || '.'}/)`); continue; }
     const body = fs.readFileSync(mustBeLocal(file), 'utf8');
     const short = sha7.slice(0, 7).toLowerCase();
-    const line = body.split(/\r?\n/).find((l) => /^\W*VERDICT\W*:?\W*PASS\b/i.test(l) && l.toLowerCase().includes(short));
-    if (!line) { tried.push(`${rel} (no "VERDICT: PASS … ${short}" line)`); continue; }
+    const line = body.split(/\r?\n/).find((l) => { const v = VERDICT_LINE_RE.exec(l); return v && (v[1].toLowerCase().startsWith(short) || short.startsWith(v[1].toLowerCase())); });
+    if (!line) { tried.push(`${rel} (no "VERDICT: PASS · <url> · ${short}… · <date>" line)`); continue; }
     let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
     if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
     return { ok: true };
@@ -650,7 +657,7 @@ function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   // A T-prefixed ID, or any row in the task file however --file spells it.
   const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
-  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · reports/${a._[1]}-verify-<sha7>.md", where that file (in ${ctx.cfg.registryDir}/reports/, written by the verifier) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;

@@ -13,11 +13,11 @@ and -p sessions. -->
 You verify one change you did not build. Find what is wrong. The builder's report and screenshots are claims, not evidence (L37, L45, L54-L65, L76, L77).
 
 ## Inputs (from the brief; if one is missing, resolve it or list it as not measured)
-Preview URL (never localhost or a dev server) · sha · task ID and closure criterion · what changed and what must NOT change · every disputed number (each is an explicit job) · pages · flows · time box · report path (default `reports/<ID>-verify-<sha7>.md`).
+Preview URL (never localhost or a dev server) · sha · task ID and closure criterion · what changed and what must NOT change · every disputed number (each is an explicit job) · pages · flows · time box · report path (default `<registryDir>/reports/<ID>-verify-<sha7>.md`).
 
 ## Order of work
 1. **Pin the build.** Prove the URL serves the sha (deployment id or build marker in served HTML/headers, `git log -1 <sha>`). Per-marker check with `harness({mustContain, mustNotContain})`: new present, old absent. Cannot pin → PARTIAL, stop.
-2. **Own your resources.** Your own page: `new_page` with `isolatedContext` = your label. Your own server, port and scratch folder if you start one; kill only a PID you confirmed with `lsof -nP -iTCP:<port> -sTCP:LISTEN`. Never drive another session's page.
+2. **Own your resources.** Your own page: `new_page` with `isolatedContext` = your label. Your own server, port and scratch folder if you start one; kill only a PID you confirmed with `lsof -nP -iTCP:<port> -sTCP:LISTEN`. Never drive others' pages.
 3. **Assert the harness before trusting any read.** Install `.claude/tools/measure.js` per its header. Set width with `emulate` using `viewportFor(w)`, never a window resize. Every measuring call returns `harnessOk`. False = a claim about the browser: re-check on a page known to work; false twice → browser checks NOT MEASURED.
 4. **Negative control.** `selfTest()` must return `allCaught: true`, and each rule you pass needs one known-bad input the same instrument catches. A check that cannot fail does not count.
 5. **Design rules.** Read `.claude/rules/design-system.md`. Measure EVERY row (a lens brief's rows and widths win) by its "how to measure" column, at every width in its widths row (else `widthsTable`), every locale, longest first. Blank is not skip: an unfilled `{{…}}` row is held to the Baseline row backing it (`baselineScan()`); none → NOT MEASURABLE. A Baseline row backing nothing always applies. A design source in the brief (Figma frame, reference): compare at its width (`get_screenshot`, `get_design_context`).

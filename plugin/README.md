@@ -22,7 +22,7 @@ Clockwork is a kit of hooks, scripts and rules for client projects built with Cl
 1. **Session start** fetches origin, lists the other live sessions and prints a health summary.
 2. **Guard** stops `git add -A`, `git stash`, skipped git hooks and force-pushes to main before they run; overnight, production deploys too.
 3. **Task list**: every task gets its ID from `registry.mjs`, with the condition that closes it.
-4. **Verify**: a fresh agent checks the work, never the one that built it. A task closes only on that agent's PASS report; a builder's shell could forge one.
+4. **Verify**: a fresh agent checks the work, never the one that built it. Only its PASS report closes a task (hooks guard it from subagents; the main session is trusted).
 5. **Stop check**: the session cannot end while it has left the records wrong.
 
 When a session runs `git add -A`, the guard answers:
@@ -59,7 +59,7 @@ Existing projects: `/clockwork-sessions:onboard`, or `/clockwork-onboard` from a
 
 ## Other agents
 
-The rules live in `AGENTS.md`, which Codex, Cursor, GitHub Copilot and other agents read, and `registry.mjs` is plain Node. Claude Code and Codex enforce them: `install.mjs --codex` wires the same hooks into Codex, where every question becomes a refusal because a Codex hook cannot ask. The Codex wiring is tested with recorded inputs, not in real Codex. Other agents get the rules as text, with nothing enforcing them.
+The rules live in `AGENTS.md`, which Codex, Cursor, GitHub Copilot and other agents read, and `registry.mjs` is plain Node. Claude Code and Codex enforce them: `install.mjs --codex` wires the same hooks into Codex, where every question becomes a refusal because a Codex hook cannot ask. Codex wiring is tested with recorded inputs only. Other agents get the rules as text, with nothing enforcing them.
 
 ## Not proven yet
 
