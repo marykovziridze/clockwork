@@ -269,6 +269,8 @@ export function patchFiles(patch) {
 const CODEX_NOTE = 'Codex cannot pause for the user\'s OK, so Clockwork blocked this. Ask the user in chat; go ahead only on their explicit yes, by the route they choose. ';
 const decide = (reason, overnight) => out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: overnight || CODEX ? 'deny' : 'ask', permissionDecisionReason: CODEX && !overnight ? CODEX_NOTE + reason : reason } });
 
+export const VERDICT_FILE_RE = /(?:^|\/)reports\/[A-Z]+-\d+-verify-[^/]*\.md$/i;
+export const isVerifierAgent = (t) => /(?:^|:)verifier$/.test(String(t || ''));
 async function main() {
   if (process.stdin.isTTY) process.exit(0);
   const got = await readStdin();
@@ -285,6 +287,12 @@ async function main() {
     if (typeof file !== 'string' || !file) return warn('the hook input named no file');
     targets = [{ file, added: input.tool_name === 'Write' }];
   }
+  // Hard rule 8 (cross-check B-3, C-12): a verifier's verdict file closes a task (registry.mjs status), so only the
+  // verifier subagent writes one. agent_type is set inside a subagent (https://code.claude.com/docs/en/hooks, common
+  // input fields, read 2026-11-17); the main session has none and may copy the verifier's returned report.
+  const agentType = typeof input.agent_type === 'string' ? input.agent_type : '';
+  const verdict = agentType && !isVerifierAgent(agentType) && targets.find((t) => VERDICT_FILE_RE.test(String(t.file).replace(/\\/g, '/')));
+  if (verdict) return deny(`Blocked: ${verdict.file} is a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Report what you did and stop; a fresh verifier checks it.`);
   const overnight = process.env.OVERNIGHT === '1';
   const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   let registryDir = '.claude';
