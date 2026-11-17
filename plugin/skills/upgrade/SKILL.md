@@ -33,6 +33,7 @@ node "$KIT/install.mjs" "<project>"
 ```
 Read the output, then tell the user in at most 8 short lines:
 - The project's version (`"version"` in the manifest; none = not installed yet) and the kit's.
+- If the output says the project is newer than this kit: say so, tell them to update the plugin (`claude plugin update clockwork-sessions@clockwork`) and stop. Never add `--allow-downgrade` unless they ask for a rollback by name.
 - If the output says the folder already holds a project's own records (decision D15): the installer refuses here; an existing project comes in through `/clockwork-sessions:onboard`. Say so and stop.
 - If there is no manifest and no such refusal: this is a new install. Say the stack it detected and that `--stack nextjs|wordpress|python|other` changes it. Ask whether it is a client or a solo project (`--mode solo`).
 - Otherwise: how many files are replaced, created, merged and kept, every `conflict` row (a kit file they edited: kept unless they ask for `--force-managed`, which backs it up first), and every `NOTE` and `FIX` line.

@@ -814,7 +814,8 @@ test('N3: a manifest holding the raw hash of CRLF files (2.5.0 from a CRLF kit) 
       if (convertedToLf) fs.writeFileSync(fp, crlf.replace(/\r\n/g, '\n')); // the file went back to LF since (a renormalising checkout)
     }
     put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify({ version: '2.5.0', files: m.files }, null, 2));
-    // The new kit changes two files.
+    // The new kit (newer than 2.5.0) changes two files.
+    put(path.join(path.dirname(t), 'VERSION'), '2.6.0\n');
     put(path.join(t, 'claude/hooks/session-start.mjs'), '// start v3\n');
     put(path.join(t, 'claude/tools/registry.mjs'), '// registry v3\n');
     const r = run(t, [p, '--apply']);
@@ -834,4 +835,27 @@ test('N3: a manifest holding the raw hash of CRLF files (2.5.0 from a CRLF kit) 
   put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify({ version: '2.5.0', files: m.files }, null, 2));
   const r = run(t, [p, '--remove']);
   assert.doesNotMatch(r.out, /kit file you edited since install/, r.out);
+});
+
+// ── verify-g2 N4, N5: an older kit never rolls a newer project back; testable with kit copies at any VERSION ─────
+test('N4: install.mjs refuses to apply an older kit over a newer project unless --allow-downgrade', () => {
+  const t = kit(); const p = proj('Newer Project');
+  assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  const mf = path.join(p, '.claude/.clockwork-manifest.json');
+  fs.writeFileSync(mf, JSON.stringify({ ...manifest(p), version: '2.10.0' })); // kit() is 2.0.0; 2.10.0 sorts above 2.9 too
+  put(path.join(t, 'claude/hooks/session-start.mjs'), '// start, older\n');
+  const before = contentOf(p);
+  const dry = run(t, [p]);
+  assert.equal(dry.code, 0, dry.out);
+  assert.match(dry.out, /!!! This project runs Clockwork 2\.10\.0, newer than this kit \(2\.0\.0\).*--apply refuses unless you add --allow-downgrade/);
+  const r = run(t, [p, '--apply']);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /ERR refused: the project runs Clockwork 2\.10\.0, newer than this kit/);
+  assert.deepEqual(contentOf(p), before, 'nothing written');
+  const forced = run(t, [p, '--apply', '--allow-downgrade']);
+  assert.equal(forced.code, 0, forced.out);
+  assert.equal(manifest(p).version, '2.0.0');
+  // Same or older project: no warning.
+  assert.doesNotMatch(run(t, [p]).out, /newer than this kit/);
+  assert.match(run(t, [p, '--remove', '--allow-downgrade']).out, /--remove takes only/);
 });

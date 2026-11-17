@@ -2,7 +2,7 @@
 // Clockwork installer — seeds or upgrades a project from templates/ (CONTRACT §1, §3, §4).
 // Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"]
 //        [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable]
-//        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]
+//        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env] [--allow-downgrade]
 //        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this Mac)
 //        node install.mjs <projectDir> --remove [--include-data] [--yes]   (takes Clockwork out of a project)
 // Default is a DRY RUN: prints the plan, writes nothing. Exit 0 ok · 1 refused / conflicts left · 2 crashed.
@@ -31,7 +31,7 @@ const MANIFEST = '.claude/.clockwork-manifest.json';
 // .worktreeinclude the two env lines those kits added (verify-g2 N2). Used by --remove and to seed the record on upgrade.
 const tplLinesOf = (TPL, rel) => { try { return fs.readFileSync(path.join(TPL, rel), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { return []; } };
 const legacyLines = (TPL) => ({ '.gitignore': ['# Clockwork', ...GITIGNORE], '.worktreeinclude': [...tplLinesOf(TPL, 'worktreeinclude'), ...LEGACY_ENV], '.gitattributes': tplLinesOf(TPL, 'gitattributes') });
-const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
+const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env] [--allow-downgrade]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
 
@@ -44,13 +44,22 @@ const textHash = (buf) => (buf.subarray(0, 8000).includes(0) ? sha(buf) : sha(Bu
 // bytes, or its CRLF form (the file converted to LF since). verify-g2 N3.
 const crlfHash = (buf) => sha(Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')));
 const recMatches = (buf, rec) => !!rec && (rec === textHash(buf) || rec === sha(buf) || (!buf.subarray(0, 8000).includes(0) && rec === crlfHash(buf)));
+// Semver order by the first three numbers: -1, 0, 1, or null when either is not a version (same as onboard.mjs
+// cmpVersions, verify-g2 N4).
+const cmpVersions = (a, b) => {
+  const parse = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? '').trim()); return m ? m.slice(1).map(Number) : null; };
+  const x = parse(a), y = parse(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+};
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
 
 function parseArgs(argv) {
-  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, worktreeEnv: false, remove: false, yes: false, includeData: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
-  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex', '--worktree-env': 'worktreeEnv', '--remove': 'remove', '--yes': 'yes', '--include-data': 'includeData' };
+  const o = { allowDowngrade: false, apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, worktreeEnv: false, remove: false, yes: false, includeData: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
+  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex', '--worktree-env': 'worktreeEnv', '--remove': 'remove', '--yes': 'yes', '--include-data': 'includeData', '--allow-downgrade': 'allowDowngrade' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (flags[a]) o[flags[a]] = true;
@@ -64,13 +73,13 @@ function parseArgs(argv) {
     else o.dir = a;
   }
   if (o.globalSkill) {
-    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'remove', 'yes', 'includeData', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
+    const extra = o.dir ? `a project directory (${o.dir})` : ['allowDowngrade', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'remove', 'yes', 'includeData', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
     if (extra) fail(`--global-skill takes only --apply, not ${extra}. ${USAGE}`);
     return o;
   }
   if (!o.dir) fail(`no project directory given. ${USAGE}`);
   if (o.remove) {
-    const extra = ['apply', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+    const extra = ['allowDowngrade', 'apply', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
     if (extra.length) fail(`--remove takes only --include-data and --yes, not ${extra.join(', ')} (--yes, not --apply, carries out a removal). ${USAGE}`);
     return o;
   }
@@ -542,6 +551,7 @@ function main() {
   try { version = fs.readFileSync(path.join(path.dirname(TPL), 'VERSION'), 'utf8').trim(); } catch { /* fall back below */ }
   if (!version) { try { version = readJson(path.join(TPL, 'clockwork.json')).clockworkVersion || ''; } catch { /* none */ } }
   version ||= 'unknown';
+  const downgrade = cmpVersions(manifest?.version, version) === 1; // verify-g2 N4
   // Every hook wiring the kit has shipped (kit root, next to VERSION); missing = no earlier defaults known.
   const hookHistory = loadHookHistory(TPL);
 
@@ -735,6 +745,7 @@ function main() {
   if (elsewhere.length) console.log(`!!! Registries found in ${elsewhere.join(', ')} but not in ${registryDir}/. --apply refuses until you pass --registry-dir "${elsewhere[0]}", so no second, empty copy is created.`);
   if (preIgnored?.length) console.log(`NOTE  ${ignoredText(preIgnored)}.`);
   if (liveAdopt) console.log(`!!! This folder already holds a project's own records (${isV1 ? 'Clockwork v1' : [...new Set(ownRecords)].slice(0, 4).join(', ')}). Existing projects move to Clockwork 2 only through onboarding (decision D15): run /clockwork-onboard in a Claude Code session there. It stages a copy, installs and migrates in the copy, and changes the real folder only after you approve. --apply refuses here.`);
+  if (downgrade) console.log(`!!! This project runs Clockwork ${manifest.version}, newer than this kit (${version}). Applying would replace its kit files with older ones and roll its hooks back. Update the plugin (claude plugin update clockwork-sessions@clockwork) or use a newer kit. --apply refuses unless you add --allow-downgrade.`);
   if (isV1) console.log(`v1 project detected (.claude/hooks/clockwork-doctor.mjs, no manifest). ${o.adopt ? '--adopt: replaced files are backed up to .claude/.clockwork-backups/ first.' : '--apply needs --adopt.'}`);
   const w = Math.max(4, ...plan.map((x) => x.dest.length));
   console.log(`\n${'ACTION'.padEnd(9)}${'PATH'.padEnd(w + 2)}NOTE`);
@@ -747,6 +758,7 @@ function main() {
   if (!o.apply) { console.log('OK dry run — nothing written. Re-run with --apply to do this.'); return 0; }
   if (synced && !o.allowSynced) fail('refused: synced folder (see warning above). Nothing written.');
   if (liveAdopt) fail('refused: existing project — onboard it with /clockwork-onboard (decision D15); install --adopt runs only on its staging copy. Nothing written.');
+  if (downgrade && !o.allowDowngrade) fail(`refused: the project runs Clockwork ${manifest.version}, newer than this kit (${version}); update the kit, or add --allow-downgrade to roll it back on purpose. Nothing written.`);
   if (isV1 && !o.adopt) fail('refused: v1 project needs --adopt (backs up the v1 files, then replaces them). Nothing written.');
   if (elsewhere.length) fail(`refused: registries already exist in ${elsewhere.join(', ')}, not in ${registryDir}/. Re-run with --registry-dir "${elsewhere[0]}" (and --site-dir if the code lives there too). Nothing written.`);
 
