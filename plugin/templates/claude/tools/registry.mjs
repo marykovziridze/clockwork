@@ -70,8 +70,6 @@ const LEGACY_SEP_RE = /^(?:·|,|\/|&|\+|\band\b)[\s*`]*(?:next[ -]?free(?:\s+IDs
 const LOCK_STALE_MS = 60_000;
 // ✅ VERIFIED on a task needs a fresh verifier's evidence: a report path, a commit sha or a URL (AGENTS.md hard rule 8).
 const EVIDENCE_RE = /https?:\/\/\S+|\b[0-9a-f]{7,40}\b|[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/i;
-// Case-insensitive: macOS folders ignore case, so reports/T-1-HISTORY.md opens the same file.
-const HISTORY_FILE_RE = /(?:^|\/)[A-Z]+-\d+-history\.md$/i;
 
 // ---------- small helpers ----------
 const exists = (p) => fs.existsSync(p);
@@ -531,7 +529,7 @@ function compactCheck(ctx, live, row, cell, keep, id) {
   if (!plan.moved.length) return { plan, nothing: true };
   // A ✅ VERIFIED task row keeps its evidence in the row: the pointer must never stand in for it (doctor NOEVIDENCE).
   const keptText = plan.kept.filter((_, i) => i !== plan.at).join(SEG_SEP);
-  const isTasks = !!ctx.cfg.idPrefixes.T && live.name === ctx.cfg.idPrefixes.T;
+  const isTasks = isTaskFile(ctx, live.name);
   if (isTasks && classify(status) === 'VERIFIED' && !EVIDENCE_RE.test(keptText.replace(LEAD_RE, '')))
     return { plan, why: `${id} is ✅ VERIFIED and its evidence is not in the first ${keep} status segment(s); compact with a larger --keep so the evidence stays in the row` };
   const newLine = withStatus(row.text, cell, plan.status);
@@ -604,35 +602,51 @@ function cmdAppend(ctx, a) {
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
   return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
 }
-// ✅ VERIFIED evidence must exist, not only look right: a report file on disk (under the project root or registryDir),
-// a commit git resolves, or a URL (not checkable offline). Outside a git repository a sha is taken as written.
-// Who produced the evidence cannot be told from here: "the builder never closes its own task" is hard rule 8.
-function evidenceFound(ctx, text) {
-  if (/https?:\/\/\S+/.test(text)) return { ok: true };
-  const paths = [...text.matchAll(/[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/gi)].map((m) => m[0]);
-  const shas = [...paths.reduce((t, p) => t.split(p).join(' '), text).matchAll(/\b[0-9a-f]{7,40}\b/gi)].map((m) => m[0]);
-  const bases = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()];
-  // The file compact writes (reports/<ID>-history.md) exists for every compacted row; it is never a verifier's evidence.
-  if (paths.some((p) => !HISTORY_FILE_RE.test(p) && bases.some((b) => exists(path.resolve(b, p))))) return { ok: true };
-  let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
-  if (shas.length && !repo) return { ok: true };
-  for (const x of shas) { try { git(ctx.root, ['cat-file', '-e', `${x}^{commit}`]); return { ok: true }; } catch { /* not a commit here */ } }
-  return { ok: false, tried: [...paths.filter((p) => !HISTORY_FILE_RE.test(p)), ...shas], history: paths.filter((p) => HISTORY_FILE_RE.test(p)) };
+// The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
+function isTaskFile(ctx, f) {
+  const t = ctx.cfg.idPrefixes.T;
+  return !!t && !!f && real(regPath(ctx, f)) === real(regPath(ctx, t));
+}
+// ✅ VERIFIED on a task (cross-check B-3, C-12): the evidence is the verifier's verdict file and nothing else.
+// It must be <registryDir>/reports/<this ID>-verify-<sha7>.md (resolved: no other folder, no registry, no history
+// file), exist, and hold a line "VERDICT: PASS … <sha7>" (the first line of the verifier's return format); in a git
+// repository the sha must be a commit. A URL, a bare sha or any other file is refused. Who wrote the file is checked by
+// the hooks, not here: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md
+// report or running this command, but a shell can still write a file the hooks do not read (AGENTS.md rule 8).
+export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
+export function verdictFound(ctx, id, text) {
+  const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
+  const tried = [];
+  for (const m of String(text).matchAll(VERDICT_PATH_RE)) {
+    const [, rel, rid, sha7] = m;
+    if (rid.toUpperCase() !== id.toUpperCase()) { tried.push(`${rel} (names ${rid}, not ${id})`); continue; }
+    const cands = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()].map((b) => path.resolve(b, rel));
+    const file = cands.find((c) => exists(c) && path.dirname(real(c)) === reports);
+    if (!file) { tried.push(`${rel} (no such file in ${path.relative(ctx.root, reports) || '.'}/)`); continue; }
+    const body = fs.readFileSync(mustBeLocal(file), 'utf8');
+    const short = sha7.slice(0, 7).toLowerCase();
+    const line = body.split(/\r?\n/).find((l) => /^\W*VERDICT\W*:?\W*PASS\b/i.test(l) && l.toLowerCase().includes(short));
+    if (!line) { tried.push(`${rel} (no "VERDICT: PASS … ${short}" line)`); continue; }
+    let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
+    if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
+    return { ok: true };
+  }
+  return { ok: false, tried };
 }
 function cmdStatus(ctx, a) {
   const next = normStatus(a._[2] || '');
   const id = parseId(a._[1]);
-  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (a.file || ctx.cfg.idPrefixes[id.prefix]) === ctx.cfg.idPrefixes.T;
+  // A T-prefixed ID, or any row in the task file however --file spells it.
+  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · reports/${a._[1]}-verify-<sha7>.md", where that file (in ${ctx.cfg.registryDir}/reports/, written by the verifier) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
-  if (gated && !EVIDENCE_RE.test(next.slice('✅ VERIFIED'.length))) refuse(`✅ VERIFIED needs the fresh verifier's evidence after the marker: a report path, commit sha or URL. Closing visual work after the user's look: repeat the verifier's report, e.g. status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`);
+  if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
+  VERDICT_PATH_RE.lastIndex = 0;
   return editStatus(ctx, a, (s) => {
     const cls = classify(s);
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT or 🔎 VERIFYING: the builder sets BUILT, then a fresh verifier closes it`);
-    const ev = gated ? evidenceFound(ctx, next.slice('✅ VERIFIED'.length)) : { ok: true };
-    if (!ev.ok) refuse(`✅ VERIFIED evidence ${[
-      ev.history.length ? `refused: ${ev.history.join(', ')} ${ev.history.length > 1 ? 'are status history files' : 'is a status history file'} that registry.mjs compact writes for a long row, not a verifier's report` : '',
-      ev.tried.length ? `not found: ${ev.tried.join(', ')} (no such file under ${ctx.root} or ${ctx.cfg.registryDir}/, and no commit with that sha)` : '',
-    ].filter(Boolean).join('; evidence ')}. Give the verifier's real report (registry.mjs report copies it into ${ctx.cfg.registryDir}/reports/) or the verified commit sha. This checks that the evidence exists, not who made it: the builder never closes its own task (hard rule 8).`);
+    const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
+    if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
     const m = LEAD_RE.exec(s); return m ? next + s.slice(m[0].length) : `${next} · ${s}`;
   });
 }
