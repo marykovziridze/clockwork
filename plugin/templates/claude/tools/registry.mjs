@@ -60,7 +60,11 @@ export const COUNTER_RE = /next free: `([A-Z]+)-(\d+)`/g;
 // 3. A row whose status opens with "✖ VOID — duplicate of …" (what onboarding writes, CONTRACT-ONBOARD §3) is the
 //    same: taken, not a second row, not edited.
 const ID_TOKEN_RE = /(?<![A-Za-z0-9])([A-Z]+)-(\d+)(?!\d)/g;
-const POINTER_RE = /→\s*archived|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md/i;
+// A pointer cell STARTS with the arrow (rotate writes "→ archived <date> (<FILE>)"): a title that merely mentions
+// "→ archived" somewhere ("Move 2019 news → archived section") is a row like any other (cross-check B-12).
+// A title that starts with the arrow ("→ archived pages get a redirect") is still a row (verify-g5): the arrow must be
+// followed by nothing, a date or "(": the shapes rotate and older onboarding wrote.
+const POINTER_RE = /^\s*(?:→\s*archived(?:\s*$|\s+\d{4}-\d{2}-\d{2}\b|\s*\()|archived\s*→|→\s*`?[A-Z-]*ARCHIVE\.md)/i;
 const VOID_DUP_RE = /^✖️?\s*VOID\s*[—–-]+\s*duplicate of\b/i;
 // Old counter lines onboarding has not converted yet ("> **Next free: T-31**", "Next free IDs: C-9 · CD-3",
 // "> Next free: **C-9**"). next and check read them; mint refuses until the line is in the format above.
@@ -68,10 +72,16 @@ const LEGACY_HEAD_RE = /next[ -]?free(?:\s+IDs?)?(?:\s+[A-Z]+-#+)?[\s*:`]*/gi;
 const LEGACY_TOKEN_RE = /^`?([A-Z]+)-(\d+)`?(?![\w#-])[\s*`]*/;
 const LEGACY_SEP_RE = /^(?:·|,|\/|&|\+|\band\b)[\s*`]*(?:next[ -]?free(?:\s+IDs?)?(?:\s+[A-Z]+-#+)?[\s*:`]*)?/i;
 const LOCK_STALE_MS = 60_000;
+// No registry command holds the lock this long (rotate refreshes it as it goes): a holder that is "alive" past this is
+// almost surely a reused PID from a crashed run (verify-g5 N-12).
+const LOCK_LIVE_MAX_MS = 10 * 60_000;
+// When did process <pid> start? macOS and Linux: ps. Elsewhere, or if ps fails: null (the age rule above decides).
+function processStart(pid) {
+  if (process.platform === 'win32') return null;
+  try { const t = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim()); return Number.isFinite(t) ? t : null; } catch { return null; }
+}
 // ✅ VERIFIED on a task needs a fresh verifier's evidence: a report path, a commit sha or a URL (AGENTS.md hard rule 8).
 const EVIDENCE_RE = /https?:\/\/\S+|\b[0-9a-f]{7,40}\b|[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/i;
-// Case-insensitive: macOS folders ignore case, so reports/T-1-HISTORY.md opens the same file.
-const HISTORY_FILE_RE = /(?:^|\/)[A-Z]+-\d+-history\.md$/i;
 
 // ---------- small helpers ----------
 const exists = (p) => fs.existsSync(p);
@@ -255,7 +265,17 @@ function lockOwner(lock) { try { return JSON.parse(fs.readFileSync(path.join(loc
 function staleReason(lock) {
   const o = lockOwner(lock);
   if (o && o.host === os.hostname() && Number.isInteger(o.pid)) {
+    // A holder alive on this machine is never broken, however old its lock (cross-check B-9): a slow git call or a
+    // long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
     try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; }
+    // The PID may belong to a new, unrelated process (a crash left the lock, the number was handed out again):
+    // a process that started after the lock was taken cannot be its holder.
+    const since = Date.parse(o.since || ''), started = Number.isFinite(since) ? processStart(o.pid) : null;
+    if (started !== null && started > since + 2000) return { why: `PID ${o.pid} was started after the lock was taken (${o.since}): the number was reused`, token: o.token };
+    let age = 0;
+    for (const p of [lock, path.join(lock, 'owner.json')]) { try { age = Math.max(age, fs.statSync(p).mtimeMs); } catch {} }
+    if (age && Date.now() - age > LOCK_LIVE_MAX_MS) return { why: `PID ${o.pid} is running but the lock is ${Math.round((Date.now() - age) / 60000)} min old, longer than any registry command takes (the number was probably reused)`, token: o.token };
+    return null;
   }
   let mt = 0;
   for (const p of [lock, path.join(lock, 'owner.json')]) { try { mt = Math.max(mt, fs.statSync(p).mtimeMs); } catch {} }
@@ -286,7 +306,7 @@ function acquireLock(ctx) {
     }
     if (Date.now() - t0 > timeout) {
       const o = lockOwner(lock);
-      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}`);
+      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
     }
     sleep(delay + Math.random() * delay); delay = Math.min(delay * 2, 100);
   }
@@ -317,9 +337,15 @@ function writeChecked(reg, content, fault = '') {
   // Keep the file's own line endings: a registry checked out with CRLF (Windows) stays CRLF instead of ending up with
   // both kinds after one write (cross-check B-7).
   if (/\r\n/.test(reg.text || '')) content = content.replace(/\r?\n/g, '\r\n');
-  fs.writeFileSync(tmp, content);
-  if (now) fs.chmodSync(tmp, now.mode & 0o777);
-  fs.renameSync(tmp, reg.file);
+  // The temp copy never outlives a failed write (cross-check B-13), and a rename refused for a moment (a virus scanner
+  // or indexer holding the file on Windows: EPERM, EBUSY, EACCES) is tried again a few times before giving up.
+  try {
+    fs.writeFileSync(tmp, content);
+    if (now) fs.chmodSync(tmp, now.mode & 0o777);
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, reg.file); break; } catch (e) { if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; sleep(50 * (i + 1)); }
+    }
+  } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ } }
   if (fault === 'after') throw new Error(`injected fault after ${reg.name} was swapped in`);
   if (fs.readFileSync(reg.file, 'utf8') !== content) throw new Error(`${reg.name}: re-read after write does not match what was written`);
   reg.text = content; reg.stat = fs.statSync(reg.file); reg.p = parse(content);
@@ -463,7 +489,10 @@ function withStatus(text, cell, next) {
 // A command that works pasted from any folder: cd into the main copy (root resolution starts there), then the tool by
 // its absolute path (a relative one fails in a worktree of a project that gitignores .claude/, D13).
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-const compactCmd = (ctx, id, keep) => `cd ${shq(ctx.root)} && node ${shq(path.join(ctx.root, '.claude', 'tools', 'registry.mjs'))} compact ${id}${keep > 1 ? ` --keep ${keep}` : ''}`;
+// From a linked worktree the `cd` is left out (cross-check B-11): Claude Code blocks a command whose working folder is
+// the main checkout, and the tool, given by its absolute path, finds the main copy from the worktree by itself.
+const inLinkedWorktree = (ctx) => { try { return real(git(process.cwd(), ['rev-parse', '--show-toplevel'])) !== real(ctx.root); } catch { return false; } };
+const compactCmd = (ctx, id, keep) => `${inLinkedWorktree(ctx) ? '' : `cd ${shq(ctx.root)} && `}node ${shq(path.join(ctx.root, '.claude', 'tools', 'registry.mjs'))} compact ${id}${keep > 1 ? ` --keep ${keep}` : ''}`;
 function editStatus(ctx, a, change) {
   return locked(ctx, () => {
     const { live, row, id } = findRow(ctx, a);
@@ -516,7 +545,8 @@ function planCompact(status, keep, id) {
   const kept = [], moved = []; let at = -1;
   segs.forEach((s, i) => {
     if (at < 0 && isPointer.test(s.trim())) { at = kept.length; kept.push(s); return; }
-    (i < keep || KEEP_DATE_RE.test(s) ? kept : moved).push(s);
+    // Open work stays in the row (cross-check B-10): rotate holds a ✅ row back by these words in its status cell.
+    (i < keep || KEEP_DATE_RE.test(s) || LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s) ? kept : moved).push(s);
   });
   if (!moved.length) return { segs, kept, moved, status, at, added: 0 };
   const latest = [...moved, at >= 0 ? kept[at] : ''].flatMap((s) => [...s.matchAll(DOCTOR_DATE_RE)].map((m) => m[1])).sort().pop();
@@ -531,7 +561,7 @@ function compactCheck(ctx, live, row, cell, keep, id) {
   if (!plan.moved.length) return { plan, nothing: true };
   // A ✅ VERIFIED task row keeps its evidence in the row: the pointer must never stand in for it (doctor NOEVIDENCE).
   const keptText = plan.kept.filter((_, i) => i !== plan.at).join(SEG_SEP);
-  const isTasks = !!ctx.cfg.idPrefixes.T && live.name === ctx.cfg.idPrefixes.T;
+  const isTasks = isTaskFile(ctx, live.name);
   if (isTasks && classify(status) === 'VERIFIED' && !EVIDENCE_RE.test(keptText.replace(LEAD_RE, '')))
     return { plan, why: `${id} is ✅ VERIFIED and its evidence is not in the first ${keep} status segment(s); compact with a larger --keep so the evidence stays in the row` };
   const newLine = withStatus(row.text, cell, plan.status);
@@ -592,8 +622,6 @@ function cmdCompact(ctx, a) {
       throw new Error(`${hname}: verify after write failed (earlier history kept, row and moved text present)`);
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
     if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
-    const open = plan.moved.filter((s) => LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s));
-    if (open.length) say(`NOTICE: ${open.length} moved segment(s) named open work (owed, awaiting, a look …); if any is still open, append it again: ${open.map((s) => `"${s.slice(0, 60)}${chars(s) > 60 ? '…' : ''}"`).join(', ')}`);
     say(`compact ${id}: ${chars(row.text)} → ${chars(newLine)} chars; ${plan.moved.length} segment(s) moved to ${hname}`);
     return id;
   });
@@ -604,35 +632,58 @@ function cmdAppend(ctx, a) {
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
   return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
 }
-// ✅ VERIFIED evidence must exist, not only look right: a report file on disk (under the project root or registryDir),
-// a commit git resolves, or a URL (not checkable offline). Outside a git repository a sha is taken as written.
-// Who produced the evidence cannot be told from here: "the builder never closes its own task" is hard rule 8.
-function evidenceFound(ctx, text) {
-  if (/https?:\/\/\S+/.test(text)) return { ok: true };
-  const paths = [...text.matchAll(/[\w.-]+\/[\w./-]+\.(?:md|json|png|jpe?g|txt|log|html)\b/gi)].map((m) => m[0]);
-  const shas = [...paths.reduce((t, p) => t.split(p).join(' '), text).matchAll(/\b[0-9a-f]{7,40}\b/gi)].map((m) => m[0]);
-  const bases = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()];
-  // The file compact writes (reports/<ID>-history.md) exists for every compacted row; it is never a verifier's evidence.
-  if (paths.some((p) => !HISTORY_FILE_RE.test(p) && bases.some((b) => exists(path.resolve(b, p))))) return { ok: true };
-  let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
-  if (shas.length && !repo) return { ok: true };
-  for (const x of shas) { try { git(ctx.root, ['cat-file', '-e', `${x}^{commit}`]); return { ok: true }; } catch { /* not a commit here */ } }
-  return { ok: false, tried: [...paths.filter((p) => !HISTORY_FILE_RE.test(p)), ...shas], history: paths.filter((p) => HISTORY_FILE_RE.test(p)) };
+// The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
+function isTaskFile(ctx, f) {
+  const t = ctx.cfg.idPrefixes.T;
+  return !!t && !!f && real(regPath(ctx, f)) === real(regPath(ctx, t));
+}
+// ✅ VERIFIED on a task (cross-check B-3, C-12): the evidence is the verifier's verdict file and nothing else.
+// It must be <registryDir>/reports/<this ID>-verify-<sha7>.md (resolved: no other folder, no registry, no history
+// file), exist, and hold a line "VERDICT: PASS … <sha7>" (the first line of the verifier's return format); in a git
+// repository the sha must be a commit. A URL, a bare sha or any other file is refused. Who wrote the file is checked by
+// the hooks, not here: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md
+// report or running this command; the main session is not checked, and a shell can still write a file the hooks do
+// not read (AGENTS.md rule 8 says so).
+// The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
+// followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
+// is not a PASS. Group 1 is the sha field.
+export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
+export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
+export function verdictFound(ctx, id, text) {
+  const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
+  const tried = [];
+  for (const m of String(text).matchAll(VERDICT_PATH_RE)) {
+    const [, rel, rid, sha7] = m;
+    if (rid.toUpperCase() !== id.toUpperCase()) { tried.push(`${rel} (names ${rid}, not ${id})`); continue; }
+    const cands = [ctx.root, path.join(ctx.root, ctx.cfg.registryDir), process.cwd()].map((b) => path.resolve(b, rel));
+    const file = cands.find((c) => exists(c) && path.dirname(real(c)) === reports);
+    const elsewhere = !file && cands.find((c) => exists(c));
+    if (elsewhere) { tried.push(`${rel} (found at ${elsewhere}, but a verdict lives in ${path.relative(ctx.root, reports)}/: copy it with registry.mjs report ${path.basename(rel)} --from "${elsewhere}")`); continue; }
+    if (!file) { tried.push(`${rel} (no such file in ${path.relative(ctx.root, reports) || '.'}/)`); continue; }
+    const body = fs.readFileSync(mustBeLocal(file), 'utf8');
+    const short = sha7.slice(0, 7).toLowerCase();
+    const line = body.split(/\r?\n/).find((l) => { const v = VERDICT_LINE_RE.exec(l); return v && (v[1].toLowerCase().startsWith(short) || short.startsWith(v[1].toLowerCase())); });
+    if (!line) { tried.push(`${rel} (no "VERDICT: PASS · <url> · ${short}… · <date>" line)`); continue; }
+    let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
+    if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
+    return { ok: true };
+  }
+  return { ok: false, tried };
 }
 function cmdStatus(ctx, a) {
   const next = normStatus(a._[2] || '');
   const id = parseId(a._[1]);
-  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (a.file || ctx.cfg.idPrefixes[id.prefix]) === ctx.cfg.idPrefixes.T;
+  // A T-prefixed ID, or any row in the task file however --file spells it.
+  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
-  if (gated && !EVIDENCE_RE.test(next.slice('✅ VERIFIED'.length))) refuse(`✅ VERIFIED needs the fresh verifier's evidence after the marker: a report path, commit sha or URL. Closing visual work after the user's look: repeat the verifier's report, e.g. status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`);
+  if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
+  VERDICT_PATH_RE.lastIndex = 0;
   return editStatus(ctx, a, (s) => {
     const cls = classify(s);
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT or 🔎 VERIFYING: the builder sets BUILT, then a fresh verifier closes it`);
-    const ev = gated ? evidenceFound(ctx, next.slice('✅ VERIFIED'.length)) : { ok: true };
-    if (!ev.ok) refuse(`✅ VERIFIED evidence ${[
-      ev.history.length ? `refused: ${ev.history.join(', ')} ${ev.history.length > 1 ? 'are status history files' : 'is a status history file'} that registry.mjs compact writes for a long row, not a verifier's report` : '',
-      ev.tried.length ? `not found: ${ev.tried.join(', ')} (no such file under ${ctx.root} or ${ctx.cfg.registryDir}/, and no commit with that sha)` : '',
-    ].filter(Boolean).join('; evidence ')}. Give the verifier's real report (registry.mjs report copies it into ${ctx.cfg.registryDir}/reports/) or the verified commit sha. This checks that the evidence exists, not who made it: the builder never closes its own task (hard rule 8).`);
+    const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
+    if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
     const m = LEAD_RE.exec(s); return m ? next + s.slice(m[0].length) : `${next} · ${s}`;
   });
 }
@@ -744,6 +795,8 @@ function cmdRotate(ctx, a) {
   return locked(ctx, () => {
     const live = readReg(ctx, name), arch = readReg(ctx, archName, { mustExist: false });
     const archKeys = new Set(arch.p.rows.map((r) => r.key));
+    const archTexts = new Set(arch.p.rows.map((r) => r.text.replace(/\r$/, '')));
+    const repaired = [];
     const recent = new Set();
     for (const pre of new Set(live.p.rows.map((r) => r.prefix))) {
       [...new Set(live.p.rows.filter((r) => r.prefix === pre).map((r) => r.num))].sort((x, y) => y - x).slice(0, keep).forEach((n) => recent.add(keyOf(pre, n)));
@@ -752,38 +805,49 @@ function cmdRotate(ctx, a) {
     for (const r of live.p.rows) {
       const st = statusOf(r.text)?.text || '', cls = classify(st);
       if (cls !== 'VERIFIED' && cls !== 'VOID') continue;
-      if (r.combined || recent.has(r.key) || archKeys.has(r.key) || isStub(r.text) || cellsOf(r.text).length < 3) continue;
+      if (r.combined || isStub(r.text) || cellsOf(r.text).length < 3) continue;
+      // A rotation stopped between its two writes leaves the row in the archive AND in full here (cross-check B-14):
+      // the archive already holds it word for word, so only the stub is written now.
+      if (archKeys.has(r.key)) { if (archTexts.has(r.text.replace(/\r$/, ''))) repaired.push({ ...r, stub: `| ${r.id} | → archived ${today()} (${path.basename(archName)}) | ${cls === 'VOID' ? '✖ VOID' : '✅ VERIFIED'} |` }); continue; }
+      if (recent.has(r.key)) continue;
       if (LIVE_SIGNAL.test(st) || NAMED_LOOK.test(st)) { held.push(r.id); continue; }
       moved.push({ ...r, stub: `| ${r.id} | → archived ${today()} (${path.basename(archName)}) | ${cls === 'VOID' ? '✖ VOID' : '✅ VERIFIED'} |` });
     }
     if (held.length) say(`held back (✅ but status still names open work): ${held.join(', ')}`);
+    if (repaired.length) say(`repair: ${repaired.map((m) => m.id).join(', ')} already in ${path.basename(archName)} word for word (an earlier rotate stopped halfway); only the stub is written`);
     say(`${name}: ${live.p.rows.length} rows · ${moved.length} to archive · newest ${keep} per prefix kept`);
-    if (!moved.length) return 'rotate 0 rows';
-    say(`to archive: ${moved.map((m) => m.id).join(', ')}`);
-    const newLiveLines = [...live.p.lines];
-    for (const m of moved) newLiveLines[m.line] = m.stub;
+    if (!moved.length && !repaired.length) return 'rotate 0 rows';
+    if (moved.length) say(`to archive: ${moved.map((m) => m.id).join(', ')}`);
+    // Lines without their \r: a CRLF registry (Windows checkout) is rebuilt in LF here and written back in CRLF by
+    // writeChecked, and every check below compares LF text (verify-g5 N-11: rotate always failed on CRLF).
+    const lf = (t) => (t == null ? t : t.replace(/\r\n/g, '\n'));
+    const crlf = (t, like) => (t != null && /\r\n/.test(like || '') ? t.replace(/\r?\n/g, '\r\n') : t);
+    const newLiveLines = live.p.lines.map((l) => l.replace(/\r$/, ''));
+    for (const m of [...moved, ...repaired]) newLiveLines[m.line] = m.stub;
+    for (const m of [...moved, ...repaired]) m.text = m.text.replace(/\r$/, '');
     const byTable = new Map();
     for (const m of moved) {
-      const hdr = m.table >= 0 && m.table + 1 < m.line ? [live.p.lines[m.table], live.p.lines[m.table + 1]] : ['| ID | Row | Status |', '|---|---|---|'];
+      const hdr = m.table >= 0 && m.table + 1 < m.line ? [live.p.lines[m.table], live.p.lines[m.table + 1]].map((l) => l.replace(/\r$/, '')) : ['| ID | Row | Status |', '|---|---|---|'];
       const k = hdr.join('\n'); if (!byTable.has(k)) byTable.set(k, []); byTable.get(k).push(m.text);
     }
     let block = `\n## Rotated ${today()} from ${path.basename(name)}\n`;
     for (const [hdr, rows] of byTable) block += `\n${hdr}\n${rows.join('\n')}\n`;
     const archBase = arch.text ?? `# ${path.basename(archName, '.md')}\n\nRows moved out of ${path.basename(name)} by registry.mjs rotate, verbatim. Append-only.\n`;
-    let newArch = archBase.replace(/\n*$/, '\n') + block;
+    let newArch = moved.length ? lf(archBase).replace(/\n*$/, '\n') + block : lf(arch.text);
     let newLive = newLiveLines.join('\n');
     if (fault === 'rotate-pre-gate') newArch = newArch.replace(moved[0].text + '\n', '');
-    const pre = gate([live.text, arch.text], [newLive, newArch], moved, newLive, newArch);
+    const pre = gate([lf(live.text), lf(arch.text)], [newLive, newArch], [...moved, ...repaired], newLive, newArch);
     if (pre.length) refuse(`integrity gate failed; nothing written: ${pre.join('; ')}`);
-    if (a['dry-run']) return `rotate dry-run ${moved.length} rows`;
+    if (a['dry-run']) return `rotate dry-run ${moved.length} rows${repaired.length ? `, ${repaired.length} repaired` : ''}`;
     const backup = doBackup(ctx, `rotate-${path.basename(name, '.md').toLowerCase()}`, { suffix: true });
     heartbeat(ctx);
     const orig = { live: live.text, arch: arch.text };
-    writeChecked(arch, newArch);
+    if (moved.length) writeChecked(arch, newArch);
     writeChecked(live, newLive);
+    newArch = crlf(newArch, orig.arch); newLive = crlf(newLive, orig.live); // what writeChecked wrote
     if (fault === 'rotate-post-write') fs.writeFileSync(arch.file, newArch.replace(moved[0].text + '\n', ''));
     const reLive = fs.readFileSync(live.file, 'utf8'), reArch = fs.readFileSync(arch.file, 'utf8');
-    const post = gate([orig.live, orig.arch], [reLive, reArch], moved, reLive, reArch);
+    const post = gate([lf(orig.live), lf(orig.arch)], [lf(reLive), lf(reArch)], [...moved, ...repaired], lf(reLive), lf(reArch));
     if (reLive !== newLive || reArch !== newArch) post.push('re-read differs from what was written');
     if (post.length) {
       fs.writeFileSync(live.file, orig.live);
@@ -793,7 +857,7 @@ function cmdRotate(ctx, a) {
       say(`RESTORED ${name} and ${archName} byte-identical to before (backup also at ${backup})`);
       refuse(`integrity gate failed after writing; originals restored: ${post.join('; ')}`);
     }
-    return `rotate ${moved.length} rows`;
+    return `rotate ${moved.length} rows${repaired.length ? `, ${repaired.length} repaired` : ''}`;
   });
 }
 
@@ -885,6 +949,13 @@ function cmdLine(ctx, a) {
       const want = String(a.replace).replace(/\r$/, '');
       const at = lines.map((l, i) => (l.replace(/\r$/, '') === want && i > sec.start && i < sec.end ? i : -1)).filter((i) => i >= 0);
       if (at.length !== 1) refuse(`--replace text matches ${at.length} lines in ${a.section} of ${name}; it must match exactly one, copied exactly`);
+      // A row with an ID, a table header or its separator is never replaced by line (cross-check B-2): that deleted a
+      // task row with no backup and nothing noticed. Rows change through append/status; a wrong row gets a ✖ VOID.
+      const old = lines[at[0]].replace(/\r$/, '');
+      if (rowIdsOf(old)) refuse(`--replace names the row of ${rowIdsOf(old).map((x) => x.id).join(', ')}: a row with an ID is changed only with append or status (a row that should not exist gets status "✖ VOID <why>"), never replaced`);
+      const sep = (l) => /^\|[\s:|-]+\|?$/.test(String(l || '').replace(/\r$/, ''));
+      if (old.startsWith('|') && (sep(old) || (at[0] + 1 < sec.end && sep(lines[at[0] + 1]))))
+        refuse('--replace names a table header or its separator line; those are never replaced (the rows under them would lose their columns)');
       lines.splice(at[0], 1, ...text.split('\n'));
     } else {
       // A section that holds a table (FACTS, Standing Obligations) takes table rows only, added at the end of
@@ -1023,6 +1094,17 @@ function cmdClaims(ctx) {
 // ---------- main ----------
 const COMMANDS = { mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
+// The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
+// only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
+function denied(ctx, e) {
+  const regDir = path.join(ctx.root, ctx.cfg?.registryDir || '.claude'), state = path.join(ctx.root, '.claude', '.state');
+  // https://code.claude.com/docs/en/sandboxing (read 2026-11-17): sandboxed commands write the working folder, added
+  // folders and the temp folder; "sandbox.filesystem.allowWrite" adds paths.
+  return `${e.code}: ${e.path || 'a file'} could not be written (${e.syscall || 'write'}); that write did not happen. `
+    + `Registry writes always go to the main copy (${ctx.root}). If Claude Code's sandbox is on, a session may write only its own folder: `
+    + `add "sandbox": {"filesystem": {"allowWrite": ["${regDir}", "${state}"]}} to .claude/settings.local.json and restart the session, or run this command from a session in the main checkout. `
+    + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
+}
 function main() {
   const ctx = { lock: null };
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
@@ -1035,6 +1117,7 @@ function main() {
     process.exitCode = 0;
   } catch (e) {
     if (e instanceof Refusal || e instanceof Conflict) { say(`ERR ${e.message}`); process.exitCode = 1; }
+    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) { say(`ERR ${denied(ctx, e)}`); process.exitCode = 1; }
     else { console.error(e?.stack || e); say(`ERR crash: ${e?.message || e}`); process.exitCode = 2; }
   }
 }

@@ -92,22 +92,29 @@ test('(a) race: 20 parallel mints get 20 unique consecutive IDs, 20 rows, counte
   assert.ok(!fs.existsSync(path.join(root, '.claude', '.state', 'locks', 'registry.lock')), 'lock released');
 });
 
-test('(b) stale lock: dead PID and old mtime are broken with a notice; a live fresh lock is waited on then refused', () => {
+// Fix 23 changed this test (B-9): an old lock whose holder is alive on this machine used to be broken after 60 s.
+test('(b) stale lock: a dead PID, or an old lock from another machine, is broken with a notice; a live holder, fresh or old, is waited on then refused', () => {
   const root = project();
   const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
-  const plant = (pid, ageS = 0) => {
+  const plant = (pid, ageS = 0, host = os.hostname()) => {
     fs.mkdirSync(lock, { recursive: true });
     const o = path.join(lock, 'owner.json');
-    fs.writeFileSync(o, JSON.stringify({ pid, host: os.hostname(), token: `planted-${pid}`, cmd: 'test', since: 'x' }));
+    fs.writeFileSync(o, JSON.stringify({ pid, host, token: `planted-${pid}`, cmd: 'test', since: 'x' }));
     if (ageS) { const t = new Date(Date.now() - ageS * 1000); fs.utimesSync(o, t, t); fs.utimesSync(lock, t, t); }
   };
   const dead = spawnSync(process.execPath, ['-e', '0']).pid;
   plant(dead);
   let r = run(root, ['mint', 'T', '--title', 'after dead holder']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, new RegExp(`broke stale registry lock .*holder PID ${dead} is not running`));
-  plant(process.pid, 120);
+  plant(process.pid, 120, 'another-machine');
   r = run(root, ['mint', 'T', '--title', 'after old lock']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, /broke stale registry lock .*older than 60 s/);
+  plant(process.pid, 120);
+  let held = sha(tasks(root));
+  r = run(root, ['mint', 'T', '--title', 'live old holder'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /^ERR registry lock busy/); assert.doesNotMatch(r.out, /broke/);
+  assert.equal(sha(tasks(root)), held, 'a live holder is never broken, however old its lock');
+  fs.rmSync(lock, { recursive: true });
   plant(process.pid);
   const before = sha(tasks(root));
   r = run(root, ['mint', 'T', '--title', 'blocked'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
@@ -217,8 +224,10 @@ test('(e) legacy v1 TASKS.md: header + 20 rows parse; check, next, mint, status 
   assert.ok(after.includes(rows[19]), 'existing rows untouched');
   const built = rows.map((r) => /^\|\s*(T-\d+)/.exec(r)[1]).find((id, i) => /\|\s*🔧 \*\*/.test(rows[i]));
   if (built) {
-    assert.equal(run(root, ['status', built, '✅ VERIFIED reports/verify.md']).code, 0);
-    assert.match(fs.readFileSync(tasks(root), 'utf8'), new RegExp(`^\\| ${built} \\|.*\\| ✅ VERIFIED reports/verify\\.md \\*\\*`, 'm'), 'legacy bold status keeps its text, only the marker changes');
+    fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', 'reports', `${built}-verify-abc1234.md`), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+    assert.equal(run(root, ['status', built, `✅ VERIFIED reports/${built}-verify-abc1234.md`]).code, 0);
+    assert.match(fs.readFileSync(tasks(root), 'utf8'), new RegExp(`^\\| ${built} \\|.*\\| ✅ VERIFIED reports/${built}-verify-abc1234\\.md \\*\\*`, 'm'), 'legacy bold status keeps its text, only the marker changes');
   }
   const padded = rows.map((r) => /^\|\s*(T-0\d+)/.exec(r)?.[1]).find(Boolean);
   if (padded) assert.equal(run(root, ['append', `T-${Number(padded.slice(2))}`, '--text', 'unpadded lookup']).last, `OK ${padded}`);
@@ -271,32 +280,38 @@ test('check flags duplicates; a crash exits 2 with ERR crash', () => {
   assert.equal(r.code, 2); assert.match(r.last, /^ERR crash:/);
 });
 
-test('✅ VERIFIED on a task: refused from OPEN or without evidence; allowed from BUILT with a report path or sha', () => {
+// Fix 13 changed this test: a report path or a sha used to be enough; now only the verifier's verdict file is.
+test('✅ VERIFIED on a task: refused from OPEN or without evidence; allowed from BUILT with the verifier\'s verdict file', () => {
   const root = project({ rows: ['| T-1 | a | ⬜ OPEN |', '| T-2 | b | 🔧 BUILT · 1a2b3c4 |'] });
   const before = sha(tasks(root));
-  const open = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify.md']);
+  const open = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify-abc1234.md']);
   assert.equal(open.code, 1); assert.match(open.last, /is OPEN, not 🔧 BUILT/);
   const bare = run(root, ['status', 'T-2', '✅ VERIFIED']);
-  assert.equal(bare.code, 1); assert.match(bare.last, /needs the fresh verifier's evidence/);
+  assert.equal(bare.code, 1); assert.match(bare.last, /needs the verifier's report/);
   assert.equal(sha(tasks(root)), before, 'refusals write nothing');
-  const ghost = run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify.md, PASS at 390/1440']);
-  assert.equal(ghost.code, 1); assert.match(ghost.last, /evidence not found: reports\/T-2-verify\.md.*not who made it/);
-  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify.md'), 'PASS\n');
-  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify.md, PASS at 390/1440']).last, 'OK T-2');
+  const ghost = run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify-abc1234.md, PASS at 390/1440']);
+  assert.equal(ghost.code, 1); assert.match(ghost.last, /evidence refused: reports\/T-2-verify-abc1234\.md \(no such file/);
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify-abc1234.md, PASS at 390/1440']).last, 'OK T-2');
   const minted = run(root, ['mint', 'T', '--title', 'x', '--status', '✅ VERIFIED abc1234']);
   assert.equal(minted.code, 1, 'a task is never minted closed');
   const m = run(root, ['mint', 'T', '--title', 'no criterion']);
   assert.equal(m.code, 0); assert.match(m.out, /WARN: a T row needs --cells "closes when/);
 });
 
-test('✅ VERIFIED in a git repository: a sha that is not a commit is refused, the verified commit is accepted (final round)', () => {
+// Fix 13 changed this test: a bare commit sha and a URL used to close a task; now they are refused.
+test('✅ VERIFIED in a git repository: the verdict file\'s sha must be a commit; a bare sha or a URL is refused', () => {
   const root = project({ rows: ['| T-1 | a | 🔧 BUILT |', '| T-2 | b | 🔧 BUILT |'] });
   git(root, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(root, 'a.txt'), 'a'); git(root, 'add', 'a.txt'); git(root, 'commit', '-qm', 'build T-1');
   const head = git(root, 'rev-parse', '--short', 'HEAD');
-  const fake = run(root, ['status', 'T-1', '✅ VERIFIED abc1234']);
-  assert.equal(fake.code, 1, fake.out); assert.match(fake.last, /evidence not found: abc1234/);
-  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head}`]).last, 'OK T-1');
-  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED https://preview.example.com/t2 checked at 390 and 1440']).last, 'OK T-2', 'a URL cannot be checked offline and is taken');
+  const rep = path.join(root, '.claude', 'reports'); fs.mkdirSync(rep, { recursive: true });
+  fs.writeFileSync(path.join(rep, 'T-1-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+  const fake = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify-abc1234.md']);
+  assert.equal(fake.code, 1, fake.out); assert.match(fake.last, /abc1234 is not a commit here/);
+  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head}`]).code, 1, 'a bare sha is not a verdict');
+  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED https://preview.example.com/t2 checked at 390 and 1440']).code, 1, 'a URL is not a verdict');
+  fs.writeFileSync(path.join(rep, `T-1-verify-${head}.md`), `# T-1\nVERDICT: PASS · https://p.example · ${head} · 2026-09-30\n`);
+  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head} · reports/T-1-verify-${head}.md`]).last, 'OK T-1');
 });
 
 test('show and list read the main copy; line appends or replaces one line; report never overwrites', () => {
@@ -431,7 +446,7 @@ test('one row rule, final round: combined keys, italic IDs and escaped pipes rea
 test('registry.mjs imported as a module runs nothing and exports its parser', () => {
   const src = `const R = await import(${JSON.stringify(new URL(`file://${TOOL}`).href)}); console.log(JSON.stringify(Object.keys(R).sort()));`
     + 'const p = R.parse("# T\\n> **ID counter — next free: `T-3`**\\n\\n## Open\\n| T-1 | a | ⬜ OPEN |\\n| T-1a | b | ⬜ OPEN |\\n");'
-    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived x | ✅ |"));';
+    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived 2026-09-01 | ✅ |"));';
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', src], { cwd: TMP, env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const [keys, facts] = r.stdout.trim().split('\n');
@@ -478,7 +493,7 @@ test('a visual close after the user\'s look: the bare call is refused with the e
   const root = project({ rows: ['| T-1 | a | 🔎 VERIFYING · verifier PASS sha abc1234 · reports/T-1-verify-abc1234.md · the user\'s look owed |', '| T-2 | b | ⬜ OPEN |'] });
   const bare = run(root, ['status', 'T-1', '✅ VERIFIED the user\'s look 2026-09-30']);
   assert.equal(bare.code, 1); assert.match(bare.last, /status T-1 "✅ VERIFIED the user's look \d{4}-\d\d-\d\d · verifier PASS reports\/T-1-verify-<sha7>\.md"/);
-  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), 'PASS\n');
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
   assert.equal(run(root, ['status', 'T-1', '✅ VERIFIED the user\'s look 2026-09-30 · verifier PASS reports/T-1-verify-abc1234.md']).last, 'OK T-1');
 });
 
@@ -591,9 +606,9 @@ test('status over rowBudget names the exact compact command; after compact the s
   const filler = 'builder note '.repeat(105).trim();
   const root = project({ rows: [`| T-2 | b | closes when x | 🔧 BUILT 1a2b3c4 · ${filler} · opened 2026-10-01 |`] });
   assert.ok([...rowOf(root, 'T-2')].length > 1400 && [...rowOf(root, 'T-2')].length <= 1500, 'fixture sits just under the budget');
-  const verified = '✅ VERIFIED evidence reports/T-2-verify.md, fresh verifier PASS at 390 and 1440 on every page, focus ring unchanged, no layout shift';
+  const verified = '✅ VERIFIED evidence reports/T-2-verify-1a2b3c4.md, fresh verifier PASS at 390 and 1440 on every page, focus ring unchanged';
   fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify.md'), 'PASS\n');
+  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify-1a2b3c4.md'), 'VERDICT: PASS · https://p.example · 1a2b3c4 · 2026-10-02\n');
   const before = sha(tasks(root));
   const full = run(root, ['status', 'T-2', verified]);
   assert.equal(full.code, 1, full.out);
@@ -603,11 +618,11 @@ test('status over rowBudget names the exact compact command; after compact the s
   assert.equal(sha(tasks(root)), before, 'refusals write nothing');
   const pasted = pasteHint(root, full.last);
   assert.equal(pasted.status, 0, pasted.stdout + pasted.stderr); assert.match(pasted.stdout, /OK T-2\n$/);
-  const ghost = run(root, ['status', 'T-2', verified.replace('T-2-verify.md', 'T-2-missing.md')]);
-  assert.equal(ghost.code, 1, 'compact does not weaken the evidence check'); assert.match(ghost.last, /evidence not found: reports\/T-2-missing\.md/);
+  const ghost = run(root, ['status', 'T-2', verified.replace('T-2-verify-1a2b3c4.md', 'T-2-verify-9a9b9c9.md')]);
+  assert.equal(ghost.code, 1, 'compact does not weaken the evidence check'); assert.match(ghost.last, /evidence refused: reports\/T-2-verify-9a9b9c9\.md \(no such file/);
   const hp = run(root, ['status', 'T-2', '✅ VERIFIED history reports/T-2-history.md']);
   assert.equal(hp.code, 1, 'the history file compact wrote is not verifier evidence');
-  assert.match(hp.last, /evidence refused: reports\/T-2-history\.md is a status history file that registry\.mjs compact writes/); assert.doesNotMatch(hp.last, /no such file/);
+  assert.match(hp.last, /needs the verifier's report/);
   for (const v of ['reports/T-2-HISTORY.md', 'reports/t-2-history.MD', '.claude/reports/T-2-History.md']) {
     const r = run(root, ['status', 'T-2', `✅ VERIFIED ${v}`]); assert.equal(r.code, 1, `${v}: ${r.last}`);
   }

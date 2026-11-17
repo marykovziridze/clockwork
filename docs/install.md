@@ -25,6 +25,8 @@ Exit codes: 0 ok, 1 refused or conflicts, 2 crashed. The installer never rewrite
 
 **Commit (and push) before any `claude -w` session.** A worktree holds only committed files, from origin's default branch; `--apply` prints the command. A project may keep `.claude/` gitignored (D13): `.worktreeinclude` then copies the kit into each worktree.
 
+**Sandbox and worktree sessions.** `registry.mjs` writes every row to the main copy, also from a `claude -w` session. With Claude Code's sandbox on, a sandboxed command may write only its own folder, the temp folder and added folders (https://code.claude.com/docs/en/sandboxing), so every registry write from a worktree is refused. `registry.mjs` then says so and names the setting: add the main copy's registry folder and `.claude/.state` to `"sandbox": {"filesystem": {"allowWrite": [...]}}` in `.claude/settings.local.json`, or write rows from a session in the main checkout. Not tried in a sandboxed session.
+
 ## Bring an existing project in
 
 Run `/clockwork-onboard` in the project. It handles three cases: a project on Clockwork v1, a project with its own documents, and a project with none. A project already on 2.0 or later gets sweep mode (documents only).
