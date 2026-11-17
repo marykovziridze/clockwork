@@ -134,7 +134,8 @@ export function chunkLines(text, max = 8000) {
 // source. 8 x 2 + 4 x 2 = 24 agents at most, under the 25 that Claude Code flags as large and far under its 1,000
 // (https://code.claude.com/docs/en/workflows "Behavior and limits", read 2026-11-17).
 export const RUN_MAX = { chunks: 8, sources: 4, perChunk: 2, conflictsPerSource: 2 };
-export const TOKENS_PER_AGENT = 50_000; // assumption, not measured: shown as an estimate, never as a price
+export const TOKENS_PER_AGENT = 30_000; // instructions and answer per agent: an assumption, not measured; the chunk text is added on top
+export const CHUNK_MAX = 16_000; // --max cap, and twice it is the most text one chunk may carry (verify-g3 N7: one 500 KB line was one chunk)
 // The model an agent file pins (`model:` in its frontmatter); null = inherit = the session's model.
 export function agentModelOf(file) {
   try {
@@ -159,8 +160,10 @@ export function planRuns(sources, model = null) {
   return runs.map((r, i) => {
     const maxAgents = r.chunks * RUN_MAX.perChunk + r.sources.length * RUN_MAX.conflictsPerSource;
     const textBytes = r.sources.reduce((n, s) => n + s.chunks.reduce((m, c) => m + Buffer.byteLength(c.text || ''), 0), 0);
+    // Each chunk's text is read twice (extractor and critic): about 4 bytes a token.
+    const total = maxAgents * TOKENS_PER_AGENT + 2 * Math.ceil(textBytes / 4);
     return { sources: r.sources, maxAgents,
-      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(maxAgents * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)${textBytes ? `, plus about ${Math.ceil(textBytes / 4000)}k tokens this session writes to pass the source text in` : ''}` };
+      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(total / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent plus each chunk's text read twice, not measured)${textBytes ? `, plus about ${Math.ceil(textBytes / 4000)}k tokens this session writes to pass the source text in` : ''}` };
   });
 }
 
@@ -366,8 +369,13 @@ const CMD = {
     // Each chunk carries its text: the extractor has no file tools and reads only its brief (cross-check D-6).
     const runs = planRuns(files.map((f) => {
       const text = readUtf8(f), lines = text.split('\n');
+      const max = Math.min(CHUNK_MAX, Number(a.max) || 8000);
       return { source: f, header: splitSource(text).header.replace(MARKER, '').trim(),
-        chunks: chunkLines(text, Number(a.max) || 8000).map((c) => ({ ...c, text: lines.slice(c.startLine - 1, c.endLine).join('\n') })) };
+        chunks: chunkLines(text, max).map((c) => {
+          const t = lines.slice(c.startLine - 1, c.endLine).join('\n');
+          if (Buffer.byteLength(t) > 2 * CHUNK_MAX) refuse(`${f} lines ${c.startLine}-${c.endLine} are ${Math.round(Buffer.byteLength(t) / 1024)} KB in one piece (a very long line): save the source with its line breaks, or split it, so no chunk is over ${2 * CHUNK_MAX / 1000} KB`);
+          return { ...c, text: t };
+        }) };
     }), agentModelOf(path.join(HERE, '..', '..', 'agents', 'extractor.md')));
     say(JSON.stringify(runs.map((r) => ({ sources: r.sources, maxAgents: r.maxAgents }))));
     for (const r of runs) say(r.line);

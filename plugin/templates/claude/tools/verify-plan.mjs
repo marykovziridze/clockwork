@@ -78,7 +78,7 @@ export function plan(a, rulesText, model) {
   const { lens, groups, ruleRows, pages, unknownGroups, knownGroups } = lensPlan(a, rows);
   const maxAgents = 1 + lens + MAX_REFUTERS; // 1 = pin
   const who = model ? `on ${model} (the verifier agent's model)` : "on the session's model (the verifier agent sets none)";
-  const line = `PLAN at most ${maxAgents} agents, all ${who}: 1 pin, ${lens} lens agent(s) (${groups.length} rule group(s) x ${pages} page(s) + craft, responsive, accessibility per page + flows + 1 adversarial), up to ${MAX_REFUTERS} refuters (one per BLOCK) · about ${((1 + lens) * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens before refuters (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)`;
+  const line = `PLAN at most ${maxAgents} agents, all ${who}: 1 pin, ${lens} lens agent(s) (${groups.length} rule group(s) x ${pages} page(s) + craft, responsive, accessibility per page + flows + 1 adversarial), up to ${MAX_REFUTERS} refuters (one per BLOCK) · about ${(lens * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens for the lens agents, the same figure the run logs (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)`;
   return { rows, lens, maxAgents, ruleRows, line, over: lens > MAX_LENS, unknownGroups, knownGroups };
 }
 

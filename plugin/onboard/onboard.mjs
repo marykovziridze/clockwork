@@ -508,7 +508,7 @@ export const PIN_COST = 'A pin moves every agent to that model. Per token at API
 export function estimate(d, { only = null, agentModel = null } = {}) {
   const pre = only ? only.replace(/\/+$/, '') + '/' : null;
   const docs = (d.docs || []).filter((x) => SWEPT_KINDS.has(x.kind) && !x.offloaded && (!pre || x.path.startsWith(pre)));
-  const units = docs.reduce((n, x) => n + (DOC_TEXT.has(path.posix.extname(x.path).toLowerCase()) ? Math.max(1, Math.ceil(x.bytes / 16_000)) : Math.max(1, Math.ceil(x.bytes / 200_000))), 0);
+  const units = docs.reduce((n, x) => n + (DOC_TEXT.has(path.posix.extname(x.path).toLowerCase()) ? Math.max(1, x.lines !== undefined ? Math.ceil(x.lines / 400) : Math.ceil(x.bytes / 16_000)) : Math.max(1, Math.ceil(x.bytes / 200_000))), 0);
   const pdfUnits = docs.filter((x) => /\.pdf$/i.test(x.path)).reduce((n, x) => n + Math.max(1, Math.ceil(x.bytes / 200_000)), 0);
   const unitCap = Math.min(units, 300);
   const batches = Math.ceil(docs.length / 20);
@@ -536,7 +536,10 @@ export function discover(projectArg) {
   const off = new Set(offloaded);
   // documentation
   const docs = [];
-  for (const f of w.files) { const k = docKind(f.rel); if (k) docs.push({ path: f.rel, bytes: f.size, kind: k, ...(f.offloaded ? { offloaded: true } : {}) }); }
+  // A text document's line count too: the sweep cuts pieces of 400 lines, so estimate counts pieces by lines, not
+  // bytes (verify-g3 N11: 100 short-line documents were estimated at 100 pieces and held 500).
+  const lineCount = (f) => { if (f.offloaded || f.size > BIG || !DOC_TEXT.has(path.posix.extname(f.rel).toLowerCase())) return undefined; try { const b = fs.readFileSync(path.join(root, f.rel)); let n = 0; for (const c of b) if (c === 10) n++; return n + (b.length && b[b.length - 1] !== 10 ? 1 : 0); } catch { return undefined; } };
+  for (const f of w.files) { const k = docKind(f.rel); if (k) { const lines = lineCount(f); docs.push({ path: f.rel, bytes: f.size, ...(lines !== undefined ? { lines } : {}), kind: k, ...(f.offloaded ? { offloaded: true } : {}) }); } }
   // registries
   const registries = [];
   const regFiles = docs.filter((d) => d.kind === 'registry');
