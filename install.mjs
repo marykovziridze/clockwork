@@ -118,13 +118,24 @@ function classify(rel, stack, registryDir) {
   return { kind: 'managed', dest };
 }
 
-// settings.json merge: add hook handlers whose command is missing; never remove or reorder.
-// Hook shape (https://code.claude.com/docs/en/hooks#configuration): hooks.<Event>[] = { matcher?, hooks: [{ type, command, timeout? }] }.
-// A handler that runs the same .claude/hooks/<file> with a different command string counts as present (no double run).
-const script = (cmd) => (/\.claude\/hooks\/([\w.-]+)/.exec(cmd || '') || [])[1] || null;
-function mergeSettings(cur, tpl) {
+// settings.json merge: add hook handlers whose script is missing; update a kit handler the user never changed; never
+// remove anything else or reorder. Hook shape (https://code.claude.com/docs/en/hooks#configuration, read 2026-11-17):
+// hooks.<Event>[] = { matcher?, hooks: [{ type, command, args?, timeout?, onFailure?, ... }] }.
+// A handler is the kit's when it runs a .claude/hooks/<file> (in `command`, or in `args` for exec form).
+// - same matcher and same handler as the template: nothing to do.
+// - same script, and (matcher, handler) equal an earlier kit default from hook-history.json: the user never touched
+//   it, so it is brought to the template (matcher, command form and new fields such as onFailure; E-9, A-18).
+// - same script, anything else: the user's own; kept, and reported with what the kit uses (no double run).
+const script = (h) => (/\.claude\/hooks\/([\w.-]+)/.exec([h?.command || '', ...(Array.isArray(h?.args) ? h.args : [])].join(' ')) || [])[1] || null;
+const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+const matcherOf = (g) => g?.matcher ?? '';
+// Was (matcher, handler) for this event and script ever a kit default?
+const pastDefault = (history, ev, matcher, h) => history.some((entry) => (entry.hooks?.[ev] || []).some((g) => matcherOf(g) === matcher
+  && (g.hooks || []).some((x) => script(x) === script(h) && same(x, h))));
+function mergeSettings(cur, tpl, history = []) {
   const out = structuredClone(cur);
-  const added = []; const differs = [];
+  const added = []; const updated = []; const differs = [];
   for (const [k, v] of Object.entries(tpl)) {
     if (k === 'hooks') continue;
     if (!(k in out)) { out[k] = structuredClone(v); added.push(`setting ${k}`); continue; }
@@ -136,24 +147,39 @@ function mergeSettings(cur, tpl) {
       }
     }
   }
+  // Put handler h into the event's group with matcher m (the first such group, else a new group at the end).
+  const place = (ev, g, h) => {
+    out.hooks ??= {};
+    out.hooks[ev] ??= [];
+    let target = out.hooks[ev].find((x) => matcherOf(x) === matcherOf(g));
+    if (!target) { target = { ...structuredClone(g), hooks: [] }; out.hooks[ev].push(target); }
+    target.hooks.push(structuredClone(h));
+  };
   for (const [ev, groups] of Object.entries(tpl.hooks || {})) {
     for (const g of groups) {
-      let target = null;
       for (const h of g.hooks || []) {
-        const have = (out.hooks?.[ev] || []).flatMap((x) => x.hooks || []);
-        if (have.some((x) => x.command === h.command)) continue;
-        const same = have.find((x) => script(x.command) && script(x.command) === script(h.command));
-        if (same) { differs.push(`${ev} runs ${script(h.command)} with your own command — kept yours; kit uses: ${h.command}`); continue; }
-        out.hooks ??= {};
-        out.hooks[ev] ??= [];
-        target ??= out.hooks[ev].find((x) => (x.matcher ?? '') === (g.matcher ?? ''));
-        if (!target) { target = { ...structuredClone(g), hooks: [] }; out.hooks[ev].push(target); }
-        target.hooks.push(structuredClone(h));
-        added.push(`${ev} ${script(h.command) || h.command}`);
+        const have = (out.hooks?.[ev] || []).flatMap((grp) => (grp.hooks || []).map((x, i) => ({ grp, x, i })));
+        if (have.some(({ grp, x }) => same(x, h) && matcherOf(grp) === matcherOf(g))) continue;
+        const name = script(h);
+        if (!name) { if (!have.some(({ x }) => x.command === h.command)) { place(ev, g, h); added.push(`${ev} ${h.command}`); } continue; }
+        const mine = have.find(({ x }) => script(x) === name);
+        if (!mine) { place(ev, g, h); added.push(`${ev} ${name}`); continue; }
+        if (!pastDefault(history, ev, matcherOf(mine.grp), mine.x)) {
+          differs.push(`${ev} runs ${name} with your own settings — kept yours; kit uses: matcher ${JSON.stringify(g.matcher ?? '(none)')}, ${JSON.stringify(h)}`);
+          continue;
+        }
+        if (matcherOf(mine.grp) === matcherOf(g) || mine.grp.hooks.length === 1) {
+          mine.grp.hooks[mine.i] = structuredClone(h);
+          if (g.matcher === undefined) delete mine.grp.matcher; else mine.grp.matcher = g.matcher;
+        } else { // the group also holds the user's own handlers: leave them, move the kit's to the new matcher
+          mine.grp.hooks.splice(mine.i, 1);
+          place(ev, g, h);
+        }
+        updated.push(`${ev} ${name}`);
       }
     }
   }
-  return { out, added, differs };
+  return { out, added, updated, differs };
 }
 
 function linesMerge(curText, tplLines) {
@@ -273,6 +299,9 @@ function main() {
   try { version = fs.readFileSync(path.join(path.dirname(TPL), 'VERSION'), 'utf8').trim(); } catch { /* fall back below */ }
   if (!version) { try { version = readJson(path.join(TPL, 'clockwork.json')).clockworkVersion || ''; } catch { /* none */ } }
   version ||= 'unknown';
+  // Every hook wiring the kit has shipped (kit root, next to VERSION); missing = no earlier defaults known.
+  let hookHistory = {};
+  try { hookHistory = readJson(path.join(path.dirname(TPL), 'hook-history.json')); } catch { /* none: entries are only added */ }
 
   // The config this install uses: the project's own clockwork.json, else the template filled in below.
   const fillCfg = (j) => {
@@ -357,9 +386,10 @@ function main() {
       if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf }); continue; }
       let cur;
       try { cur = readJson(d); } catch (e) { plan.push({ action: 'conflict', dest: c.dest, note: `not valid JSON (${e.message}) — fix by hand, then re-run` }); continue; }
-      const { out, added, differs } = mergeSettings(cur, JSON.parse(buf.toString('utf8')));
-      notices.push(...differs.map((x) => `settings.json: ${x}`));
-      if (added.length) plan.push({ action: 'merge', dest: c.dest, note: `adds ${added.join(', ')}`, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
+      const { out, added, updated, differs } = mergeSettings(cur, JSON.parse(buf.toString('utf8')), hookHistory[c.codex ? 'codex' : 'settings'] || []);
+      notices.push(...differs.map((x) => `${path.posix.basename(c.dest)}: ${x}`));
+      const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : ''].filter(Boolean).join('; ');
+      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
       if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf }); continue; }

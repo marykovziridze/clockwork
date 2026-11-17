@@ -1,0 +1,131 @@
+{
+  "about": "Every hook wiring the kit has shipped, oldest first. install.mjs updates a project hook entry (its matcher and handler) when it equals one of these: the user never changed it, so it is the kit's to bring up to date. An entry that equals none is the user's and is kept. Append a new entry whenever templates/claude/settings.json or templates/codex/hooks.json changes; never edit or remove one (test/installer.test.mjs checks the last entry equals the template). Sources: git history of both files (kit repo from 2.3.0, the earlier Claude-Capabilities/clockwork history from 2.1.0).",
+  "settings": [
+    {
+      "kit": "2.1.0 to 2.5.0",
+      "hooks": {
+        "SessionStart": [
+          {
+            "matcher": "startup|resume|clear|compact|fork",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/session-start.mjs",
+                "timeout": 45,
+                "statusMessage": "Clockwork: checking repo, peers and doctor"
+              }
+            ]
+          }
+        ],
+        "PreToolUse": [
+          {
+            "matcher": "Bash|Monitor",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-bash.mjs",
+                "timeout": 15
+              }
+            ]
+          },
+          {
+            "matcher": "Edit|Write",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-edit.mjs",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/prompt-intake.mjs",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/clockwork-doctor.mjs",
+                "timeout": 60
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "codex": [
+    {
+      "kit": "2.4.0 to 2.5.0",
+      "hooks": {
+        "SessionStart": [
+          {
+            "matcher": "startup|resume|clear|compact|fork",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "c=\"$(git rev-parse --git-common-dir 2>/dev/null)\" || exit 0; d=\"$(cd \"$c/..\" && pwd)\" && CLAUDE_PROJECT_DIR=\"$d\" CLOCKWORK_HOST=codex node \"$d/.claude/hooks/session-start.mjs\"",
+                "timeout": 45,
+                "statusMessage": "Clockwork: checking repo, peers and doctor"
+              }
+            ]
+          }
+        ],
+        "PreToolUse": [
+          {
+            "matcher": "^Bash$",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "c=\"$(git rev-parse --git-common-dir 2>/dev/null)\" || exit 0; d=\"$(cd \"$c/..\" && pwd)\" && CLAUDE_PROJECT_DIR=\"$d\" CLOCKWORK_HOST=codex node \"$d/.claude/hooks/guard-bash.mjs\"",
+                "timeout": 15
+              }
+            ]
+          },
+          {
+            "matcher": "^apply_patch$",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "c=\"$(git rev-parse --git-common-dir 2>/dev/null)\" || exit 0; d=\"$(cd \"$c/..\" && pwd)\" && CLAUDE_PROJECT_DIR=\"$d\" CLOCKWORK_HOST=codex node \"$d/.claude/hooks/guard-edit.mjs\"",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "c=\"$(git rev-parse --git-common-dir 2>/dev/null)\" || exit 0; d=\"$(cd \"$c/..\" && pwd)\" && CLAUDE_PROJECT_DIR=\"$d\" CLOCKWORK_HOST=codex node \"$d/.claude/hooks/prompt-intake.mjs\"",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "c=\"$(git rev-parse --git-common-dir 2>/dev/null)\" || exit 0; d=\"$(cd \"$c/..\" && pwd)\" && CLAUDE_PROJECT_DIR=\"$d\" CLOCKWORK_HOST=codex node \"$d/.claude/hooks/clockwork-doctor.mjs\"",
+                "timeout": 60
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -443,3 +443,77 @@ test('install copies only templates/: a .claude/ folder at the kit root (a live 
   assert.equal(real.code, 0, real.out);
   assert.doesNotMatch(real.out, /scheduled_tasks/);
 });
+
+// ── Fix 1 (cross-check E-9, A-18): an upgrade updates a kit hook entry that still equals an earlier kit default ───
+// hook-history.json (next to VERSION) lists every kit default the hook files have had; a project entry equal to one of
+// them is the kit's, untouched, so --apply brings it to the current template. An entry the user changed is kept.
+const OLD_START = { type: 'command', command: START_CMD, timeout: 45 };
+function kitWithHistory() {
+  const t = kit(); const k = path.dirname(t);
+  const old = { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }], Stop: [{ hooks: [{ type: 'command', command: DOCTOR_CMD, timeout: 60 }] }] };
+  const cur = { SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start.mjs'], timeout: 45, onFailure: 'block' }] }],
+    Stop: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.claude/hooks/clockwork-doctor.mjs'], timeout: 60 }] }] };
+  put(path.join(t, 'claude', 'settings.json'), JSON.stringify({ hooks: cur }));
+  put(path.join(k, 'hook-history.json'), JSON.stringify({ settings: [{ kit: 'old', hooks: old }, { kit: 'new', hooks: cur }], codex: [] }));
+  return { t, cur };
+}
+
+test('Fix 1: an entry equal to an earlier kit default is updated (matcher, command form, new fields); a user-changed one is kept and reported', () => {
+  const { t, cur } = kitWithHistory();
+  const p = proj();
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: {
+    SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }],
+    Stop: [{ hooks: [{ type: 'command', command: DOCTOR_CMD, timeout: 5 }] }] } })); // timeout changed by the user
+  const r = run(t, [p, '--apply', '--stack', 'nextjs']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(row(r.out, '.claude/settings.json'), /^merge .*updates SessionStart session-start\.mjs/);
+  const s = JSON.parse(read(path.join(p, '.claude/settings.json')));
+  assert.deepEqual(s.hooks.SessionStart, cur.SessionStart, 'old kit default replaced by the current one');
+  assert.deepEqual(s.hooks.Stop, [{ hooks: [{ type: 'command', command: DOCTOR_CMD, timeout: 5 }] }], 'user-changed entry kept');
+  assert.match(r.out, /NOTE {2}settings\.json: Stop runs clockwork-doctor\.mjs with your own settings — kept yours/);
+  const again = run(t, [p, '--apply']);
+  assert.match(row(again.out, '.claude/settings.json'), /^keep/, again.out);
+});
+
+test('Fix 1: a kit entry sharing a group with the user\'s own handler moves to the new matcher; the user\'s handler is untouched', () => {
+  const { t, cur } = kitWithHistory();
+  const p = proj();
+  const mine = { type: 'command', command: 'echo mine' };
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: {
+    SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [mine, OLD_START] }] } }));
+  const r = run(t, [p, '--apply', '--stack', 'nextjs']);
+  assert.equal(r.code, 0, r.out);
+  const s = JSON.parse(read(path.join(p, '.claude/settings.json')));
+  assert.deepEqual(s.hooks.SessionStart, [{ matcher: 'startup|resume|clear|compact', hooks: [mine] }, cur.SessionStart[0]]);
+});
+
+test('Fix 1: without a hook-history.json the merge behaves as before (nothing is treated as a kit default)', () => {
+  const { t } = kitWithHistory(); fs.rmSync(path.join(path.dirname(t), 'hook-history.json'));
+  const p = proj();
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [OLD_START] }] } }));
+  const r = run(t, [p, '--apply', '--stack', 'nextjs']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.claude/settings.json'))).hooks.SessionStart[0].hooks, [OLD_START]);
+  assert.match(r.out, /SessionStart runs session-start\.mjs with your own settings — kept yours/);
+});
+
+test('Fix 1: the real kit\'s hook-history.json ends with the current templates (append a new entry whenever a hook template changes)', () => {
+  const KITDIR = path.dirname(INSTALL);
+  const h = JSON.parse(read(path.join(KITDIR, 'hook-history.json')));
+  assert.deepEqual(h.settings.at(-1).hooks, JSON.parse(read(path.join(KITDIR, 'templates', 'claude', 'settings.json'))).hooks, 'settings: last entry = templates/claude/settings.json');
+  assert.deepEqual(h.codex.at(-1).hooks, JSON.parse(read(path.join(KITDIR, 'templates', 'codex', 'hooks.json'))).hooks, 'codex: last entry = templates/codex/hooks.json');
+  for (const e of [...h.settings, ...h.codex]) assert.ok(e.kit && e.hooks, 'each entry names the kit versions it covers');
+});
+
+test('Fix 1: the real kit upgrades a project that holds an earlier default of the real settings.json (Codex file too)', () => {
+  const KITDIR = path.dirname(INSTALL);
+  const h = JSON.parse(read(path.join(KITDIR, 'hook-history.json')));
+  const p = proj('Real Upgrade');
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ hooks: h.settings[0].hooks }));
+  put(path.join(p, '.codex/hooks.json'), JSON.stringify({ hooks: h.codex[0].hooks }));
+  const r = run(path.join(KITDIR, 'templates'), [p, '--apply', '--stack', 'nextjs', '--project', 'Real Upgrade']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.claude/settings.json'))).hooks, JSON.parse(read(path.join(KITDIR, 'templates/claude/settings.json'))).hooks);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.codex/hooks.json'))).hooks, JSON.parse(read(path.join(KITDIR, 'templates/codex/hooks.json'))).hooks);
+  assert.doesNotMatch(r.out, /kept yours/);
+});
