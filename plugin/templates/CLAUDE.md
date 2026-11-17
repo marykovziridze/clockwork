@@ -1,7 +1,7 @@
 @AGENTS.md
 
 # Claude Code only
-- Skills: `/intake` (pasted client material) · `/verify` · `/overnight` · `/handover` · `/pre-send`.
+- Skills: `/intake` (pasted client material) · `/verify-task` · `/overnight` · `/handover` · `/pre-send`.
 - Agents: verifier · checker · builder · extractor. Workflows: intake · verify-change · build-slices (watch runs in `/workflows`).
 - Start sessions named: `claude -n <project>-<role>`; code work in a worktree: `claude -w <role>`.
 - Unattended runs (`/overnight`): build only what has a pass/fail; propose judgement calls with their cost; queue anything touching production, main, client messages or billing for the user.
