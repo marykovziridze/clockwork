@@ -1,6 +1,6 @@
 # Install and upgrade
 
-Needs Claude Code, git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
+Needs Claude Code 2.1.295 or later (older versions ignore the hooks' `onFailure` setting, so a guard that cannot start lets the command through), git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/install.mjs"`.
 

@@ -509,6 +509,8 @@ const R = {
   chain: (t) => `Blocked: "${t}" runs after ";", a newline, "||" or "&", so it still runs when the step before it failed. Join the steps with &&, e.g. <previous step> && ${t}.`,
   offloadedScript: (t, p) => `Blocked during an overnight run: "${t}" runs ${p}, which iCloud has offloaded, so it could not be checked for uploads to a live server (reading it here could wait forever). Download it first: brctl download "${p}" (or open it in Finder), then run the command again.`,
   overnight: (t) => `Blocked during an overnight run: "${t}" changes production or main, and the user is not here to approve it. Queue it instead: ${REGTOOL} mint A --title "<exact one-line change, and why it waits for the user>" (OPEN-ASKS, as the overnight skill says), then carry on with other work. A preview is allowed: push your own branch by name (git push -u origin <branch>), or run exactly clockwork.json commands.previewDeploy.`,
+  guardFile: (f) => `Blocked during an overnight run: "${f}" is one of Clockwork's own guard files (.claude/hooks/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: ${REGTOOL} mint A --title "<exact change to ${f}, and why>", then carry on with other work.`,
+  brokenConfig: (f, why) => `Blocked during an overnight run: ${f} is not valid JSON (${why}), so this project's own production rules cannot be read and no command can be cleared. Overnight nobody can fix it, so every command is blocked. Stop the run; the user fixes the file (one stray comma is enough) and starts the night again.`,
   registry: (f) => `"${f}" is a registry file; registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). Use it instead: rows ${REGTOOL} mint/append/status, other lines ${REGTOOL} line <FILE> --section "## …" --text "…" [--replace "<old line>"], a duplicate ${REGTOOL} dedupe <ID>. Approve only a hand edit the user asked for.`,
 };
 
@@ -560,7 +562,9 @@ const UPLOAD_SIGNS = [
   [/\bparamiko\b|\bpysftp\b|^\s*(?:lftp|sftp|scp)\s|\brsync\b[^\n]*\s[\w.-]+@[\w.-]+:/m, 'an SFTP/SCP/rsync upload'],
   [/\bcurl\b[^\n]*(?:\s-T\s|--upload-file)/, 'a curl upload'],
   [/['"\s/]deploy[\w.-]*\.(?:py|sh|js|mjs|php|rb)\b/i, 'a call to a deploy script'],
-  [/^\s*(?:\w+=\S*\s+)*ssh\s+(?:-\S+\s+(?:\S+\s+)?)*[\w.-]*@?[\w.-]+\s+\S/m, 'an ssh remote command'],
+  // Each option's argument may not start with "-", so a line has one way to match: no exponential backtracking on a
+  // crafted line of many options (cross-check A-17: 37 tokens took 8 s before, past the hook timeout).
+  [/^[ \t]*(?:\w+=\S*[ \t]+)*ssh[ \t]+(?:-\S+[ \t]+(?:[^\s-]\S*[ \t]+)?)*[\w.-]*@?[\w.-]+[ \t]+\S/m, 'an ssh remote command'],
 ];
 const REST_WRITE = /\brequests\.(?:post|put|patch|delete)\s*\(|method\s*[=:]\s*['"](?:POST|PUT|PATCH|DELETE)['"]|\s-X\s*(?:POST|PUT|PATCH|DELETE)\b/;
 // The script file an interpreter runs (python3 x.py, bash up.sh …), resolved; null when no interpreter is named in
@@ -684,6 +688,34 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
   if (how === 'last') return isReg(files[files.length - 1]);
   return files.map(isReg).find(Boolean) || null;
 }
+// Overnight: a shell write onto one of the guards' own files (A-16). The guards are the only thing standing between an
+// unattended session and a production deploy; a session that edits them (or the settings that wire them, or the
+// clockwork.json they read) could switch them off. Same write forms as registryWrite. Returns the path, or null.
+const GUARD_FILE = /(^|\/)\.claude(\/(hooks(\/.*)?|[^/]*settings[^/]*\.json|clockwork\.json))?$|(^|\/)\.codex(\/hooks\.json)?$/;
+const GUARD_NAME_IN_CODE = /[\w./~-]*\.(?:claude\/(?:hooks\/[\w.-]+|[\w.-]*settings[\w.-]*\.json|clockwork\.json)|codex\/hooks\.json)/;
+export function guardFileWrite(e, cwd) {
+  const isGuard = (p) => {
+    if (!p || /[$`]/.test(p)) return null;
+    const abs = path.resolve(e.vdir || cwd || process.cwd(), p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
+    return GUARD_FILE.test(abs.split(path.sep).join('/').replace(/\/+$/, '')) ? p : null;
+  };
+  for (const r of e.redirs || []) if (/^(>|>>|>\||&>|&>>|\d>|\d>>)$/.test(r.op) && isGuard(r.target)) return r.target;
+  const bn = path.basename(String(e.prog || '')), how = WRITERS[bn];
+  const flags = INLINE_FLAG[bn.replace(/[\d.]+$/, '')];
+  if (flags) {
+    const i = e.args.findIndex((x) => flags.includes(x)), code = i >= 0 ? e.args[i + 1] || '' : '';
+    const m = GUARD_NAME_IN_CODE.exec(code);
+    if (m && CODE_WRITES.test(code)) return m[0];
+  }
+  if (!how) return null;
+  const files = e.args.filter((x) => !x.startsWith('-'));
+  if (how === 'of') return e.args.map((x) => (x.startsWith('of=') ? isGuard(x.slice(3)) : null)).find(Boolean) || null;
+  if (how === 'awk') return e.args.some((x, k) => (x === '-i' && e.args[k + 1] === 'inplace') || x === '-iinplace' || x === '--include=inplace') ? files.map(isGuard).find(Boolean) || null : null;
+  if (how === 'inplace') return e.args.some((x) => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place')) ? files.map(isGuard).find(Boolean) || null : null;
+  if (how === 'last') return isGuard(files[files.length - 1]);
+  return files.map(isGuard).find(Boolean) || null;
+}
+
 // The simple commands inside a configured command line ("cd site && python3 deploy.py" -> ["python3 deploy.py"]).
 export function commandTexts(line) {
   const res = [];
@@ -885,6 +917,8 @@ export function evaluate(command, ctx) {
     }
     const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
     if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
+    const gf = ctx.overnight && guardFileWrite(e, ctx.cwd);
+    if (gf) findings.push({ deny: R.guardFile(gf) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it
     // or the script started with `set -e`.
     if (chained && (prod || merge || patHit) && !errexit && !res.slice(0, k).every(isPure)) findings.push({ deny: R.chain(text) });
@@ -915,7 +949,10 @@ function resolveRoot(startDir) {
   return fs.existsSync(path.join(cand, '.claude', 'clockwork.json')) ? cand : found;
 }
 
-// clockwork.json, or {} (the built-in defaults) when it is missing or broken. An offloaded one is never read: the
+// clockwork.json, or {} (the built-in defaults) when it is missing. A file that is there but cannot be read or is not
+// valid JSON is an error, not "no rules" (cross-check A-5: one stray comma silently dropped the project's own
+// production patterns): { [BROKEN]: { file, why } }. In the day every check runs with the defaults and every call says
+// so; overnight every command is denied, since none can be cleared against rules nobody can read. An offloaded one is never read: the
 // result is { [OFFLOADED]: <its path> } and main() says so in a one-line warning on every call until it is downloaded.
 // What the defaults mean then (choose the safe side for each):
 //  - In the day: fail OPEN. The config only adds project patterns to the ";"-chain check and names registryDir, so
@@ -927,17 +964,22 @@ function resolveRoot(startDir) {
 //    warning says so. Denying every command instead would stop the whole night over one file.
 // registryDir falls back to '.claude' either way.
 const OFFLOADED = Symbol('clockwork.json offloaded');
+const BROKEN = Symbol('clockwork.json broken');
 function loadConfig(startDir) {
+  let root;
+  try { root = resolveRoot(startDir); } catch { return {}; }
+  if (!root) return {};
+  const file = path.join(root, '.claude', 'clockwork.json');
+  if (offloadState(file) === 'offloaded') return { [OFFLOADED]: file };
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? {} : { [BROKEN]: { file, why: e.code || e.message } }; }
   try {
-    const root = resolveRoot(startDir);
-    if (!root) return {};
-    const file = path.join(root, '.claude', 'clockwork.json');
-    if (offloadState(file) === 'offloaded') return { [OFFLOADED]: file };
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch { /* defaults */ }
-  return {};
+    const j = JSON.parse(text);
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : { [BROKEN]: { file, why: 'not a JSON object' } };
+  } catch (e) { return { [BROKEN]: { file, why: e.message } }; }
 }
 export const configOffloaded = (cfg) => (cfg && cfg[OFFLOADED]) || null;
+export const configBroken = (cfg) => (cfg && cfg[BROKEN]) || null;
 const escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function productionPatternsOf(cfg) {
   const list = Array.isArray(cfg.productionPatterns) && cfg.productionPatterns.every((x) => typeof x === 'string') ? [...cfg.productionPatterns] : [...DEFAULT_PRODUCTION_PATTERNS];
@@ -964,7 +1006,14 @@ function emit(kind, reason, warnings = []) {
   process.exit(0);
 }
 
+// In the day a guard that cannot check says so and lets the command run (a person is there to see it). Overnight
+// (OVERNIGHT=1) nobody is: it denies instead (cross-check A-2, fail closed). The settings also set onFailure "block",
+// so a guard that cannot start or times out blocks too (https://code.claude.com/docs/en/hooks, "Block the action when
+// a hook fails", read 2026-11-17; Claude Code v2.1.295 or later).
 function failOpen(msg) {
+  if (process.env.OVERNIGHT === '1') {
+    emit('deny', `Blocked during an overnight run: Clockwork guard-bash could not check this command (${msg}), and overnight nobody can review it, so it does not run. Try a simpler form of the command; if it keeps failing, queue it for the user with ${REGTOOL} mint A.`);
+  }
   write(1, JSON.stringify({ systemMessage: `clockwork guard-bash: ${msg}. This command was NOT checked.` }));
   process.exit(0);
 }
@@ -1002,8 +1051,12 @@ async function main() {
     cwd,
     overnight: process.env.OVERNIGHT === '1',
   };
-  let cfg = null;
-  const conf = () => (cfg ??= loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd));
+  // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
+  let cfg;
+  try { cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
+  const broken = configBroken(cfg);
+  if (broken && ctx.overnight) emit('deny', R.brokenConfig(broken.file, broken.why));
+  const conf = () => cfg;
   ctx.productionPatterns = () => productionPatternsOf(conf());
   ctx.previewTexts = () => previewTextsOf(conf());
   ctx.registryDir = () => (typeof conf().registryDir === 'string' ? conf().registryDir : '.claude');
@@ -1011,6 +1064,7 @@ async function main() {
   let result;
   try { result = evaluate(command, ctx); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
   const off = configOffloaded(cfg);
+  if (broken) result.warnings.unshift(`${broken.file} is not valid JSON (${broken.why}): checked with the built-in defaults (registry folder .claude, default production patterns); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);
@@ -1019,7 +1073,7 @@ async function main() {
   if (result.warnings.length) {
     const msg = `clockwork guard-bash: ${result.warnings.join('; ')}`;
     // systemMessage reaches the user; additionalContext reaches Claude, who can run the download (overnight nobody else can).
-    write(1, JSON.stringify(off ? { systemMessage: msg, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: msg } } : { systemMessage: msg }));
+    write(1, JSON.stringify(off || broken ? { systemMessage: msg, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: msg } } : { systemMessage: msg }));
   }
   process.exit(0);
 }
