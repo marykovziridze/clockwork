@@ -27,6 +27,10 @@ const GITIGNORE = ['.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-
 const WORKTREE_ENV = ['.env', '.env.local'];
 const LEGACY_ENV = ['.env', '.env.*']; // what kits up to 2.5.0 put in every project's .worktreeinclude
 const MANIFEST = '.claude/.clockwork-manifest.json';
+// The lines a kit wrote before the manifest recorded them (2.5.0 and earlier): today's template lines, and for
+// .worktreeinclude the two env lines those kits added (verify-g2 N2). Used by --remove and to seed the record on upgrade.
+const tplLinesOf = (TPL, rel) => { try { return fs.readFileSync(path.join(TPL, rel), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { return []; } };
+const legacyLines = (TPL) => ({ '.gitignore': ['# Clockwork', ...GITIGNORE], '.worktreeinclude': [...tplLinesOf(TPL, 'worktreeinclude'), ...LEGACY_ENV], '.gitattributes': tplLinesOf(TPL, 'gitattributes') });
 const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
@@ -289,7 +293,18 @@ function removeKit(o) {
     } else if (hashNow(dest) === rec.hash) plan.push({ action: 'remove', dest, note: 'created by the kit, unchanged' });
     else plan.push({ action: 'keep', dest, note: 'created by the kit, edited since: kept' });
   }
-  if (!manifest.owned) for (const f of ['AGENTS.md', 'CLAUDE.md', '.claude/clockwork.json']) if (exists(P(f))) plan.push({ action: 'keep', dest: f, note: 'installed before the kit recorded what it created: kept; delete by hand if it is the kit\'s' });
+  if (!manifest.owned) {
+    // Installed before the record of created files (2.5.0 and earlier): every project-owned path the kit seeds is named.
+    for (const f of ['AGENTS.md', 'CLAUDE.md', '.claude/clockwork.json', '.claude/rules/design-system.md', '.claude/skills/intake/routing.md']) if (exists(P(f))) plan.push({ action: 'keep', dest: f, note: 'installed before the kit recorded what it created: kept; delete by hand if it is the kit\'s' });
+    let regDir = '.claude'; try { regDir = (readJson(P('.claude/clockwork.json')).registryDir || regDir).replace(/\/+$/, ''); } catch { /* default */ }
+    const names = [...new Set(['registries', 'solo/registries'].flatMap((d) => { try { return fs.readdirSync(path.join(TPL, d)); } catch { return []; } }))].sort();
+    for (const n of names) {
+      const dest = path.posix.join(regDir, n);
+      if (outside(dest) || !exists(P(dest)) || notFile(dest)) continue;
+      if (o.includeData) plan.push({ action: 'remove', dest, note: 'registry (--include-data); a copy is kept in the backup folder', data: true });
+      else plan.push({ action: 'keep', dest, note: 'registry: your records, kept (--include-data removes them)' });
+    }
+  }
   // Hook wiring: drop the kit's handlers, then empty groups, events and the hooks key; a file left as {} goes.
   const goneScripts = new Set(plan.filter((x) => x.action === 'remove').map((x) => /^\.claude\/hooks\/([\w.-]+)$/.exec(x.dest)?.[1]).filter(Boolean));
   for (const [dest, tplRel, histKey] of [['.claude/settings.json', 'claude/settings.json', 'settings'], ['.codex/hooks.json', 'codex/hooks.json', 'codex']]) {
@@ -330,17 +345,24 @@ function removeKit(o) {
     else plan.push({ action: 'edit', dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
   }
   // Lines the kit added (an install from before the record: the kit's own lines).
-  const tplLines = (rel) => { try { return fs.readFileSync(path.join(TPL, rel), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { return []; } };
-  for (const [dest, fallback] of [['.gitignore', ['# Clockwork', ...GITIGNORE]], ['.worktreeinclude', tplLines('worktreeinclude')], ['.gitattributes', tplLines('gitattributes')]]) {
+  const fallback = legacyLines(TPL);
+  // verify-g2 N9: a .gitignore line for a folder that stays (.claude/.state/, backups, live worktrees) stays too, so
+  // the next `git add` does not pick the folder up; the NOTE below says to delete the folder, then the line.
+  const stillIgnoring = [];
+  for (const dest of ['.gitignore', '.worktreeinclude', '.gitattributes']) {
     if (!exists(P(dest))) continue;
-    const kitLines = manifest.lines?.[dest] || fallback;
+    const kitLines = [...(manifest.lines?.[dest] || fallback[dest])];
+    if (dest === '.gitignore') for (const l of kitLines.filter((x) => !x.startsWith('#') && exists(P(x)))) { kitLines.splice(kitLines.indexOf(l), 1); stillIgnoring.push(l); }
+    if (dest === '.gitignore' && stillIgnoring.length && kitLines.includes('# Clockwork')) kitLines.splice(kitLines.indexOf('# Clockwork'), 1);
     const text = fs.readFileSync(P(dest), 'utf8'), eol = text.includes('\r\n') ? '\r\n' : '\n';
     const left = [...kitLines]; const dropped = [];
     const kept = text.split(/\r?\n/).filter((l) => { const i = left.indexOf(l.trim()); if (i >= 0 && l.trim()) { left.splice(i, 1); dropped.push(l.trim()); return false; } return true; });
     if (!dropped.length) continue;
+    const env = dest === '.worktreeinclude' && dropped.includes('.env.*') ? LEGACY_ENV.filter((l) => dropped.includes(l)) : [];
+    const why = env.length ? ` (${env.join(' and ')}: put there by Clockwork 2.5.0 and earlier, they copy env files into every worktree)` : '';
     const rest = kept.join(eol).replace(/^\s+|\s+$/g, '');
-    if (!rest) plan.push({ action: 'remove', dest, note: `removes ${dropped.length} kit line(s); nothing else is left in it` });
-    else plan.push({ action: 'edit', dest, note: `removes ${dropped.join(' ')}`, write: Buffer.from(rest + eol) });
+    if (!rest) plan.push({ action: 'remove', dest, note: `removes ${dropped.length} kit line(s)${why}; nothing else is left in it` });
+    else plan.push({ action: 'edit', dest, note: `removes ${dropped.join(' ')}${why}`, write: Buffer.from(rest + eol) });
   }
   plan.push({ action: 'remove', dest: MANIFEST, note: 'the install record' });
   const leftAlone = ['.claude/.state', '.claude/.clockwork-backups', '.claude/reports'].filter((d) => exists(P(d)));
@@ -350,6 +372,7 @@ function removeKit(o) {
   console.log(`\n${'ACTION'.padEnd(9)}${'PATH'.padEnd(w + 2)}NOTE`);
   for (const x of plan) console.log(`${x.action.padEnd(9)}${x.dest.padEnd(w + 2)}${x.note || ''}`.trimEnd());
   for (const d of leftAlone) console.log(`NOTE  ${d}/ is left in place (session state, backups or reports); delete it by hand if you no longer need it`);
+  if (stillIgnoring.length) console.log(`NOTE  .gitignore keeps ${stillIgnoring.join(' ')}: those folders are still here, and without the line the next git add would commit them. Delete the folder, then its line`);
   const kept = plan.filter((x) => x.action === 'keep');
   const keptKit = kept.filter((x) => !/^registry:/.test(x.note));
   if (keptKit.length) console.log(`NOTE  ${keptKit.length} kit path(s) kept because they changed since install: compare each with the kit and delete it by hand if it is no longer yours`);
@@ -379,7 +402,19 @@ function removeKit(o) {
   }
   // Folders the kit's files left empty (deepest first); never the project itself.
   for (const d of [...dirs].sort((a, b) => b.length - a.length)) { try { fs.rmdirSync(P(d)); } catch { /* not empty: stays */ } }
-  console.log(`backup: ${path.relative(dir, backup)}/ (every file changed or removed, as it was; delete it when you are satisfied)`);
+  // verify-g2 N9: the backup folder exists only in this checkout, so git ignores it here through .git/info/exclude
+  // (never committed, touches no project file); without that, the next `git add -A` would commit it.
+  let excluded = false;
+  const gp = spawnSync('git', ['-C', dir, 'rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8', timeout: 5000 });
+  if (gp.status === 0 && gp.stdout.trim()) {
+    try {
+      const f = path.resolve(dir, gp.stdout.trim()), line = '/.clockwork-removed-*/';
+      const cur = exists(f) ? fs.readFileSync(f, 'utf8') : '';
+      if (!cur.split(/\r?\n/).includes(line)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, `${cur && !cur.endsWith('\n') ? '\n' : ''}# Clockwork --remove backups (this checkout only)\n${line}\n`); }
+      excluded = true;
+    } catch { /* not excluded: the line below says so */ }
+  }
+  console.log(`backup: ${path.relative(dir, backup)}/ (every file changed or removed, as it was; delete it when you are satisfied)${excluded ? '; git ignores it through .git/info/exclude' : ''}`);
   // The commit names each changed path (never add -A).
   const toCommit = changes.map((x) => x.dest).filter((d) => tracked.has(d));
   if (toCommit.length) console.log(`NEXT  commit the removal: git -C "${dir}" add -- ${toCommit.map((d) => `"${d}"`).join(' ')} && git -C "${dir}" commit -m "Remove Clockwork"`);
@@ -737,6 +772,14 @@ function main() {
   // Every other path the kit wrote, for --remove: project-owned files it created (with their hash then, so a file the
   // user edited since is kept), lines it added to .gitignore / .worktreeinclude, and permission rules it added.
   const owned = { ...(manifest?.owned || {}) }, lines = structuredClone(manifest?.lines || {}), permissions = structuredClone(manifest?.permissions || {});
+  // An install from before the line record (2.5.0 and earlier): the kit lines already in the file are recorded now, so
+  // --remove later takes them out (with the .env lines those kits added) and not only the lines this run appends.
+  if (manifest && !manifest.lines) for (const [dest, kitLines] of Object.entries(legacyLines(TPL))) {
+    if (!exists(P(dest))) continue;
+    const have = new Set(fs.readFileSync(P(dest), 'utf8').split(/\r?\n/).map((l) => l.trim()));
+    const found = kitLines.filter((l) => have.has(l));
+    if (found.length) lines[dest] = [...new Set([...(lines[dest] || []), ...found])];
+  }
   for (const x of todo) {
     if (x.owned) owned[x.dest] = { hash: textHash(x.write), ...(x.registry ? { registry: true } : {}) };
     if (x.lines?.length) lines[x.dest] = [...new Set([...(lines[x.dest] || []), ...x.lines])];
