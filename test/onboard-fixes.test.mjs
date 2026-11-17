@@ -624,3 +624,18 @@ test('sources: a manifest quote of a table row (pipes escaped as \\|) matches it
   assert.doesNotMatch(probs, /sweep-manifest\.md:2:/, probs);
   assert.match(probs, /sweep-manifest\.md:3: quote/, 'a quote that is not in the source still fails');
 });
+
+test('Fix 6: discover reports the version a project runs against this kit\'s, and warns with the upgrade route when it is behind', () => {
+  const p = put(dir('Behind v2'), { 'README.md': '# v2\n' });
+  const inst = spawnSync(process.execPath, [path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--project', 'Behind', '--apply'], { env: ENV, encoding: 'utf8' });
+  assert.match(inst.stdout.trim().split('\n').pop(), /^OK/, inst.stdout + inst.stderr);
+  const kitV = fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim();
+  let r = run(['discover', p, '--json']);
+  assert.deepEqual([r.json.clockwork.installedVersion, r.json.clockwork.kitVersion, r.json.clockwork.behind], [kitV, kitV, false]);
+  assert.ok(!r.json.warnings.some((w) => /upgrades nothing/.test(w)));
+  const mf = path.join(p, '.claude/.clockwork-manifest.json');
+  fs.writeFileSync(mf, JSON.stringify({ ...JSON.parse(fs.readFileSync(mf, 'utf8')), version: '2.1.0' }));
+  r = run(['discover', p, '--json']);
+  assert.equal(r.json.clockwork.behind, true);
+  assert.ok(r.json.warnings.some((w) => w.includes(`runs Clockwork 2.1.0 and this kit is ${kitV}`) && w.includes('/clockwork-sessions:upgrade')), r.json.warnings.join('\n'));
+});

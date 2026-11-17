@@ -6,9 +6,9 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 
 | Goal | Command |
 |---|---|
-| Plugin | `claude plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork` (Claude Code 2.1.292 or later; in a session: `/plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork`), then `/clockwork-sessions:onboard` in the project. The plugin adds only that skill; hooks and rules land in the project it onboards, never in others. Update: `claude plugin update clockwork-sessions@clockwork` |
+| Plugin | `claude plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork` (Claude Code 2.1.292 or later; in a session: `/plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork`), then `/clockwork-sessions:onboard` in the project. The plugin adds only that skill; hooks and rules land in the project it onboards, never in others. Update: `claude plugin update clockwork-sessions@clockwork`, then `/clockwork-sessions:upgrade` in each project: the update changes the plugin, not the hooks and rules already in a project. `/clockwork-sessions:upgrade` in a new empty project is a plain install |
 | New project | `node "$K" "<project>" --stack nextjs` (or `wordpress`, `python`, `other`), then the same with `--apply` |
-| Upgrade | `node "$K" "<project>" --apply`. Unedited kit files are replaced; edited ones are kept as conflicts (`--force-managed` backs up, then replaces) |
+| Upgrade | `node "$K" "<project>" --apply` (plugin: `/clockwork-sessions:upgrade`, which shows this plan and waits for your yes). Unedited kit files are replaced; edited ones are kept as conflicts (`--force-managed` backs up, then replaces) |
 | Remove from a project | `node "$K" "<project>" --remove` lists what goes; add `--yes` to do it. See "Remove Clockwork from a project" below |
 | Existing project | "Bring an existing project in" below; `--apply` refuses a project with its own records (decision D15 in WHY.md) |
 | Registries in a sub-folder | add `--registry-dir "site/.claude"` and `--site-dir site` |
@@ -46,7 +46,7 @@ node "<kit folder>/plugin/install.mjs" "<project>" --remove         # lists what
 node "<kit folder>/plugin/install.mjs" "<project>" --remove --yes   # does it
 ```
 
-With the plugin and no clone, use the plugin's own copy, which is the same folder as `plugin/` in a clone: `node "$HOME/.claude/plugins/cache/clockwork/clockwork-sessions/<version>/install.mjs" "<project>" --remove` (the newest version folder; the path is `cache/<marketplace>/<plugin>/<version>/` under `~/.claude/plugins`, https://code.claude.com/docs/en/plugins/loading, read 2026-11-17). Remove Clockwork from your projects before you uninstall the plugin: Claude Code deletes that folder 14 days after an uninstall.
+With the plugin, run `/clockwork-sessions:upgrade --remove` in a session in that project instead: it runs the same command from the plugin's own folder, shows the list and waits for your yes. Do it before you uninstall the plugin; afterwards, the plugin's copy is in `~/.claude/plugins/cache/clockwork/clockwork-sessions/<version>/` until Claude Code deletes it 14 days after the uninstall (https://code.claude.com/docs/en/plugins/loading, read 2026-11-17), and `node "<that folder>/install.mjs" "<project>" --remove` works from there.
 
 What goes: every kit file still as the kit wrote it, `AGENTS.md`, `CLAUDE.md` and the other files the kit created if nobody changed them, the kit's hook entries in `.claude/settings.json` and `.codex/hooks.json`, the permission rules and the `.gitignore` and `.worktreeinclude` lines it added, and the install record (`.claude/.clockwork-manifest.json`). A settings or ignore file left with nothing else in it is deleted.
 

@@ -51,7 +51,7 @@ node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs          # 
 node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs --apply  # writes it
 ```
 
-Existing projects: `/clockwork-sessions:onboard`, or `/clockwork-onboard` from a clone. Uninstalling the plugin leaves a project's hooks in place: `install.mjs <project> --remove` takes them out (dry run; `--yes` does it). More: [docs/install.md](https://github.com/marykovziridze/clockwork/blob/main/docs/install.md).
+Existing projects: `/clockwork-sessions:onboard`, or `/clockwork-onboard` from a clone. A plugin update or uninstall changes no project: `/clockwork-sessions:upgrade` upgrades one, `--remove` takes Clockwork out. More: [docs/install.md](https://github.com/marykovziridze/clockwork/blob/main/docs/install.md).
 
 ## What it runs on your machine
 
