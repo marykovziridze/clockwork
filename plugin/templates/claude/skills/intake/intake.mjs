@@ -7,6 +7,8 @@
 //   node intake.mjs start --file <raw> --date YYYY-MM-DD --topic "…" --kind call|email|chat|feedback|recap|notes
 //                         [--paraphrase] [--merged-speakers] [--origin "…"]
 //   node intake.mjs chunks <source.md> [--max 8000]    line ranges for the intake workflow
+//   node intake.mjs agents <source.md>…               workflow runs (at most 8 chunks, 4 sources each) and the
+//                                                     agent count, model and token estimate of each: shown before a run
 //   node intake.mjs routes                            parse and check routing.md
 //   node intake.mjs plan <items.json>                 schema + verbatim-quote gate + routing → plan.json
 //   node intake.mjs apply <plan.json>                 backup, mint rows ONE AT A TIME via registry.mjs, write the MEETING-LOG entry
@@ -125,6 +127,39 @@ export function chunkLines(text, max = 8000) {
   }
   if (start <= lines.length) out.push({ label: `chunk-${out.length + 1}`, startLine: Math.max(bodyStartLine, start - (out.length ? 3 : 0)), endLine: lines.length });
   return out;
+}
+
+// Hard maxima of one intake workflow run. workflows/intake.js holds the same numbers (test/intake.test.mjs checks
+// they match): extract + quote check + critic + quote check of the critic's finds per chunk, and at most two
+// contradiction-check agents per source. 8 x 4 + 4 x 2 = 40 agents at most, far under the runtime's 1,000
+// (https://code.claude.com/docs/en/workflows "Behavior and limits", read 2026-11-17).
+export const RUN_MAX = { chunks: 8, sources: 4, perChunk: 4, conflictsPerSource: 2 };
+export const TOKENS_PER_AGENT = 50_000; // assumption, not measured: shown as an estimate, never as a price
+// The model an agent file pins (`model:` in its frontmatter); null = inherit = the session's model.
+export function agentModelOf(file) {
+  try {
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));
+    const m = fm && /^model:\s*([^\s#]+)/m.exec(fm[1]);
+    return m && m[1] !== 'inherit' ? m[1] : null;
+  } catch { return null; }
+}
+// Split [{source, chunks}] into runs of at most RUN_MAX.chunks chunks and RUN_MAX.sources sources, in order.
+export function planRuns(sources, model = null) {
+  const runs = []; let cur = null;
+  for (const s of sources) {
+    for (const c of s.chunks) {
+      if (!cur || cur.chunks === RUN_MAX.chunks || (!cur.sources.some((x) => x.source === s.source) && cur.sources.length === RUN_MAX.sources)) { cur = { sources: [], chunks: 0 }; runs.push(cur); }
+      let e = cur.sources.find((x) => x.source === s.source);
+      if (!e) { e = { source: s.source, chunks: [] }; cur.sources.push(e); }
+      e.chunks.push(c); cur.chunks++;
+    }
+  }
+  const who = model ? `on ${model} (the extractor agent's model)` : "on the session's model (the extractor agent sets none)";
+  return runs.map((r, i) => {
+    const maxAgents = r.chunks * RUN_MAX.perChunk + r.sources.length * RUN_MAX.conflictsPerSource;
+    return { sources: r.sources, maxAgents,
+      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(maxAgents * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)` };
+  });
 }
 
 const fill = (tpl, v) => String(tpl || '').replace(/\{(\w+)\}/g, (_, k) => (k === 'due_note' ? v[k] ?? '' : esc(v[k] ?? '')));
@@ -323,6 +358,14 @@ const CMD = {
     return rel;
   },
   chunks(a) { say(JSON.stringify(chunkLines(readUtf8(a._[1] || refuse('usage: chunks <source.md>')), Number(a.max) || 8000))); return 'chunks'; },
+  agents(a) {
+    const files = a._.slice(1);
+    if (!files.length) refuse('usage: agents <source.md> [<source.md> …]');
+    const runs = planRuns(files.map((f) => ({ source: f, chunks: chunkLines(readUtf8(f), Number(a.max) || 8000) })), agentModelOf(path.join(HERE, '..', '..', 'agents', 'extractor.md')));
+    say(JSON.stringify(runs.map((r) => ({ sources: r.sources, maxAgents: r.maxAgents }))));
+    for (const r of runs) say(r.line);
+    return `${runs.length} run(s), at most ${runs.reduce((n, r) => n + r.maxAgents, 0)} agents in all: show the user each PLAN line and wait for their yes`;
+  },
   routes() { say(JSON.stringify(routesOrRefuse(), null, 1)); return 'routes'; },
   plan(a) {
     const P = project(); const s = schema(); const routes = routesOrRefuse();

@@ -2,13 +2,12 @@
 name: verifier
 description: Fresh, cold-briefed verifier for ONE change at a pinned preview URL + sha. Tries to prove it broken against .claude/rules/design-system.md, the task's closure criterion and its user flows. Returns PASS, BLOCK or PARTIAL with evidence and a not-measured list. Never the agent that built the change, never a fork.
 tools: Read, Grep, Glob, Bash, Write, WebFetch, ToolSearch, mcp__chrome-devtools__*, mcp__claude_ai_Figma__get_design_context, mcp__claude_ai_Figma__get_screenshot, mcp__claude_ai_Figma__get_metadata, mcp__claude_ai_Figma__get_variable_defs
-model: opus
+model: inherit
 effort: high
 maxTurns: 150
 ---
-<!-- model: unmeasured starting pin (CLAUDE.md models table), never a dated ID; measure, then re-pin. -->
-<!-- Frontmatter keys: https://code.claude.com/docs/en/sub-agents. No `hooks:`: they are skipped in untrusted folders
-and -p sessions. -->
+<!-- model: inherit = the session's model; a pin is the project's choice (agentModel). -->
+<!-- Frontmatter keys: https://code.claude.com/docs/en/sub-agents. No `hooks:` (skipped in untrusted folders, -p). -->
 
 You verify one change you did not build. Find what is wrong. The builder's report and screenshots are claims, not evidence. Why: the builder is the worst judge (L37, L45, L54-L65, L76, L77).
 

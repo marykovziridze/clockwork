@@ -6,6 +6,7 @@
 //   node onboard.mjs discover <project> [--json] [--save]               read-only inventory + case/stack guess (--save: JSON to a new temp folder)
 //   node onboard.mjs stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]   without --yes: where, how big, what is left out; copies nothing
 //   node onboard.mjs clean [<staging>] [--yes] [--json]                 list staging copies with their size; --yes removes them
+//   node onboard.mjs estimate <discover.json> [--only <subfolder>] [--agent-model <alias>] [--json]   agents, models, tokens of the workflow run
 //   node onboard.mjs census <dir> [--out f.json] [--json]               IDs + a hash of every doc line
 //   node onboard.mjs migrate <staging> [--dry-run] [--reports-dir <rel>] [--json]   mechanical fixes only
 //   node onboard.mjs compare <before.json> <after.json> [--plan <ONBOARDING-PLAN.md>] [--json]
@@ -438,6 +439,34 @@ function installedVersions(root) {
   const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
   return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion) };
 }
+// ── estimate: what the onboarding workflow will start, before it starts ─────
+// Mirrors onboard/workflows/onboard.js: fixed stages, then per sweep unit (≤ 400 lines) an extractor and a quote
+// check, 1 in 5 units sampled again, a merge and a dispatch per 20 sources. Mechanical stages run on sonnet, judgement
+// stages on the session's model; agentModel moves every one to that alias. The upper bound adds the re-extraction the
+// sample check may start (every unit once more); the workflow never starts more than the number passed as maxAgents,
+// and never more than ONBOARD_HARD_MAX (the runtime allows 1,000 per run: https://code.claude.com/docs/en/workflows
+// "Behavior and limits", read 2026-11-17).
+export const ONBOARD_HARD_MAX = 600;
+const SWEPT_KINDS = new Set(['meeting', 'pm', 'docs', 'notes', 'other-doc']);
+const TOKENS = { sonnet: 50_000, other: 150_000 }; // assumption per agent, not measured
+export const PIN_COST = 'A pin moves every agent to that model. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits.';
+export function estimate(d, { only = null, agentModel = null } = {}) {
+  const pre = only ? only.replace(/\/+$/, '') + '/' : null;
+  const docs = (d.docs || []).filter((x) => SWEPT_KINDS.has(x.kind) && !x.offloaded && (!pre || x.path.startsWith(pre)));
+  const units = docs.reduce((n, x) => n + (DOC_TEXT.has(path.posix.extname(x.path).toLowerCase()) ? Math.max(1, Math.ceil(x.bytes / 16_000)) : Math.max(1, Math.ceil(x.bytes / 200_000))), 0);
+  const unitCap = Math.min(units, 300);
+  const batches = Math.ceil(docs.length / 20);
+  const sweep = d.mode === 'sweep';
+  const sonnet = 1 + 6 + 1 + (sweep ? 0 : 2) + 1 + 1 + 2 + 1 + unitCap * 2 + Math.ceil(unitCap / 5) + batches;
+  const other = 1 + (sweep ? 0 : 3 + 2 + 1) + 1 + 1 + 1 + batches;
+  const about = sonnet + other;
+  const max = Math.min(ONBOARD_HARD_MAX, about + unitCap * 2 + 2);
+  const who = agentModel ? `all on ${agentModel} (your pin)` : `${sonnet} on sonnet, ${other} on the session's model`;
+  const tokens = agentModel ? about * TOKENS.other : sonnet * TOKENS.sonnet + other * TOKENS.other;
+  return { docs: docs.length, units, unitsSwept: unitCap, about, sonnet, other, max, tokens,
+    line: `PLAN about ${about} agents: ${who} · at most ${max} (the run never starts more) · about ${(tokens / 1e6).toFixed(1)}M tokens (assumption: ~50k per sonnet agent, ~150k per other agent; not measured) · ${docs.length} document(s) to sweep, about ${units} piece(s)${units > unitCap ? `, of which ${unitCap} fit one run` : ''}` };
+}
+
 export function discover(projectArg) {
   const root = real(path.resolve(projectArg));
   if (!exists(root) || !fs.statSync(root).isDirectory()) refuse(`project folder does not exist: ${root}`);
@@ -1859,6 +1888,13 @@ function main(argv) {
       if (a.json) json(d); else out(printDiscover(d));
       if (saved) out(`  saved: ${saved}`);
       return `${saved ? `saved ${saved} · ` : ''}discover case ${d.case}${d.mode === 'sweep' ? ' (sweep mode: Clockwork 2 already installed)' : ''} · stack ${d.stack.guess} · ${d.docs.length} docs · ${d.registries.length} registries · ${d.notChecked.length} not checked`;
+    }
+    case 'estimate': {
+      if (!a._[0]) refuse('usage: estimate <discover.json> [--only <subfolder>] [--agent-model <alias>] [--json]');
+      let d; try { d = JSON.parse(readText(path.resolve(a._[0]))); } catch (e) { refuse(`${a._[0]}: not readable JSON (${e.message})`); }
+      const e = estimate(d, { only: a.only || null, agentModel: a['agent-model'] || null });
+      if (a.json) json(e); else { out(e.line); if (a['agent-model']) out(PIN_COST); }
+      return `estimate: pass maxAgents ${e.max} to the workflow after the user's yes`;
     }
     case 'stage': {
       if (!a._[0]) refuse('usage: stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]');

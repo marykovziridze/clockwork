@@ -1,7 +1,7 @@
 export const meta = {
   name: 'intake',
   description: 'Extract typed, quote-backed items from long client source material (transcript, mail thread, feedback doc) in parallel chunks, re-check every quote, run a completeness critic per chunk and a contradiction check. Returns the extraction; writes nothing.',
-  whenToUse: 'Called by the intake skill when a saved source is over ~8 KB or there are several sources. Args: {sources: [{source, chunks: [{label, startLine, endLine}]}], date, registryDir?, context?}. Chunks come from `intake.mjs chunks`.',
+  whenToUse: 'Called by the intake skill when a saved source is over ~8 KB or there are several sources. Args: {sources: [{source, chunks: [{label, startLine, endLine}]}], maxAgents, date, registryDir?, context?}. Sources, chunks and maxAgents come from `intake.mjs agents` (one run each); maxAgents is the count the user said yes to. At most 8 chunks and 4 sources per run.',
   phases: [
     { title: 'Extract', detail: 'one extractor per chunk' },
     { title: 'Quote check', detail: 'each quote re-found in the source, per chunk' },
@@ -22,6 +22,13 @@ if (!sources.length || sources.some((s) => !s.source || !Array.isArray(s.chunks)
   throw new Error('intake needs args.sources = [{source: "PM/meetings/<folder>/source.md", chunks: [{label, startLine, endLine}]}] (run intake.mjs start, then chunks)')
 }
 const regDir = A.registryDir || '.claude'
+// Hard maxima per run, the same numbers as RUN_MAX in .claude/skills/intake/intake.mjs (a test checks they match).
+// The run refuses before its first agent when over them, or when the user has not seen and accepted the count.
+const MAX_CHUNKS = 8, MAX_SOURCES = 4, PER_CHUNK = 4, CONFLICTS_PER_SOURCE = 2
+const nChunks = sources.reduce((n, s) => n + s.chunks.length, 0)
+if (nChunks > MAX_CHUNKS || sources.length > MAX_SOURCES) throw new Error(`intake: ${nChunks} chunk(s) from ${sources.length} source(s) is over one run's maximum (${MAX_CHUNKS} chunks, ${MAX_SOURCES} sources). intake.mjs agents splits the work into runs.`)
+const planned = nChunks * PER_CHUNK + sources.length * CONFLICTS_PER_SOURCE
+if (!(Number(A.maxAgents) >= planned)) throw new Error(`intake: this run starts up to ${planned} agents. Show the user the PLAN line from intake.mjs agents, and pass maxAgents: ${planned} only after their yes.`)
 const TYPE = 'extractor'
 
 const STR = { type: 'string' }
@@ -64,7 +71,7 @@ async function quoteCheck(items, c, src, label) {
 }
 
 const work = sources.flatMap((s) => s.chunks.map((c) => ({ ...c, src: s.source, label: `${s.source.split('/').slice(-2, -1)[0] || 'src'}:${c.label}` })))
-log(`intake: ${sources.length} source(s), ${work.length} chunk(s); critic runs once per chunk (not until dry)`)
+log(`intake: ${sources.length} source(s), ${work.length} chunk(s), at most ${planned} agents (the user accepted ${A.maxAgents}); critic runs once per chunk (not until dry)`)
 
 const perChunk = await pipeline(work,
   (_, c) => agent(`${read(c, c.src)}\nExtract every item in these lines as your agent instructions say. Meeting date: ${A.date || 'see the header'}. Number items from 1. coverage.lines = "${c.startLine}-${c.endLine}".${context}`,
@@ -98,12 +105,14 @@ for (const s of sources) {
     }
   }
   // Barrier on purpose: the contradiction check needs the whole de-duplicated list for this source.
+  // At most CONFLICTS_PER_SOURCE agents: batches of 40 items, larger when there are more items (none is dropped).
+  const size = Math.max(40, Math.ceil(items.length / CONFLICTS_PER_SOURCE))
   const batches = []
-  for (let i = 0; i < items.length; i += 40) batches.push(items.slice(i, i + 40))
+  for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size))
   const checks = await parallel(batches.map((b, j) => () => agent(`Check these items from ${s.source} against the project's settled record: ${regDir}/CLIENT.md "## Confirmed Decisions" (solo mode: ${regDir}/DECISIONS.md "## Decisions"), ${regDir}/FACTS.md, the rule table in .claude/rules/design-system.md, and the signed quote or proposal FACTS points to. For each item: conflicts = every Confirmed Decision, FACTS line or design rule row it contradicts (with: "CD-<n>", "FACTS: <line>" or "DS: <row id>", detail: both sides in a few words); new_scope = true only if the source calls it new or extra work, mentions a price for it, or the signed quote clearly leaves it out (no quote on file and none of that: false); for any metric or claim the client "agreed", set metric.producible from what the code or data actually has (grep the schema or query code; evidence names the table/column/report, or why not). Never overwrite, only report. List what you could not check in not_checked.\n${JSON.stringify(b.map((i) => ({ n: i.n, type: i.type, summary: i.summary, quote: i.quote, new_scope: i.new_scope, metric: i.metric })))}`,
     { label: `conflicts-${s.source.split('/').slice(-2, -1)[0] || 'src'}-${j + 1}`, phase: 'Conflicts', schema: CONFLICTS, agentType: TYPE })))
   checks.forEach((ck, j) => {
-    if (!ck) { notCovered.push(`contradiction check did not run for items ${j * 40 + 1}-${j * 40 + batches[j].length}`); return }
+    if (!ck) { notCovered.push(`contradiction check did not run for items ${j * size + 1}-${j * size + batches[j].length}`); return }
     notCovered.push(...ck.not_checked.map((x) => `contradiction check: ${x}`))
     for (const u of ck.updates) {
       const it = items.find((x) => x.n === u.n); if (!it) continue

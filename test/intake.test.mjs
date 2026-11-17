@@ -67,7 +67,7 @@ test('item.schema.json accepts well-formed items and rejects bad ones', () => {
 test('the workflow embeds exactly the item shape of item.schema.json', async () => {
   let seen;
   const agent = async (p, o) => { seen = seen || o.schema; return null; };
-  await runWorkflow({ sources: [{ source: 's.md', chunks: [{ label: 'chunk-1', startLine: 8, endLine: 20 }] }] }, agent);
+  await runWorkflow({ sources: [{ source: 's.md', chunks: [{ label: 'chunk-1', startLine: 8, endLine: 20 }] }], maxAgents: 6 }, agent);
   const wfItem = seen.properties.items.items; const sItem = schema.$defs.item;
   assert.deepEqual([...wfItem.required].sort(), [...sItem.required].sort());
   assert.deepEqual(Object.keys(wfItem.properties).sort(), Object.keys(sItem.properties).sort());
@@ -330,7 +330,7 @@ test('workflow: dedupes chunk overlaps, applies quote fixes and conflicts, repor
     throw new Error('unexpected ' + o.label);
   };
   const chunks = [1, 2, 3].map((i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12 }));
-  const out = await runWorkflow({ sources: [{ source: 'PM/meetings/29 Sep 26 - X/source.md', chunks }], date: '2026-09-29' }, agent);
+  const out = await runWorkflow({ sources: [{ source: 'PM/meetings/29 Sep 26 - X/source.md', chunks }], date: '2026-09-29', maxAgents: 14 }, agent);
   const ex = out.extractions[0];
   assert.equal(ex.items.length, 2, 'the same quote from two overlapping chunks is kept once');
   assert.equal(ex.items[0].quote, q1);
