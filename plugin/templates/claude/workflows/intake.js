@@ -38,6 +38,7 @@ const ITEM = {
     closes_when: STR, deploy_class: { type: 'string', enum: ['preview', 'ship'] }, fact_key: STR, value: STR, ref: STR,
     metric: { type: 'object', required: ['claim', 'producible', 'evidence'], properties: { claim: STR, producible: { type: 'string', enum: ['yes', 'no', 'unchecked'] }, evidence: STR }, additionalProperties: false },
     conflicts: { type: 'array', items: { type: 'object', required: ['with', 'detail'], properties: { with: STR, detail: STR }, additionalProperties: false } },
+    conflicts_checked: { type: 'boolean' },
     feedback_class: { type: 'string', enum: ['real_defect', 'false_positive', 'overclaim', 'decision_given', 'scope_change', 'not_checked'] },
   },
   additionalProperties: false,
@@ -94,7 +95,7 @@ for (const s of sources) {
     for (const it of [...r.items, ...r.missed]) { // chunks overlap by 3 lines: drop exact repeats
       const key = `${it.type}|${norm(it.quote)}`
       if (seen.has(key)) continue
-      seen.add(key); items.push({ ...it, n: items.length + 1 })
+      seen.add(key); items.push({ ...it, n: items.length + 1, conflicts_checked: false }) // true only once a check below ran on it
     }
   }
   // Barrier on purpose: the contradiction check needs the whole de-duplicated list for this source.
@@ -105,6 +106,7 @@ for (const s of sources) {
   checks.forEach((ck, j) => {
     if (!ck) { notCovered.push(`contradiction check did not run for items ${j * 40 + 1}-${j * 40 + batches[j].length}`); return }
     notCovered.push(...ck.not_checked.map((x) => `contradiction check: ${x}`))
+    for (const it of batches[j]) it.conflicts_checked = true
     for (const u of ck.updates) {
       const it = items.find((x) => x.n === u.n); if (!it) continue
       it.conflicts = [...it.conflicts, ...u.conflicts]; it.new_scope = it.new_scope || u.new_scope

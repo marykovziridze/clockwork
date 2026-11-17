@@ -145,9 +145,9 @@ test('solo: intake routes a decision, an ask and a design rule with no client fi
   const folder = path.join(p, path.dirname(info.source));
   const it = (o) => ({ n: 1, type: 'task', summary: 's', quote: 'q', speaker: 'Mary', where: '10:02', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [], ...o });
   fs.writeFileSync(path.join(folder, 'items.json'), JSON.stringify({ source: info.source, coverage: { speakers: ['Mary'], attachments: [], pages: [], lines: '1-3' }, not_covered: [], items: [
-    it({ n: 1, type: 'decision', summary: 'The invite stays free', quote: 'We decided the invite stays free forever.' }),
+    it({ n: 1, type: 'decision', summary: 'The invite stays free', quote: 'We decided the invite stays free forever.', conflicts_checked: true }),
     it({ n: 2, type: 'client_ask', summary: 'Turkish date picker', quote: 'Can you add a Turkish date picker?', where: '10:04' }),
-    it({ n: 3, type: 'design_rule', summary: 'Buttons never span the full width', quote: 'Design rule: buttons never span the full width.', ref: 'SP-12', where: '10:06' }),
+    it({ n: 3, type: 'design_rule', summary: 'Buttons never span the full width', quote: 'Design rule: buttons never span the full width.', ref: 'SP-12', where: '10:06', conflicts_checked: true }),
   ] }));
   let r = node(p, [I, 'plan', path.join(folder, 'items.json')]);
   assert.equal(r.code, 0, r.out);
@@ -156,6 +156,9 @@ test('solo: intake routes a decision, an ask and a design rule with no client fi
   assert.match(r.out, /PM\/INTAKE-LOG.md entry written/);
   const man = JSON.parse(read(path.join(folder, 'manifest.json')));
   assert.deepEqual(man.items.map((x) => x.id), ['D-1', 'A-1', 'D-2', 'T-1']);
+  // Fix 11: a source settles nothing, also in solo: the D rows are open until the user confirms them.
+  assert.match(read(path.join(p, '.claude/DECISIONS.md')), /^\| D-1 \|.*\| ⬜ OPEN to confirm with the user/m);
+  assert.doesNotMatch(read(path.join(p, '.claude/DECISIONS.md')), /^\| D-\d+ \|.*✅ VERIFIED/m);
   r = node(p, [I, 'verify', path.join(folder, 'manifest.json')]);
   assert.equal(r.code, 0, r.out);
   for (const f of ['CLIENT.md', 'MEETING-LOG.md', 'APPROVAL-QUEUE.md']) assert.ok(!fs.existsSync(path.join(p, '.claude', f)), f);
