@@ -1,7 +1,7 @@
 export const meta = {
   name: 'build-slices',
   description: 'Build independent slices in parallel: one builder per slice, each in its own worktree with a named write-list, at most 4 at once. Refuses overlapping write-lists, checks every slice stayed inside its list, and returns branch @ sha per slice plus a merge order. Writes no registry rows and merges nothing.',
-  whenToUse: 'Several independent T rows (per page, component or file) whose write-lists do not overlap. Args: {base, slices: [{id, goal, closes_when, files, check}], builders?}. One dependent chain: one session instead (CLAUDE.md fan-out table). After it: merge each branch one at a time, then run verify-change.',
+  whenToUse: 'Several independent T rows (per page, component or file) whose write-lists do not overlap. Args: {base, slices: [{id, goal, closes_when, files, check}], maxAgents, builders?}. maxAgents = the number of builders the user said yes to (one per slice; overnight: the limit in the plan); at most 8 slices per run. One dependent chain: one session instead (CLAUDE.md fan-out table). After it: merge each branch one at a time, then run verify-change.',
   phases: [
     { title: 'Plan', detail: 'refuse overlapping write-lists before anything runs' },
     { title: 'Build', detail: 'one builder per slice in its own worktree' },
@@ -18,6 +18,12 @@ const A = args || {}
 const slices = Array.isArray(A.slices) ? A.slices : []
 if (!A.base || !slices.length) throw new Error('build-slices needs args.base (sha to build on) and args.slices [{id, goal, closes_when, files, check}]')
 const BUILDERS = Math.max(1, Math.min(4, Number(A.builders) || 4)) // at most 4 build agents at once (overnight skill)
+// Hard maximum per run and the user's yes (cross-check Fix 9, verify-g3 N3): one builder per slice, each about 200k
+// tokens (estimate, not measured), on the builder agent's own model. The run refuses before its first agent when the
+// slices are over the maximum or over the number the user accepted.
+const MAX_SLICES = 8
+if (slices.length > MAX_SLICES) throw new Error(`build-slices: ${slices.length} slices is over one run's maximum of ${MAX_SLICES}; split them over runs`)
+if (!(Number(A.maxAgents) >= slices.length)) throw new Error(`build-slices starts ${slices.length} builder agent(s) (one per slice, at most ${BUILDERS} at once, on the builder agent's model, about ${(slices.length * 0.2).toFixed(1)}M tokens, estimate). Tell the user that line and pass maxAgents: ${slices.length} only after their yes (overnight: within the plan's limit)`)
 
 phase('Plan')
 const owner = {}
@@ -56,6 +62,7 @@ async function limited(n, thunks) {
   return out
 }
 
+log(`build-slices: ${slices.length} builder agent(s), at most ${BUILDERS} at once, about ${(slices.length * 0.2).toFixed(1)}M tokens (estimate, ~200k each); the user accepted ${A.maxAgents}`)
 phase('Build')
 const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${s.id}: ${s.goal}
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.

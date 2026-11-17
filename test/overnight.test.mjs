@@ -450,3 +450,17 @@ test('--plan elsewhere: the /goal names that file, not a fixed path; a bad per-M
   fs.writeFileSync(path.join(bad.home, '.claude', 'clockwork-overnight-deny.json'), '{"deny": "not a list"}');
   has(run(bad, ['--dry-run']).out, /FAIL {2}.*clockwork-overnight-deny\.json is not a JSON array of deny rules/);
 });
+
+test('C-24: workflows turned off (a settings file or CLAUDE_CODE_DISABLE_WORKFLOWS) and an untrusted folder fail the preflight', opts, () => {
+  const fx = fixture({ userSettings: JSON.stringify({ disableWorkflows: true }) });
+  const r = run(fx, ['--dry-run']);
+  assert.equal(r.code, 1, r.out);
+  has(r.out, /FAIL {2}workflows are turned off by "disableWorkflows": true in: .*settings\.json/);
+  const fx2 = fixture(); fx2.env.CLAUDE_CODE_DISABLE_WORKFLOWS = '1';
+  has(run(fx2, ['--dry-run']).out, /FAIL {2}CLAUDE_CODE_DISABLE_WORKFLOWS is set/);
+  const fx3 = fixture(); fs.writeFileSync(path.join(fx3.env.HOME, '.claude.json'), JSON.stringify({ projects: {} }));
+  const u = run(fx3, ['--dry-run']);
+  assert.equal(u.code, 1); has(u.out, /FAIL {2}project folder is not trusted yet/);
+  const ok = run(fixture(), ['--dry-run']);
+  has(ok.out, /PASS {2}no settings file turns workflows off/); has(ok.out, /WARN {2}on a Pro plan workflows stay off until turned on in \/config/);
+});
