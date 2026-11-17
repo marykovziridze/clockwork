@@ -37,7 +37,7 @@ function repo(name = 'repo', branch = 'main') {
 
 const ctxFor = (cwd, overnight = false, patterns) => ({
   cwd, overnight,
-  productionPatterns: () => patterns || ['vercel --prod', 'vercel deploy --prod', 'gh pr merge', 'git push [^ ]+ [^ ]*:main'],
+  productionPatterns: () => patterns || [], // Fix 10a: the 2.5 default list is built into the table now
 });
 const verdict = (command, ctx) => {
   const { findings } = evaluate(command, ctx);
@@ -248,8 +248,11 @@ describe('guard-bash: OVERNIGHT=1', () => {
     assert.match(verdict('vercel --prod', ctxFor(TMP, true)).reason, /node "\$CLOCKWORK_TOOLS\/registry\.mjs" mint A/);
     assert.match(verdict('git push origin main', ctxFor(TMP, true)).reason, /push your own branch by name \(git push -u origin <branch>\)/);
   });
-  test('without OVERNIGHT the same production commands are allowed when chained with && or alone', () => {
-    for (const cmd of ['vercel --prod', 'gh pr merge 3', 'git push origin main', 'pnpm build && vercel --prod']) assert.equal(verdict(cmd, ctxFor(TMP, false)).kind, 'allow', cmd);
+  test('without OVERNIGHT the same production commands ask when chained with && or alone (Fix 10a; allowed with productionByDay false)', () => {
+    for (const cmd of ['vercel --prod', 'gh pr merge 3', 'git push origin main', 'pnpm build && vercel --prod']) {
+      assert.equal(verdict(cmd, ctxFor(TMP, false)).kind, 'ask', cmd);
+      assert.equal(verdict(cmd, { ...ctxFor(TMP, false), productionByDay: false }).kind, 'allow', cmd);
+    }
   });
   test('git push with no refspec from main is denied overnight, allowed on a feature branch', () => {
     const onMain = repo('push-main'); const onFeat = repo('push-feat', 'feat');
@@ -264,7 +267,7 @@ describe('guard-bash: rules that read git state', () => {
     const onMain = repo('fp-main'); const onFeat = repo('fp-feat', 'feat');
     for (const c of ['git push --force', 'git push -f origin', 'git push --force-with-lease', 'git push -f origin HEAD', 'git push -f origin HEAD:main']) assert.equal(verdict(c, ctxFor(onMain)).kind, 'deny', c);
     for (const c of ['git push --force', 'git push -f origin HEAD', 'git push --force-with-lease origin feat']) assert.equal(verdict(c, ctxFor(onFeat)).kind, 'allow', c);
-    assert.equal(verdict('git push origin HEAD', ctxFor(onMain)).kind, 'allow', 'plain push of main is not a force push');
+    assert.equal(verdict('git push origin HEAD', ctxFor(onMain)).kind, 'ask', 'plain push of main is not a force push (by day it asks: Fix 10a)');
   });
   test('git -C and cd change which repository is judged', () => {
     const onMain = repo('fp-c-main'); const onFeat = repo('fp-c-feat', 'feat');
@@ -320,17 +323,16 @@ const ALLOW = [
   'git stash list', 'git stash show -p', 'git stash show stash@{0}', 'git -C x stash list', 'git merge-base HEAD origin/main', 'git mergetool --tool-help', 'git merge --abort', 'false; git merge --abort',
   'git fetch && git merge origin/main', 'git fetch origin && git merge --ff-only origin/main', 'cd /tmp && git merge x', 'git merge x && git push origin feat', 'git merge x || git merge --abort',
   'git push origin feature', 'git push -u origin HEAD:feature', 'git push origin HEAD:refs/heads/feat', 'git push --force-with-lease origin feature', 'git push -f origin feat/login', 'git push -n origin main',
-  'git push --dry-run origin main', 'git push origin main', 'git push origin +feature', 'git push origin --delete old-branch', 'git push origin :old-branch', 'git push --tags', 'git push origin v1.2.0',
+  'git push --dry-run origin main', 'git push origin +feature', 'git push origin --delete old-branch', 'git push origin :old-branch', 'git push --tags', 'git push origin v1.2.0',
   'git push origin HEAD:main-menu-fix', 'git push origin main-menu',
   'git config core.hooksPath', 'git config --get core.hooksPath', 'git config user.name "x"', 'git config --list', 'git config --global core.editor vim',
   'git checkout', 'git restore a.txt', 'git rebase -i HEAD~3', 'git cherry-pick abc', 'git rebase --continue',
   // chaining done right
-  'pnpm build && vercel --prod', 'pnpm build && vercel deploy --prod', 'pnpm build && pnpm test && gh pr merge 5 --squash', 'vercel --prod; echo done', 'vercel --prod\necho done',
-  'pnpm build; vercel deploy', 'pnpm build; vercel', 'pnpm build; vercel ls', 'git merge x | tail -3', 'echo x | vercel --prod', 'cd x && git merge origin/main && git push origin feat',
-  'vercel --prod', 'git merge origin/main', 'gh pr merge 5',
+  'pnpm build; vercel deploy', 'pnpm build; vercel', 'pnpm build; vercel ls', 'git merge x | tail -3', 'cd x && git merge origin/main && git push origin feat',
+  'git merge origin/main',
   // nothing that can fail ran before the merge/deploy, or the script uses set -e
-  'echo start; git merge x', 'git log --oneline -1\ngit merge --no-ff x', 'echo "--- merging"; git merge --no-ff t1 -m x', 'git status; git merge y', 'pwd; vercel --prod', 'set -e\ncd x\ngit merge y',
-  'set -euo pipefail\ncd x; vercel --prod', 'set -o errexit; cd x; git merge y', 'for b in a b; do echo $b; git merge $b; done', 'if [ -f x ]; then git merge y; fi', 'git rev-parse HEAD; git merge y',
+  'echo start; git merge x', 'git log --oneline -1\ngit merge --no-ff x', 'echo "--- merging"; git merge --no-ff t1 -m x', 'git status; git merge y', 'set -e\ncd x\ngit merge y',
+  'set -o errexit; cd x; git merge y', 'for b in a b; do echo $b; git merge $b; done', 'if [ -f x ]; then git merge y; fi', 'git rev-parse HEAD; git merge y',
   'git worktree list; git merge y', 'echo a\necho b\ngit merge --no-ff c -m "x"',
   // vercel reads are not deploys
   'cd x; vercel ls --prod', 'echo a; cd x; vercel ls contoso-website --prod', 'cd x; vercel logs --prod', 'cd x; vercel inspect dpl_1 --prod', 'cd x; vercel env ls --prod', 'cd x; vercel --scope team ls --prod', 'cd x; vercel pull --prod',
@@ -340,6 +342,18 @@ const ALLOW = [
   'find . -name "*.ts" -not -path "./node_modules/*"', 'xargs -0 rm < list.txt', 'sleep 5 &', 'true && false || echo x', '(cd x && ls)', '{ echo a; echo b; }', 'echo a >&2', 'ls 2>/dev/null', 'cmd &> out.log',
   'awk \'{ print $1 }\' file', "sed -i 's/a/b/' file", 'echo "unterminated', "echo 'unterminated", 'echo $(', 'echo `', 'cat <<EOF\nnever closed', '\\', '&&', ';', '( ( (', ')', '}', '<<', '>',
 ];
+// Fix 10a (cross-check A-6): by day a production command asks once (it used to pass silently); chained with ";" it is
+// still denied. "productionByDay": false is the off switch.
+const ASK_DAY = ['git push origin main', 'pnpm build && vercel --prod', 'pnpm build && vercel deploy --prod', 'pnpm build && pnpm test && gh pr merge 5 --squash', 'vercel --prod; echo done',
+  'vercel --prod\necho done', 'echo x | vercel --prod', 'vercel --prod', 'gh pr merge 5', 'pwd; vercel --prod', 'set -euo pipefail\ncd x; vercel --prod'];
+describe('guard-bash: by day a production command asks', () => {
+  for (const cmd of ASK_DAY) {
+    test(`ask ${JSON.stringify(cmd)}`, () => {
+      assert.equal(verdict(cmd, ctxFor(TMP)).kind, 'ask', cmd);
+      assert.equal(verdict(cmd, { ...ctxFor(TMP), productionByDay: false }).kind, 'allow', `productionByDay false: ${cmd}`);
+    });
+  }
+});
 describe('guard-bash: false positives and legitimate commands stay silent', () => {
   const ctx = ctxFor(TMP);
   for (const cmd of ALLOW) {
@@ -983,7 +997,7 @@ describe('guard-bash: round-3 fixes (remote writes overnight, folder restores, r
     const allow = ['ssh localhost ls', 'ssh -T git@github.com', 'curl https://api.example.com/x', 'curl -X POST http://localhost:3000/api -d a=1', 'wget https://example.com/file.zip',
       'http GET https://api.example.com/x', 'http :3000/api a=1', 'node -e \'fetch("https://api.example.com/x").then(r=>r.text())\'', 'python3 -c "print(1)"'];
     for (const c of allow) assert.equal(verdict(c, ctxFor(TMP, true)).kind, 'allow', c);
-    for (const c of deny) assert.equal(verdict(c, ctxFor(TMP, false)).kind, 'allow', `${c} (daytime)`);
+    for (const c of deny) assert.equal(verdict(c, ctxFor(TMP, false)).kind, /^wp /.test(c) ? 'ask' : 'allow', `${c} (daytime; WP-CLI on a remote site asks: Fix 10a)`);
   });
   test('overnight: a script that only runs a remote command over ssh is denied', () => {
     const root = mk('sshscript'); fs.mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
@@ -1072,7 +1086,7 @@ describe('guard-bash: round-2 fixes (Monitor, discarding work in a shared checko
     const allow = ['curl https://casalumen.example/wp-json/wp/v2/pages/12', 'curl -X POST http://localhost:3000/api/x -d a=1', 'curl -T x.zip http://127.0.0.1:8080/', 'curl -sI https://example.com',
       'rsync -a src/ dist/', 'rsync -a ./a/ /tmp/b/', 'make build', 'make test', 'make deploy-preview', 'wp post list', 'wp --url=site.local post list'];
     for (const c of allow) assert.equal(verdict(c, ctxFor(TMP, true)).kind, 'allow', c);
-    for (const c of deny) assert.equal(verdict(c, ctxFor(TMP, false)).kind, 'allow', `${c} (daytime)`);
+    for (const c of deny) assert.equal(verdict(c, ctxFor(TMP, false)).kind, /^wp /.test(c) ? 'ask' : 'allow', `${c} (daytime; WP-CLI on a remote site asks: Fix 10a)`);
   });
   test('overnight: a helper script that runs a deploy script is denied', () => {
     const root = mk('helper'); fs.mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });

@@ -520,6 +520,8 @@ function main() {
   if (!STACKS.includes(stack)) fail(`stack "${stack}" in clockwork.json is not one of ${STACKS.join('|')}; pass --stack`);
   const project = o.project || cfg?.project || path.basename(dir);
   for (const k of ['registryDir', 'siteDir']) if (o[k] && (path.isAbsolute(o[k]) || o[k].split(/[\\/]/).includes('..'))) fail(`--${k === 'siteDir' ? 'site' : 'registry'}-dir must be a path inside the project`);
+  // Fix 10a: the 2.5 default is built into guard-bash's production table; clockwork.json is project-owned, so no rewrite.
+  if (cfg && JSON.stringify(cfg.productionPatterns) === JSON.stringify(['vercel --prod', 'vercel deploy --prod', 'gh pr merge', 'git push [^ ]+ [^ ]*:main'])) notices.push('productionPatterns still holds the 2.5 default; it is built in now and can be set to []');
   if (cfg && (o.registryDir || o.siteDir)) notices.push('--registry-dir/--site-dir ignored: .claude/clockwork.json exists and is project-owned — edit it by hand');
   const registryDir = (cfg?.registryDir || o.registryDir || '.claude').replace(/\/+$/, '');
   // Registries that already live somewhere else (e.g. a sub-repo's .claude/): creating empty skeletons at
