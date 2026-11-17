@@ -23,7 +23,7 @@ Plain file work plus one workflow. Quote every path: paths contain spaces.
 ## 0. Before anything
 1. `node -v` is 22 or higher, and `"$KIT/onboard/onboard.mjs"` exists. If not, stop and say which.
 2. `<project>` is not inside `KIT`, and is a real folder.
-3. `cat "$KIT/VERSION"` prints `2.5.0`, this skill's version. If not, the skill and its kit differ: stop; they run `node "$KIT/install.mjs" --global-skill --apply`.
+3. `cat "$KIT/VERSION"` prints `2.5.0`, this skill's version. If not, $CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin (`claude plugin update clockwork-sessions@clockwork`).
 
 ## 1. Look (read-only)
 ```bash

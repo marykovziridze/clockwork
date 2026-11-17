@@ -101,3 +101,13 @@ test('Fix 6: the onboarding skill carries its version and finds mapping.md in th
   assert.doesNotMatch(s.replace(/\$\{CLAUDE_PLUGIN_ROOT\}\/onboard\/(mapping|plan-template)\.md/g, ''), /(?<![/\w])mapping\.md/, 'no bare mapping.md: the skill folder has only SKILL.md');
   assert.equal(pluginSkill('KIT="${CLOCKWORK_KIT:-/path/to/clockwork}" 0.0.0-unstamped /clockwork-upgrade', '9.9.9'), 'KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}" 9.9.9 /clockwork-sessions:upgrade');
 });
+
+// verify-g2 N15: a --global-skill copy from before the move to plugin/ gets the exact command that refreshes it.
+test('N15: the old kit path answers an old /clockwork-onboard copy with the exact refresh command; the plugin skill never says --global-skill', () => {
+  const r = spawnSync(process.execPath, [path.join(REPO, 'onboard', 'onboard.mjs'), 'discover', REPO], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.trim(), `ERR this /clockwork-onboard copy is older than the kit: it points at ${REPO}, and the kit moved to ${path.join(REPO, 'plugin')}. Refresh the copy, then start /clockwork-onboard again: node "${path.join(REPO, 'plugin', 'install.mjs')}" --global-skill --apply`);
+  const skill = read('plugin/skills/onboard/SKILL.md');
+  assert.doesNotMatch(skill, /--global-skill --apply/, 'a plugin user cannot fix a version mismatch with --global-skill');
+  assert.match(skill, /\$CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin \(`claude plugin update clockwork-sessions@clockwork`\)/);
+});
