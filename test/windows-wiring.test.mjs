@@ -124,3 +124,20 @@ test('A-12 SIMULATED: guard-edit judges a NotebookEdit (notebook_path) like an E
   const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ session_id: 's', cwd: root, tool_name: 'NotebookEdit', tool_input: { notebook_path: path.join(root, 'nb.ipynb'), new_source: 'x' } }), encoding: 'utf8', cwd: root, env: e });
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'ask', r.stdout);
 });
+
+// verify-g1 N3: script blocks hid the command (the closing "}" was read as a path, so "git add -A }" was "add one file").
+test('N3 SIMULATED: PowerShell blocks and scriptblocks are read as their inner commands; braces are never paths', () => {
+  const root = repo();
+  for (const c of ['if ($ok) { git add -A }', 'if ($ok) { git add --all }', 'Get-ChildItem | ForEach-Object { git add -A }', '& { git add -A }',
+    'try { git add -A } catch {}', 'if ($ok) { git add -A; }', 'if ($ok) {\n  git add -A\n}', 'if ($a) { if ($b) { git stash } }', '. { git add . }',
+    'while ($true) { git add -A; break }', 'if ($x) { "ok" } else { git add -A }', 'foreach ($f in $files) { git add -A }',
+    'powershell "git add -A"', 'powershell.exe git add -A', 'pwsh -NoProfile "git add -A"', 'powershell -NoProfile -ExecutionPolicy Bypass "git stash"',
+    'powershell -Command { git add -A }', 'pwsh -c { git add -A }', 'wsl git add -A']) {
+    assert.equal(ps(c, root).kind, 'deny', JSON.stringify(c));
+  }
+  for (const c of ['if ($ok) { git add src\\a.ts }', 'Get-ChildItem | ForEach-Object { $_.Name }', '$h = @{ a = 1; b = "{x}" }; $h.a', 'Write-Output "{ git add -A }"',
+    "Write-Output '{ git add -A }'", 'echo ${env:PATH}', '& { npm test }', 'powershell -File build.ps1', 'pwsh -NoProfile -Command "npm test"'])
+    assert.equal(ps(c, root).kind, 'allow', JSON.stringify(c));
+  const night = ps('if ($ok) { vercel --prod }', root, { OVERNIGHT: '1' });
+  assert.equal(night.kind, 'deny', 'overnight: a deploy inside a block is still a deploy');
+});

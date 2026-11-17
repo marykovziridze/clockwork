@@ -351,6 +351,7 @@ function unwrap(prog, words, assigns) {
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;
     }
+    case 'wsl': case 'wsl.exe': return skipFlags(words, new Set(['-d', '--distribution', '-u', '--user', '--cd']));
     case 'npx': case 'bunx': case 'pnpx': return skipFlags(words, new Set(['-p', '--package']));
     case 'pnpm': case 'npm': case 'yarn': case 'bun':
       if (words[0] && ['exec', 'dlx', 'x'].includes(words[0].s)) return skipFlags(words.slice(1));
@@ -384,17 +385,46 @@ function findDashC(args) {
 //  - Refused by category instead of parsed: -EncodedCommand (base64, never readable: denied), and commands that run
 //    text the guard cannot see (Invoke-Expression of a variable, Start-Process, Invoke-Command, [scriptblock]::Create:
 //    asked by day, denied overnight). Every other PowerShell command runs as usual.
+//  - Blocks (verify-g1 N3): `if (…) { … }`, `ForEach-Object { … }`, `& { … }`, `try { … } catch { }`: a block brace becomes a
+//    command separator, so the commands inside are judged and a closing "}" is never read as a path. A block right after
+//    a condition `(…) {` is joined with && (it runs only when the condition holds). Hash tables @{ } and ${var} keep
+//    their braces; text in quotes and here-strings is left alone.
+export function psBlocks(src) {
+  const n = src.length; const stack = [];
+  let out = '', i = 0;
+  while (i < n) {
+    const c = src[i];
+    if (c === '`') { out += src.slice(i, i + 2); i += 2; continue; }
+    if (c === '@' && (src[i + 1] === "'" || src[i + 1] === '"') && /^\r?\n/.test(src.slice(i + 2, i + 4))) { // here-string
+      const end = src.indexOf(`\n${src[i + 1]}@`, i + 2);
+      const stop = end < 0 ? n : end + 3;
+      out += src.slice(i, stop); i = stop; continue;
+    }
+    if (c === "'") { let j = i + 1; while (j < n) { if (src[j] === "'" && src[j + 1] === "'") { j += 2; continue; } if (src[j] === "'") break; j++; } out += src.slice(i, j + 1); i = j + 1; continue; }
+    if (c === '"') { let j = i + 1; while (j < n && src[j] !== '"') j += src[j] === '`' ? 2 : 1; out += src.slice(i, j + 1); i = j + 1; continue; }
+    if (c === '{') {
+      const kind = src[i - 1] === '@' ? 'hash' : src[i - 1] === '$' ? 'var' : 'block';
+      stack.push(kind);
+      out += kind !== 'block' ? c : /\)\s*$/.test(out) ? ' && ' : ' ; ';
+      i++; continue;
+    }
+    if (c === '}') { const kind = stack.pop(); out += kind && kind !== 'block' ? c : ' ; '; i++; continue; }
+    out += c; i++;
+  }
+  return out;
+}
 export function psNormalize(src) {
-  return String(src).replace(/`\r?\n/g, ' ').replace(/`(.)/g, '$1').replace(/\\/g, '/');
+  return psBlocks(String(src)).replace(/`\r?\n/g, ' ').replace(/`(.)/g, '$1').replace(/\\/g, '/');
 }
 const PS_SHELLS = new Set(['powershell', 'pwsh']);
+const PS_VALUE_OPTS = /^-(executionpolicy|ep|ex|exec|windowstyle|w|workingdirectory|wd|configurationname|outputformat|of|o|inputformat|if|version|v|psconsolefile|settingsfile|custompipename)$/i;
 const PS_CD = new Set(['set-location', 'sl', 'chdir', 'push-location']);
 const PS_OPAQUE = new Set(['start-process', 'saps', 'start', 'invoke-command', 'icm', 'start-job', 'sajb']);
 const PS_WRITERS = { 'set-content': 'all', sc: 'all', 'add-content': 'all', ac: 'all', 'clear-content': 'all', clc: 'all', 'out-file': 'all', 'tee-object': 'all',
   'remove-item': 'all', ri: 'all', del: 'all', erase: 'all', rd: 'all', rmdir: 'all', 'new-item': 'all', ni: 'all', 'move-item': 'all', mi: 'all', move: 'all',
   'rename-item': 'all', ren: 'all', rni: 'all', 'copy-item': 'last', cpi: 'last', copy: 'last' };
 const PS_NET_WRITE = /\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Write|Append|Delete|Move|Copy|Replace|Create|Open)\w*/i;
-const PS_OPAQUE_TEXT = /\[scriptblock\]::Create/i;
+const PS_OPAQUE_TEXT = /\[scriptblock\]::Create|\[(?:System\.)?Diagnostics\.Process\]::Start/i;
 const opaque = (what) => `"${what}" runs PowerShell text this guard cannot read, so it could not be checked (git sweeps, deploys, registry writes). Run the command itself instead, written out in full.`;
 // In PowerShell: the program, or a marker entry for nested or unreadable text. Returns true when handled.
 function psFlatten(prog, args, c, ctx, res, state, depth) {
@@ -404,7 +434,14 @@ function psFlatten(prog, args, c, ctx, res, state, depth) {
     const i = args.findIndex((a) => /^-(c|co|com|comm|comma|comman|command)$/i.test(a.s));
     if (args.some((a) => /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i.test(a.s))) { mark(`${prog} -EncodedCommand`, true); return true; }
     if (i >= 0) { const rest = args.slice(i + 1); if (rest.some((a) => a.dyn)) mark(`${prog} -Command`); else sub(rest.map((a) => a.s).join(' ')); return true; }
-    return false;
+    if (args.some((a) => /^-(f|fi|fil|file)$/i.test(a.s))) return false; // a script file: not read (as bash script.sh)
+    // No -Command: the words after the options are the command text (verify-g1 N3: powershell "git add -A").
+    let k = 0;
+    while (k < args.length && args[k].s.startsWith('-')) { if (PS_VALUE_OPTS.test(args[k].s)) k++; k++; }
+    const rest = args.slice(k);
+    if (!rest.length || (rest.length === 1 && /\.ps1$/i.test(rest[0].s))) return false; // pwsh x.ps1 runs a file
+    if (rest.some((a) => a.dyn)) mark(prog); else sub(rest.map((a) => a.s).join(' '));
+    return true;
   }
   if (prog === 'cmd') {
     const i = args.findIndex((a) => /^\/[ck]$/i.test(a.s));
@@ -413,7 +450,7 @@ function psFlatten(prog, args, c, ctx, res, state, depth) {
   }
   if (prog === 'invoke-expression' || prog === 'iex') {
     const rest = args.filter((a) => !/^-command$/i.test(a.s));
-    if (!rest.length || rest.some((a) => a.dyn)) mark(prog); else sub(rest.map((a) => a.s).join(' '));
+    if (!rest.length || rest.length > 1 || rest.some((a) => a.dyn)) mark(prog); else sub(rest.map((a) => a.s).join(' '));
     return true;
   }
   if (PS_OPAQUE.has(prog)) { mark(prog); return true; }
