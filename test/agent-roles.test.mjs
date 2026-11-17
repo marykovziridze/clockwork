@@ -1,6 +1,6 @@
 // Fix 21 (cross-check D-6, D-15, F-15, C-19 and the D5 ruling "agents by role: fails in part"): agents that read
 // untrusted source text get it in the prompt and have no file, shell or web tool; the shipped settings deny Read on
-// env files; quote checks are code, not agents; the unwired `checker` agent and the verify "pin" relay are gone.
+// env files (Fix 21; removed again by verify-g3 N6); quote checks are code, not agents; the unwired `checker` agent and the verify "pin" relay are gone.
 // Offline, in temp folders.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,21 +17,33 @@ after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const read = (p) => fs.readFileSync(p, 'utf8');
 const node = (args, cwd = TMP, env = {}) => { const r = spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env } }); return { code: r.status, out: r.stdout + r.stderr }; };
 
-// https://code.claude.com/docs/en/permissions "Read and Edit" (read 2026-11-17): gitignore patterns; a bare file name
-// matches at any depth under the project, and a "!" pattern carves files out of the deny rules listed before it.
-test('Fix 21: the shipped settings deny Read on .env files (examples and templates carved out), and an install merges the rules into existing settings', () => {
-  const s = JSON.parse(read(path.join(TPL, 'claude', 'settings.json')));
-  assert.deepEqual(s.permissions.deny.slice(0, 2), ['Read(.env)', 'Read(.env.*)']);
-  for (const x of ['Read(!.env.example)', 'Read(!.env.sample)', 'Read(!.env.template)']) assert.ok(s.permissions.deny.indexOf(x) > 1, `${x} comes after the rules it carves from`);
-  const p = path.join(TMP, 'merge'); fs.mkdirSync(path.join(p, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(p, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(npm test)'] }, model: 'opus' }));
+// verify-g3 N6 (owner decision): no project-wide Read(.env) deny ships. It blocked the user's own reads and edits of
+// env files and won over their hooks (https://code.claude.com/docs/en/permissions, read 2026-11-17); the extractor's
+// protection is its own tool list (tested in intake.test.mjs). An upgrade takes out the deny a branch build added.
+test('verify-g3 N6: the shipped settings deny nothing; an upgrade removes the kit-added Read(.env) denies and keeps the user\'s own rules', () => {
+  assert.equal(JSON.parse(read(path.join(TPL, 'claude', 'settings.json'))).permissions, undefined);
+  const DENY = ['Read(.env)', 'Read(.env.*)', 'Read(!.env.example)', 'Read(!.env.sample)', 'Read(!.env.template)'];
+  const old = path.join(TMP, 'deny tpl'); fs.cpSync(TPL, old, { recursive: true });
+  const st = JSON.parse(read(path.join(old, 'claude', 'settings.json'))); st.permissions = { deny: DENY };
+  fs.writeFileSync(path.join(old, 'claude', 'settings.json'), JSON.stringify(st, null, 2));
+  fs.copyFileSync(path.join(KIT, 'VERSION'), path.join(TMP, 'VERSION'));
+  const p = path.join(TMP, 'deny proj'); fs.mkdirSync(path.join(p, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(p, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(npm test)'], deny: ['Bash(rm -rf *)'] } }));
+  assert.equal(node([path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--apply'], TMP, { CLOCKWORK_TEMPLATES: old }).code, 0);
+  assert.ok(JSON.parse(read(path.join(p, '.claude', 'settings.json'))).permissions.deny.includes('Read(.env)'), 'the branch build added it');
   const r = node([path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--apply']);
   assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /removes the kit's Read\(\.env\), Read\(\.env\.\*\)/);
   const got = JSON.parse(read(path.join(p, '.claude', 'settings.json')));
-  assert.deepEqual(got.permissions.allow, ['Bash(npm test)'], 'the user\'s own rules stay');
-  for (const x of s.permissions.deny) assert.ok(got.permissions.deny.includes(x), x);
+  assert.deepEqual(got.permissions, { allow: ['Bash(npm test)'], deny: ['Bash(rm -rf *)'] }, 'only the kit\'s rules go');
   const man = JSON.parse(read(path.join(p, '.claude', '.clockwork-manifest.json')));
-  assert.ok(man.permissions['.claude/settings.json'].deny.includes('Read(.env)'), '--remove knows the rule is the kit\'s');
+  assert.ok(!JSON.stringify(man.permissions || {}).includes('.env'));
+  // a project whose own settings hold the same rule text, not added by the kit, keeps it
+  const q = path.join(TMP, 'own deny'); fs.mkdirSync(path.join(q, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(q, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(.env)'] } }));
+  assert.equal(node([path.join(KIT, 'install.mjs'), q, '--stack', 'other', '--apply']).code, 0);
+  assert.equal(node([path.join(KIT, 'install.mjs'), q, '--stack', 'other', '--apply']).code, 0);
+  assert.deepEqual(JSON.parse(read(path.join(q, '.claude', 'settings.json'))).permissions.deny, ['Read(.env)']);
 });
 
 test('Fix 21 (F-15): onboard.mjs quotes checks each quote in its unit\'s lines, in code; a PDF is not checkable; a path outside staging is refused', () => {
