@@ -441,3 +441,18 @@ test('workflow: no design job (or sweep mode) runs no coverage step; a clean fir
   const clean = await simulate(ARGS, { ...HAPPY, 'coverage-check': { exit: 0, required: true, unmapped: 0, problems: [], last: 'OK' } });
   assert.ok(clean.calls.some((c) => c.label === 'coverage-check') && !clean.calls.some((c) => c.label === 'coverage-fix'));
 });
+
+// Fix 24 (cross-check F-18): one stubbed onboarding run in solo mode with one agent model.
+test('workflow: solo mode with agentModel haiku: every agent on haiku, install --mode solo, no client routes', async () => {
+  const { calls } = await simulate({ ...ARGS, solo: true, agentModel: 'haiku' }, HAPPY);
+  assert.ok(calls.length > 10);
+  for (const c of calls) {
+    assert.equal(c.model, 'haiku', `${c.label} runs on the pinned model`);
+    assert.match(c.prompt, /SOLO MODE \(binding, decision D17\)/, `${c.label} carries the solo rule`);
+    assert.doesNotMatch(c.prompt, /prefix CD/, `${c.label} never routes to a CD row`);
+  }
+  const inst = calls.find((c) => c.label === 'install+migrate').prompt;
+  assert.match(inst, /--mode solo/); assert.match(inst, /--agent-model haiku/);
+  const merge = calls.filter((c) => /^merge-/.test(c.label)).map((c) => c.prompt).join('\n');
+  assert.match(merge, /DECISIONS\.md "## Decisions" \(prefix D/); assert.match(merge, /Never CLIENT, CD, C, Q or MEETING-LOG/);
+});

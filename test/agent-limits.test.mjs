@@ -47,11 +47,11 @@ function schemaDefault(s) {
 
 // ── intake ─────────────────────────────────────────────────────────────────
 const INTAKE_WF = read(TPL, 'claude', 'workflows', 'intake.js');
-const chunk = (i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12, text: Array.from({ length: 30 }, (_, n) => `quote chunk ${i} ${n}`).join('\n') });
+const chunk = (i) => ({ label: `chunk-${i}`, startLine: i * 10, endLine: i * 10 + 12, text: Array.from({ length: 30 }, (_, n) => `quote number ${n} of chunk ${i} here.`).join('\n') }); // unique, 4+ words, 20+ chars (verify-g5 N-3)
 const intakeAnswer = (o) => {
-  if (o.label.startsWith('extract-')) return { coverage: { speakers: [], attachments: [], pages: [], lines: '' }, not_covered: [], items: Array.from({ length: 30 }, (_, n) => ({ n: n + 1, type: 'task', summary: `s${o.label}${n}`, quote: `quote chunk ${/chunk-(\d+)/.exec(o.label)[1]} ${n}`, speaker: '', where: '', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [] })) };
+  if (o.label.startsWith('extract-')) return { coverage: { speakers: [], attachments: [], pages: [], lines: '' }, not_covered: [], items: Array.from({ length: 30 }, (_, n) => ({ n: n + 1, type: 'task', summary: `s${o.label}${n}`, quote: `quote number ${n} of chunk ${/chunk-(\d+)/.exec(o.label)[1]} here.`, speaker: '', where: '', owner: '', due: '', confidence: 'high', new_scope: false, outward: false, conflicts: [] })) };
   if (o.label.startsWith('critic-')) return { missed: [], gaps: [] };
-  if (o.label.startsWith('conflicts-')) return { updates: [], not_checked: [] };
+  if (o.label.startsWith('conflicts-')) return { updates: [], not_checked: [], unchecked: [] };
   return null;
 };
 

@@ -32,7 +32,7 @@ node "$KIT/onboard/onboard.mjs" discover "<project>" --save
 ```
 The last line must start with `OK saved <file>`: `<discover>` is that file, a new temp folder of its own. Read the JSON in it. `mode` = `sweep` means Clockwork 2 is already installed: the run only sweeps documents into its registries (no install, no condense, no upgrade); say so.
 Tell the user in at most 6 short lines: the case (A = Clockwork v1, B = other docs, C = none) and why, the stack, documents, registries, synced or not, every `warnings` and `notChecked` line. A LINKED worktree: stop and offer the main checkout. Live sessions or files changed in the last hour: apply will need `rebase` first. Over 250 documents: offer `--only <subfolder>`.
-Ask, then wait: (a) client or solo? Default client; solo = no client, decisions go to DECISIONS.md (${CLAUDE_PLUGIN_ROOT}/onboard/mapping.md). (b) One model for every agent (`agentModel`)? Default none: mechanical steps on sonnet, the rest on this session's model. A pin moves all of them, and the project's kit agents, to that model; per token fable costs 2x opus, opus 2x sonnet (https://platform.claude.com/docs/en/about-claude/pricing).
+Ask, then wait: (a) client or solo (sweep: use `clockwork.projectMode`, don't ask)? Default client; solo = no client, decisions go to DECISIONS.md (${CLAUDE_PLUGIN_ROOT}/onboard/mapping.md). (b) One model for every agent (`agentModel`)? Default none: mechanical steps on sonnet, the rest on this session's model. A pin moves all of them, and the project's kit agents, to that model; per token fable costs 2x opus, opus 2x sonnet (https://platform.claude.com/docs/en/about-claude/pricing).
 Then, with their answers:
 ```bash
 KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}"

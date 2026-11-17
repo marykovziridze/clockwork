@@ -439,7 +439,10 @@ function installedVersions(root) {
   let kitVersion = null;
   try { kitVersion = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'VERSION'), 'utf8').trim() || null; } catch { /* no VERSION beside the kit */ }
   const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
-  return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion) };
+  // projectMode (cross-check F-17): an installed project's mode, so a sweep run uses it instead of asking again.
+  const cfg = j('.claude/clockwork.json');
+  const projectMode = cfg ? (cfg.mode === 'solo' ? 'solo' : 'client') : null;
+  return { installedVersion, kitVersion, behind: !!(installedVersion && kitVersion && installedVersion !== kitVersion), projectMode };
 }
 // ── quotes: the sweep's quote check, in code (cross-check F-15: one agent per unit did a text match) ──
 // items.json = [{ id, path, textPath?, from?, to?, quote }]: textPath (or path) relative to the staging copy, lines
