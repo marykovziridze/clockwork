@@ -748,3 +748,53 @@ test('N8: --remove keeps a folder where the manifest names a file, and does not 
   assert.match(row(r.out, '.claude/tools/registry.mjs'), /^keep .*a folder where the kit installed a file/);
   assert.ok(fs.existsSync(path.join(p, '.claude/tools/registry.mjs/inner.txt')));
 });
+
+// ── verify-g2 N2, N9, N11: --remove on a 2.5.0 install; what stays ignored after removal ─────────────────────────
+// A 2.5.0 install, simulated: the manifest had only version and files, and .worktreeinclude held .env and .env.*.
+function install250(name) {
+  const p = proj(name);
+  assert.equal(run(REAL_TPL, [p, '--apply', '--stack', 'other']).code, 0);
+  const m = manifest(p);
+  put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify({ version: '2.5.0', files: m.files }, null, 2));
+  fs.writeFileSync(path.join(p, '.worktreeinclude'), `${read(path.join(p, '.worktreeinclude'))}.env\n.env.*\n`);
+  fs.rmSync(path.join(p, '.gitattributes')); // 2.5.0 wrote none
+  return p;
+}
+
+test('N2: --remove on a 2.5.0 install names and removes the .env lines; an upgrade first records them', () => {
+  for (const upgrade of [false, true]) {
+    const p = install250(`Remove 250 ${upgrade}`);
+    if (upgrade) {
+      const u = run(REAL_TPL, [p, '--apply']);
+      assert.equal(u.code, 0, u.out);
+      assert.ok(manifest(p).lines['.worktreeinclude'].includes('.env.*'), 'the upgrade records the kit lines already there');
+    }
+    const dry = run(REAL_TPL, [p, '--remove']);
+    assert.match(row(dry.out, '.worktreeinclude'), /^remove .*\.env and \.env\.\*: put there by Clockwork 2\.5\.0 and earlier/, dry.out);
+    assert.equal(run(REAL_TPL, [p, '--remove', '--yes']).code, 0);
+    assert.ok(!fs.existsSync(path.join(p, '.worktreeinclude')), `upgrade=${upgrade}: no .env line left behind`);
+  }
+});
+
+test('N11: --remove on a 2.5.0 install names the registries and the other seeded files; --include-data removes the registries', () => {
+  const p = install250('Remove 250 regs');
+  const r = run(REAL_TPL, [p, '--remove']);
+  for (const f of ['.claude/TASKS.md', '.claude/FACTS.md']) assert.match(row(r.out, f), /^keep .*registry: your records/, r.out);
+  for (const f of ['.claude/rules/design-system.md', '.claude/skills/intake/routing.md', 'AGENTS.md']) assert.match(row(r.out, f), /^keep .*installed before the kit recorded/);
+  assert.equal(run(REAL_TPL, [p, '--remove', '--yes', '--include-data']).code, 0);
+  assert.ok(!fs.existsSync(path.join(p, '.claude/TASKS.md')) && fs.existsSync(path.join(p, 'AGENTS.md')));
+});
+
+test('N9: after --remove, folders left in place and the backup folder stay git-ignored', () => {
+  const p = proj('Remove Ignored');
+  spawnSync('git', ['-C', p, 'init', '-q']);
+  assert.equal(run(REAL_TPL, [p, '--apply', '--stack', 'other']).code, 0);
+  put(path.join(p, '.claude/.state/claims.json'), '{}\n');
+  const r = run(REAL_TPL, [p, '--remove', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /NOTE {2}\.gitignore keeps \.claude\/\.state\/: .*Delete the folder, then its line/);
+  const b = fs.readdirSync(p).find((f) => f.startsWith('.clockwork-removed-'));
+  const ig = spawnSync('git', ['-C', p, 'check-ignore', '.claude/.state/claims.json', `${b}/.claude/settings.json`], { encoding: 'utf8' });
+  assert.deepEqual(ig.stdout.trim().split('\n'), ['.claude/.state/claims.json', `${b}/.claude/settings.json`]);
+  assert.doesNotMatch(read(path.join(p, '.gitignore')), /PM\/\.scratch/, 'a line for a folder that is not there goes');
+});
