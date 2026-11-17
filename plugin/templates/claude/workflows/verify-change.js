@@ -19,6 +19,22 @@ export const meta = {
 
 const A = args || {}
 if (!A.url || !A.sha) throw new Error('verify-change needs args.url (deployed preview, not localhost) and args.sha')
+// The verdict file's name carries the first 7 characters of the sha, which the VERIFIED gate requires (verify-g3 N10).
+if (!/^[0-9a-f]{7,40}$/i.test(String(A.sha))) throw new Error('verify-change needs args.sha as a commit sha of 7 to 40 hex characters')
+const sha7 = String(A.sha).slice(0, 7).toLowerCase()
+// Text that came from an agent goes into the verdict file on one line, with any "VERDICT:" defused: the gate reads a
+// line starting VERDICT, and only the first line may carry one (verify-g3 N2).
+const one = (x) => String(x == null ? '' : x).replace(/[\r\n\u2028\u2029\u0085]+/g, ' ').replace(/VERDICT(\W*:)/gi, 'verdict$1').trim()
+// The file the ✅ VERIFIED gate reads (registry.mjs verdictFound): <registryDir>/reports/<ID>-verify-<sha7>.md with
+// "VERDICT: PASS · <url> · <sha> · <date>" as its first VERDICT line. The script cannot write files: the main session
+// writes this text there. Built on every exit, PARTIAL ones included; only a PASS line can close the task.
+function verdictFileOf(head, lines) {
+  return {
+    name: A.task && /^[A-Z]+-\d+$/.test(String(A.task)) ? `${A.task}-verify-${sha7}.md` : null,
+    ...(A.task ? {} : { why_no_name: 'pass args.task (the row ID) to get the file name the gate reads' }),
+    text: [`# Verify ${one(A.task || '')} · verify-change`.trimEnd(), '', `VERDICT: ${head} · ${one(A.url)} · ${String(A.sha).toLowerCase()} · ${one(A.date || 'date not given')}`, ...lines.map(one), ''].join('\n'),
+  }
+}
 const pages = Array.isArray(A.pages) && A.pages.length ? A.pages : [A.url]
 const rulesPath = A.rulesPath || '.claude/rules/design-system.md'
 const flows = Array.isArray(A.flows) ? A.flows : []
@@ -90,22 +106,8 @@ async function limited(n, thunks) {
   return out
 }
 
-phase('Pin')
-const pin = await agent(`${COMMON}
-Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
-  { label: 'pin', phase: 'Pin', schema: PIN, agentType: TYPE, effort: 'low' })
-
-if (!pin || !pin.pinned) {
-  return {
-    verdict: 'PARTIAL', url: A.url, sha: A.sha, date: A.date || null,
-    reason: pin ? `could not prove the URL serves the sha: ${pin.served_sha_evidence}` : 'pin agent died',
-    confirmed_blocks: [], unconfirmed_blocks: [], refuted: [], warnings: [], passes: 0,
-    not_measured: [{ what: 'everything', why: 'target not pinned to the sha; a verdict on another build is not a verdict' }],
-  }
-}
 const widths = Array.isArray(A.widths) && A.widths.length ? A.widths : [320, 390, 768, 1024, 1440, 1710, 1920, 2560]
 const locales = Array.isArray(A.locales) && A.locales.length ? A.locales : ['default']
-const hangs = (pin.known_hangs || []).length ? `Known instrument hangs, avoid them: ${pin.known_hangs.join('; ')}.` : ''
 const allRows = A.rows
 const rowText = (r) => `- ${r.id}: ${r.rule}${r.value ? ` = ${r.value}` : ''} | how: ${r.how}`
 // Rows judged by looking (how = "screenshot review") get their own lens; the rest split by group (SP, TY, CO …),
@@ -163,10 +165,11 @@ for (const f of flows) {
   const name = typeof f === 'string' ? f : f.name
   tasks.push({ lens: 'functional-flow', page: name, prompt: `Lens: functional flow "${name}": ${JSON.stringify(f)}. Drive it end to end in the browser as the real user would. Proof is the downstream record (CRM row, stored file, email in the test inbox, analytics event arriving), never the UI toast or an HTTP 2xx. Before any write: state the blast radius, use only test accounts/markers named in the flow, clean up and read back. If you cannot read the downstream store with your tools, the flow is NOT MEASURED.` })
 }
-// Over the maxima: refuse here, before any lens agent (verify-plan.mjs refuses the same case before the pin).
+// Over the maxima: refuse here, before any agent (verify-g3 N10: the pin used to run first).
 if (tasks.length > MAX_LENS || 1 + tasks.length > MAX_AGENTS) {
   return { verdict: 'PARTIAL', url: A.url, sha: A.sha, date: A.date || null, reason: `not run: ${tasks.length} lens agents is over ${tasks.length > MAX_LENS ? `the ${MAX_LENS} maximum per run` : `the ${MAX_AGENTS} agents the user accepted`}; pass groups or fewer pages, and run verify-plan.mjs again`,
-    confirmed_blocks: [], unconfirmed_blocks: [], refuted: [], warnings: [], passes: 0, not_measured: [{ what: 'every lens', why: 'over the agent maximum; nothing was measured' }] }
+    confirmed_blocks: [], unconfirmed_blocks: [], refuted: [], warnings: [], passes: 0, not_measured: [{ what: 'every lens', why: 'over the agent maximum; nothing was measured' }],
+    verdict_file: verdictFileOf('PARTIAL', ['NOT MEASURED: every lens · over the agent maximum; nothing was started']) }
 }
 let refuteSlots = Math.min(MAX_REFUTERS, MAX_AGENTS - 1 - tasks.length)
 // Cost is stated up front, so nobody launches a multi-million-token run by accident (about 150k tokens per lens agent).
@@ -174,6 +177,21 @@ log(`verify-change: ${tasks.length} lens agent(s) + 1 pin + up to ${refuteSlots}
 // No silent caps: with a token target set (budget.total), keep what fits (about 150k tokens per lens agent) and
 // list the rest as not measured.
 const dropped = []
+phase('Pin')
+const pin = await agent(`${COMMON}
+Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
+  { label: 'pin', phase: 'Pin', schema: PIN, agentType: TYPE, effort: 'low' })
+
+if (!pin || !pin.pinned) {
+  return {
+    verdict: 'PARTIAL', url: A.url, sha: A.sha, date: A.date || null,
+    reason: pin ? `could not prove the URL serves the sha: ${pin.served_sha_evidence}` : 'pin agent died',
+    confirmed_blocks: [], unconfirmed_blocks: [], refuted: [], warnings: [], passes: 0,
+    not_measured: [{ what: 'everything', why: 'target not pinned to the sha; a verdict on another build is not a verdict' }],
+    verdict_file: verdictFileOf('PARTIAL', [`NOT MEASURED: everything · ${pin ? `could not prove the URL serves the sha: ${pin.served_sha_evidence}` : 'pin agent died'}`]),
+  }
+}
+const hangs = (pin.known_hangs || []).length ? `Known instrument hangs, avoid them: ${pin.known_hangs.join('; ')}.` : ''
 if (BUDGET) {
   const fit = Math.max(1, Math.floor(BUDGET.remaining() / 150000))
   if (tasks.length > fit) { dropped.push(...tasks.splice(fit)); log(`token budget: ${dropped.length} lens task(s) not run: ${dropped.map((t) => `${t.lens} on ${t.page}`).join('; ')}`) }
@@ -239,22 +257,15 @@ const verdict = confirmed.length ? 'BLOCK' : (notMeasured.length || unconfirmed.
 const scopeNote = onlyGroups && verdict === 'PASS' ? ` (scoped to ${onlyGroups.join(', ')}${outOfScope.length ? `; not measured in this run: ${outOfScope.join(', ')}` : ''})` : ''
 const verdictLine = `${verdict}${scopeNote}${unfilled.length ? ` · not measurable (unfilled, no baseline): ${unfilled.map((u) => u.id).join(', ')}` : ''}${heldToBaseline.length ? ` · held to Baseline: ${heldToBaseline.map((h) => `${h.id}→${h.via}`).join(', ')}` : ''}`
 log(`verify-change ${verdictLine} · ${confirmed.length} confirmed BLOCK, ${unconfirmed.length} unconfirmed, ${refuted.length} refuted, ${notMeasured.length} not measured`)
-// The verdict file the ✅ VERIFIED gate reads (registry.mjs verdictFound): <registryDir>/reports/<ID>-verify-<sha7>.md
-// with a line "VERDICT: PASS · <url> · <sha> · <date>" (the verifier's return format). The script cannot write files:
-// the main session writes this text there; only a PASS line can close the task.
-const sha7 = String(A.sha).slice(0, 7).toLowerCase()
-const verdictFile = {
-  name: `${A.task || '<ID>'}-verify-${sha7}.md`,
-  text: [`# Verify ${A.task || ''} · verify-change`.trimEnd(), '',
-    `VERDICT: ${verdictLine.split(' · ')[0]} · ${A.url} · ${String(A.sha).toLowerCase()} · ${A.date || 'date not given'}`,
-    `BLOCK findings: ${confirmed.length ? confirmed.map((b) => `${b.rule} · ${b.page || ''} · ${b.width || ''} · expected ${b.expected} · measured ${b.measured} · ${b.method} · ${b.evidence}`).join(' | ') : 'none'}`,
-    `Passes: ${passes}`,
-    `Unconfirmed BLOCKs: ${unconfirmed.length ? unconfirmed.map((b) => `${b.rule}: ${b.why}`).join(' | ') : 'none'}`,
-    `NOT MEASURED: ${notMeasured.length ? notMeasured.map((n) => `${n.what} · ${n.why}`).join(' | ') : 'none'}`,
-    ...(outOfScope.length ? [`OUT OF SCOPE: ${outOfScope.join(', ')}`] : []),
-    ...(unfilled.length ? [`NOT MEASURABLE: ${unfilled.map((u) => u.id).join(', ')}`] : []),
-    `Detail: ${scratch}/`, ''].join('\n'),
-}
+const verdictFile = verdictFileOf(verdictLine.split(' · ')[0], [
+  `BLOCK findings: ${confirmed.length ? confirmed.map((b) => `${b.rule} · ${b.page || ''} · ${b.width || ''} · expected ${b.expected} · measured ${b.measured} · ${b.method} · ${b.evidence}`).join(' | ') : 'none'}`,
+  `Passes: ${passes}`,
+  `Unconfirmed BLOCKs: ${unconfirmed.length ? unconfirmed.map((b) => `${b.rule}: ${b.why}`).join(' | ') : 'none'}`,
+  `NOT MEASURED: ${notMeasured.length ? notMeasured.map((n) => `${n.what} · ${n.why}`).join(' | ') : 'none'}`,
+  ...(outOfScope.length ? [`OUT OF SCOPE: ${outOfScope.join(', ')}`] : []),
+  ...(unfilled.length ? [`NOT MEASURABLE: ${unfilled.map((u) => u.id).join(', ')}`] : []),
+  `Detail: ${scratch}/`,
+])
 return {
   verdict, verdict_line: verdictLine, verdict_file: verdictFile, url: A.url, sha: A.sha, date: A.date || null, served_sha_evidence: pin.served_sha_evidence,
   widths, locales, pages, confirmed_blocks: confirmed, unconfirmed_blocks: unconfirmed, refuted, warnings,

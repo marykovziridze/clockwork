@@ -127,7 +127,7 @@ test('Fix 9 verify-change: never more agents than maxAgents; over it the run sto
   const r = await runWf(VC, { ...VARGS, maxAgents: 8 }, vcAnswer(blocks));
   assert.ok(r.calls.length <= 8, `${r.calls.length} agents`);
   const small = await runWf(VC, { ...VARGS, maxAgents: 3 }, vcAnswer([]));
-  assert.equal(small.calls.length, 1, 'only the pin ran');
+  assert.equal(small.calls.length, 0, 'verify-g3 N10: refused before any agent, the pin included');
   assert.match(small.out.reason, /over the 3 agents the user accepted/);
 });
 
