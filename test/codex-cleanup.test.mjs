@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const HOOKS = path.join(KIT, 'templates', 'claude', 'hooks');
 const CLEANUP = path.join(KIT, 'templates', 'claude', 'tools', 'cleanup.mjs');
 const CODEX_HOOKS = path.join(KIT, 'templates', 'codex', 'hooks.json');

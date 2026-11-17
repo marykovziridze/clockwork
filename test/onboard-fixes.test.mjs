@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'onboard', 'onboard.mjs');
 const REGISTRY = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
 const { census, compare, SECRET } = await import(TOOL);

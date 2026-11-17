@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const T = join(KIT, 'templates');
 const TMP = mkdtempSync(join(tmpdir(), 'cw-b8-'));
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -245,7 +245,7 @@ test('integration: every skeleton\'s own Mint command works with registry.mjs, t
 });
 
 test('kit README stays within 4,096 bytes and keeps the hang-proof test command', () => {
-  const readme = readFileSync(join(KIT, 'README.md'), 'utf8');
+  const readme = readFileSync(join(KIT, '..', 'README.md'), 'utf8');
   assert.ok(Buffer.byteLength(readme) <= 4096, `README.md is ${Buffer.byteLength(readme)} bytes`);
   assert.ok(readme.includes('node --test --test-timeout=180000 test/'));
 });

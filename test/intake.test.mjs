@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TPL = path.join(KIT, 'templates');
 const SKILL = path.join(TPL, 'claude', 'skills', 'intake');
 const lib = await import(path.join(SKILL, 'intake.mjs'));

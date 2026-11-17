@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const FILE = join(KIT, 'templates', 'claude', 'rules', 'design-system.md');
 const text = readFileSync(FILE, 'utf8');
 

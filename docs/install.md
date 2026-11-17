@@ -2,7 +2,7 @@
 
 Needs Claude Code 2.1.295 or later (older versions ignore the hooks' `onFailure` setting, so a guard that cannot start lets the command through), git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
-Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/install.mjs"`.
+Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
 | Goal | Command |
 |---|---|
@@ -15,7 +15,7 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel` |
 | Codex hooks too | add `--codex`: writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
 | Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may |
-| `/clockwork-onboard` in every project | `node "$K" --global-skill --apply` (copies `onboard/` to `~/.claude/skills/`; backs up a changed one) |
+| `/clockwork-onboard` in every project | `node "$K" --global-skill --apply` (copies `plugin/onboard/` to `~/.claude/skills/`; backs up a changed one) |
 
 Also `--project "Name"`. `--apply` refuses a synced folder (iCloud Drive, Desktop with iCloud sync, OneDrive, Dropbox) unless you add `--allow-synced`. Kit tools skip iCloud-offloaded files, because reading one can hang, and say so.
 

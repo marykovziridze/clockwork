@@ -34,7 +34,9 @@ test('the cycle figures exist in light and dark, with text as outlines', () => {
     assert.doesNotMatch(svg, /<text\b/, `${f} has live text; it renders in a fallback font on GitHub`);
     assert.doesNotMatch(svg, /<script|href="http/i, `${f} loads or runs something`);
   }
-  assert.match(read('README.md'), /<source media="\(prefers-color-scheme: dark\)" srcset="docs\/assets\/cycle-dark\.svg">/);
+  // Markdown image syntax (the directory holds a README image in HTML for a reviewer), one per GitHub theme.
+  assert.match(read('README.md'), /!\[[^\]]+\]\(docs\/assets\/cycle-light\.svg#gh-light-mode-only\)\n!\[[^\]]+\]\(docs\/assets\/cycle-dark\.svg#gh-dark-mode-only\)/);
+  assert.doesNotMatch(read('README.md'), /<picture|<img\b/);
 });
 
 test('README, docs/ and LICENSE hold no emoji and no em dashes', () => {

@@ -8,7 +8,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
 
-const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const DOCTOR = join(KIT, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs');
 const TMP = mkdtempSync(join(tmpdir(), 'cw-doctor-'));
 after(() => rmSync(TMP, { recursive: true, force: true }));

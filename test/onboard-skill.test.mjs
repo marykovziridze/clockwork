@@ -9,7 +9,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const OB_DIR = path.join(KIT, 'onboard');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const SKILL = read(OB_DIR, 'SKILL.md');

@@ -61,9 +61,9 @@ Each part below exists because something went wrong in a real project. Lesson ID
 
 | v1 part | Where it went |
 |---|---|
-| project-clockwork-playbook.md (53 KB) | template files under `templates/`; reasons here |
-| Part A folder skeleton, Part B day-0 checklist | `install.mjs` |
-| Part C DOC-MAP / ROUTING / FACTS templates | `templates/registries/` |
+| project-clockwork-playbook.md (53 KB) | template files under `plugin/templates/`; reasons here |
+| Part A folder skeleton, Part B day-0 checklist | `plugin/install.mjs` |
+| Part C DOC-MAP / ROUTING / FACTS templates | `plugin/templates/registries/` |
 | Part C DESIGN-SYSTEM (append-only) | `rules/design-system.md` (table, rewritten in place) |
 | Part D registry conventions, rotation | `rules/registries.md` + `registry.mjs` (mint, rotate, backup) |
 | Part G maintenance | doctor checks + session-start summary |

@@ -9,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
 
-const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'claude', 'tools', 'registry.mjs');
+const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw registry test '));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
@@ -188,7 +188,7 @@ test('(e) legacy v1 TASKS.md: header + 20 rows parse; check, next, mint, status 
   const src = loadPrivate()?.live?.legacyTasks;
   if (!src) { t.skip(`no live.legacyTasks in ${PRIVATE_FILE}`); return; }
   if (!fs.existsSync(src)) { t.skip(`${src} not on this machine`); return; }
-  const { offloadState } = await import(new URL('../templates/claude/tools/registry.mjs', import.meta.url).href);
+  const { offloadState } = await import(new URL('../plugin/templates/claude/tools/registry.mjs', import.meta.url).href);
   if (offloadState(src) !== 'local') { t.skip(`${src} is offloaded by iCloud: not read`); return; }
   const text = fs.readFileSync(src, 'utf8'); // read-only; the copy goes to a temp fixture
   const lines = text.split('\n');
