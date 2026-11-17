@@ -136,6 +136,10 @@ for (const r of ruleRows.filter((x) => !looked.includes(x))) {
   if (!onlyGroups || onlyGroups.includes(g) || g === 'BL') (groups[g] = groups[g] || []).push(r)
 }
 // Groups outside args.groups are out of scope, not unmeasured: the caller scoped the run to the rows the change touches.
+// A named group the table does not have (a typo such as "sp", or a group with only unfilled rows) measures nothing:
+// it is listed as not measured, so the run cannot PASS on it (verify-g3 N1).
+const knownGroups = new Set(ruleRows.map((r) => String(r.id).split('-')[0]))
+const unknownGroups = onlyGroups ? onlyGroups.filter((g) => !knownGroups.has(g)) : []
 const outOfScope = onlyGroups ? [...new Set(ruleRows.map((r) => String(r.id).split('-')[0]))].filter((g) => !onlyGroups.includes(g) && g !== 'BL') : []
 // Craft lens: one agent per page (all three widths in it), judging by the kit's own audit dimensions, a managed file
 // installed with this workflow. Nothing is read from the user's home folder (cross-check C-3: a path to the author's
@@ -205,6 +209,7 @@ let passes = 0
 for (const t of dropped) notMeasured.push({ what: `${t.lens} on ${t.page}`, why: 'not run: the token budget ran out' })
 // No design rule read at all (wrong rulesPath, an empty table, rows lost on the way): nothing of the design system was
 // measured, so the run cannot PASS (cross-check C-17).
+for (const g of unknownGroups) notMeasured.push({ what: `design-system rows ${g}`, why: `args.groups names ${g}, which the rules table has no rule rows for (groups: ${[...knownGroups].join(', ') || 'none'})` })
 if (!ruleRows.length) notMeasured.push({ what: 'design-system rows', why: `no rule rows read from ${rulesPath}` })
 for (const res of results) {
   if (!res || res.dead) {

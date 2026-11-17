@@ -52,7 +52,8 @@ export function lensPlan(a, rows) {
   const flows = Array.isArray(a.flows) ? a.flows : [];
   const perPage = (p) => groups.size + (design[p] ? 1 : 0) + (looked.length ? 1 : 0) + 3; // + craft, responsive, accessibility
   const lens = 1 + pages.reduce((n, p) => n + perPage(p), 0) + flows.length; // 1 = the adversarial refuter
-  return { lens, groups: [...groups], ruleRows: ruleRows.length, pages: pages.length };
+  const known = new Set(ruleRows.map((r) => String(r.id).split('-')[0]));
+  return { lens, groups: [...groups], ruleRows: ruleRows.length, pages: pages.length, unknownGroups: only ? only.filter((g) => !known.has(g)) : [], knownGroups: [...known] };
 }
 
 // Widths from RW-1 and locales from RW-2, the way the pin agent used to copy them: the numbers and names outside any
@@ -74,11 +75,11 @@ export function modelOf(file) {
 
 export function plan(a, rulesText, model) {
   const rows = rowsOf(rulesText);
-  const { lens, groups, ruleRows, pages } = lensPlan(a, rows);
+  const { lens, groups, ruleRows, pages, unknownGroups, knownGroups } = lensPlan(a, rows);
   const maxAgents = 1 + lens + MAX_REFUTERS; // 1 = pin
   const who = model ? `on ${model} (the verifier agent's model)` : "on the session's model (the verifier agent sets none)";
   const line = `PLAN at most ${maxAgents} agents, all ${who}: 1 pin, ${lens} lens agent(s) (${groups.length} rule group(s) x ${pages} page(s) + craft, responsive, accessibility per page + flows + 1 adversarial), up to ${MAX_REFUTERS} refuters (one per BLOCK) · about ${((1 + lens) * TOKENS_PER_AGENT / 1e6).toFixed(1)}M tokens before refuters (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent, not measured)`;
-  return { rows, lens, maxAgents, ruleRows, line, over: lens > MAX_LENS };
+  return { rows, lens, maxAgents, ruleRows, line, over: lens > MAX_LENS, unknownGroups, knownGroups };
 }
 
 function main(argv) {
@@ -90,6 +91,7 @@ function main(argv) {
   const rulesPath = a.rulesPath || '.claude/rules/design-system.md';
   if (!fs.existsSync(rulesPath)) throw new Error(`rules file not found: ${rulesPath} (run from the project root, or pass rulesPath)`);
   const p = plan(a, fs.readFileSync(rulesPath, 'utf8'), modelOf(path.join(HERE, '..', 'agents', 'verifier.md')));
+  if (p.unknownGroups.length) { console.log(`ERR groups ${p.unknownGroups.join(', ')} not in ${rulesPath}: the table's rule groups are ${p.knownGroups.join(', ') || 'none'} (case matters). A run scoped to a group with no rows measures nothing and can only be PARTIAL`); return 1; }
   if (p.over) { console.log(`ERR ${p.lens} lens agents is over one run's maximum of ${MAX_LENS}: pass "groups" (the rule groups the change touches) or fewer pages, or split the pages over two runs`); return 1; }
   const wl = widthsLocales(p.rows);
   console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));

@@ -311,3 +311,23 @@ test('Fix 12/20 follow-up: the workflow returns the verdict file the VERIFIED ga
   assert.equal(gateLine(partial.out.verdict_file.text, 'abc1234'), undefined, 'PARTIAL never closes');
   assert.match(partial.out.verdict_file.text, /^VERDICT: PARTIAL · /m);
 });
+
+// verify-g3 N1: a groups value naming no rule group must never PASS (a typo scoped the run to nothing).
+test('verify-g3 N1: groups naming no rule group of the table -> PARTIAL, never PASS; verify-plan refuses it', async () => {
+  for (const groups of [['ZZ'], ['ds'], ['DS', 'ZZ']]) {
+    const { out } = await run({ ...ARGS, pages: ['/'], flows: [], groups });
+    assert.equal(out.verdict, 'PARTIAL', JSON.stringify(groups));
+    assert.ok(out.not_measured.some((n) => /names .*which the rules table has no rule rows for/.test(n.why)));
+  }
+  const vp = path.join(here, '..', 'plugin', 'templates', 'claude', 'tools', 'verify-plan.mjs');
+  const proj = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'cw vp groups '));
+  try {
+    fs.mkdirSync(path.join(proj, '.claude', 'rules'), { recursive: true });
+    fs.copyFileSync(path.join(here, '..', 'plugin', 'templates', 'claude', 'rules', 'design-system.md'), path.join(proj, '.claude', 'rules', 'design-system.md'));
+    const { spawnSync } = await import('node:child_process');
+    const r = spawnSync(process.execPath, [vp, JSON.stringify({ url: 'u', sha: 'abc1234', groups: ['sp'] })], { cwd: proj, encoding: 'utf8' });
+    assert.equal(r.status, 1); assert.match(r.stdout, /^ERR groups sp not in .*the table's rule groups are .*SP/m);
+    const ok = spawnSync(process.execPath, [vp, JSON.stringify({ url: 'u', sha: 'abc1234', groups: ['SP'] })], { cwd: proj, encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stdout);
+  } finally { fs.rmSync(proj, { recursive: true, force: true }); }
+});
