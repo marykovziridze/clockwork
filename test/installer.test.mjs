@@ -581,6 +581,7 @@ test('Fix 5: --remove keeps a kit hook the user changed, removes the unchanged o
   const s = JSON.parse(read(path.join(p, '.claude/settings.json')));
   s.hooks.Stop[0].hooks[0].timeout = 5; // the user's own change to a kit hook
   put(path.join(p, '.claude/settings.json'), JSON.stringify(s));
+  fs.appendFileSync(path.join(p, '.claude/hooks/clockwork-doctor.mjs'), '// mine\n'); // its script stays too (verify-g2 N1: else the entry goes)
   const r = run(t, [p, '--remove', '--yes']);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /Stop clockwork-doctor\.mjs: a kit hook you changed, kept/);
@@ -688,4 +689,62 @@ test('N14: a missing hook-history.json is a visible warning; one that is there b
   assert.deepEqual(snapshot(p2), before, 'nothing written');
   const rm = run(t, [p2, '--remove']);
   assert.match(rm.out, /hook-history\.json is not valid JSON/);
+});
+
+// ── verify-g2 N1, N7, N8: --remove never leaves a hook on a deleted script, never leaves the project, never crashes ──
+const scriptsWired = (p) => { const s = JSON.parse(read(path.join(p, '.claude/settings.json'))); return Object.values(s.hooks || {}).flat().flatMap((g) => g.hooks || []).map((h) => /\.claude\/hooks\/([\w.-]+)/.exec([h.command, ...(h.args || [])].join(' '))?.[1]).filter(Boolean); };
+
+test('N1: --remove takes out a changed kit hook entry whose script it deletes, and keeps one whose script stays', () => {
+  const p = proj('Remove Orphan');
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ model: 'opus' }));
+  assert.equal(run(REAL_TPL, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  const s = JSON.parse(read(path.join(p, '.claude/settings.json')));
+  const edit = s.hooks.PreToolUse.flatMap((g) => g.hooks).find((h) => (h.args || []).join(' ').includes('guard-edit.mjs'));
+  assert.equal(edit.onFailure, 'block');
+  edit.timeout = 99; // the verifier's change: the entry is now the user's
+  const stop = s.hooks.Stop.flatMap((g) => g.hooks)[0]; stop.timeout = 7; // changed too, but its script is edited and kept
+  put(path.join(p, '.claude/settings.json'), JSON.stringify(s));
+  const doctor = /clockwork-doctor\.mjs/.test(JSON.stringify(stop)) ? 'clockwork-doctor.mjs' : /\.claude\/hooks\/([\w.-]+)/.exec(JSON.stringify(stop))[1];
+  fs.appendFileSync(path.join(p, '.claude/hooks', doctor), '// mine\n');
+  const r = run(REAL_TPL, [p, '--remove', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /\n(edit|remove) +\.claude\/settings\.json .*removes PreToolUse guard-edit\.mjs \(your changed entry: it runs a script this removal deletes/);
+  const left = scriptsWired(p);
+  assert.ok(!left.includes('guard-edit.mjs'), 'no entry points at the deleted guard');
+  for (const f of left) assert.ok(fs.existsSync(path.join(p, '.claude/hooks', f)), `${f} is wired and still there`);
+  assert.deepEqual(left, [doctor], 'the changed entry whose script stays is kept');
+  const b = fs.readdirSync(p).find((f) => f.startsWith('.clockwork-removed-'));
+  assert.match(read(path.join(p, b, '.claude/settings.json')), /"timeout": ?99/, 'the backup keeps the user\'s entry');
+});
+
+test('N7: --remove refuses a manifest path outside the project (.., absolute, through a symlinked folder) and removes nothing', () => {
+  const t = kit();
+  const outsideDir = proj('Outside Victim');
+  put(path.join(outsideDir, 'victim.txt'), 'keep me\n');
+  const vhash = crypto.createHash('sha256').update('keep me\n').digest('hex');
+  for (const bad of [`../${path.basename(outsideDir)}/victim.txt`, path.join(outsideDir, 'victim.txt'), 'linked/victim.txt']) {
+    const p = proj('Remove Escape');
+    assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+    fs.symlinkSync(outsideDir, path.join(p, 'linked'));
+    const m = manifest(p);
+    m.files[bad] = vhash; m.owned[bad] = { hash: vhash, registry: true };
+    put(path.join(p, '.claude/.clockwork-manifest.json'), JSON.stringify(m));
+    const r = run(t, [p, '--remove', '--yes', '--include-data']);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /path\(s\) outside the project .*nothing was removed/);
+    assert.ok(fs.existsSync(path.join(outsideDir, 'victim.txt')), `${bad}: the file outside is still there`);
+    assert.ok(fs.existsSync(path.join(p, '.claude/.clockwork-manifest.json')) && fs.existsSync(path.join(p, '.claude/hooks/session-start.mjs')), 'nothing in the project was removed either');
+    assert.ok(!fs.readdirSync(p).some((f) => f.startsWith('.clockwork-removed-')), 'no backup folder: nothing started');
+  }
+});
+
+test('N8: --remove keeps a folder where the manifest names a file, and does not crash', () => {
+  const t = kit(); const p = proj('Remove Folder');
+  assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  fs.rmSync(path.join(p, '.claude/tools/registry.mjs'));
+  put(path.join(p, '.claude/tools/registry.mjs/inner.txt'), 'x\n');
+  const r = run(t, [p, '--remove', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(row(r.out, '.claude/tools/registry.mjs'), /^keep .*a folder where the kit installed a file/);
+  assert.ok(fs.existsSync(path.join(p, '.claude/tools/registry.mjs/inner.txt')));
 });

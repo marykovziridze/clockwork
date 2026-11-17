@@ -255,17 +255,35 @@ function removeKit(o) {
   if (!exists(P(MANIFEST))) fail(`${MANIFEST} not found in ${dir}: without it nothing tells kit files from the project's own, so nothing was removed. If Clockwork was installed here, remove .claude/hooks/, .claude/tools/ and the Clockwork entries in .claude/settings.json by hand`);
   let manifest;
   try { manifest = readJson(P(MANIFEST)); if (!manifest.files) throw new Error('no "files" key'); } catch (e) { fail(`${MANIFEST} is unreadable (${e.message}); nothing removed`); }
+  // verify-g2 N7: a damaged or crafted manifest must not reach outside the project. Every path it names is relative,
+  // has no "..", and every folder on the way resolves (symlinks followed) inside the project; else nothing is removed.
+  const realDir = fs.realpathSync(dir);
+  const within = (p) => { const r = path.relative(realDir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const outside = (rel) => {
+    if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || /^[a-zA-Z]:|^[\\/]/.test(rel) || rel.split(/[\\/]/).includes('..')) return true;
+    let d = path.dirname(P(rel));
+    while (!exists(d)) d = path.dirname(d);
+    try { return !within(fs.realpathSync(d)); } catch { return true; }
+  };
+  const bad = [...Object.keys(manifest.files), ...Object.keys(manifest.owned || {})].filter(outside);
+  if (bad.length) fail(`${MANIFEST} names ${bad.length} path(s) outside the project (${bad.slice(0, 5).map((b) => JSON.stringify(b)).join(', ')}): the manifest is damaged, so nothing was removed. Delete those entries from it, then re-run`);
   const tplOf = (rel) => { try { return readJson(path.join(TPL, rel)); } catch { return {}; } };
   const plan = []; // { action: remove|keep|edit, dest, note, write? }
   const hashNow = (rel) => textHash(fs.readFileSync(P(rel)));
+  // verify-g2 N8: the kit installs plain files only; a folder or a link where the manifest names a file is kept, named.
+  const notFile = (dest) => { const st = fs.lstatSync(P(dest)); return st.isSymbolicLink() ? 'a symbolic link where the kit installed a file: kept' : !st.isFile() ? 'a folder where the kit installed a file: kept' : null; };
   for (const [dest, h] of Object.entries(manifest.files)) {
     if (!exists(P(dest))) continue;
-    if (hashNow(dest) === h) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
+    const odd = notFile(dest);
+    if (odd) plan.push({ action: 'keep', dest, note: odd });
+    else if (hashNow(dest) === h) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
     else plan.push({ action: 'keep', dest, note: 'kit file you edited since install: kept' });
   }
   for (const [dest, rec] of Object.entries(manifest.owned || {})) {
     if (!exists(P(dest))) continue;
-    if (rec.registry) {
+    const odd = notFile(dest);
+    if (odd) plan.push({ action: 'keep', dest, note: odd });
+    else if (rec.registry) {
       if (o.includeData) plan.push({ action: 'remove', dest, note: 'registry (--include-data); a copy is kept in the backup folder', data: true });
       else plan.push({ action: 'keep', dest, note: 'registry: your records, kept (--include-data removes them)' });
     } else if (hashNow(dest) === rec.hash) plan.push({ action: 'remove', dest, note: 'created by the kit, unchanged' });
@@ -273,20 +291,25 @@ function removeKit(o) {
   }
   if (!manifest.owned) for (const f of ['AGENTS.md', 'CLAUDE.md', '.claude/clockwork.json']) if (exists(P(f))) plan.push({ action: 'keep', dest: f, note: 'installed before the kit recorded what it created: kept; delete by hand if it is the kit\'s' });
   // Hook wiring: drop the kit's handlers, then empty groups, events and the hooks key; a file left as {} goes.
+  const goneScripts = new Set(plan.filter((x) => x.action === 'remove').map((x) => /^\.claude\/hooks\/([\w.-]+)$/.exec(x.dest)?.[1]).filter(Boolean));
   for (const [dest, tplRel, histKey] of [['.claude/settings.json', 'claude/settings.json', 'settings'], ['.codex/hooks.json', 'codex/hooks.json', 'codex']]) {
     if (!exists(P(dest))) continue;
     let cur; try { cur = readJson(P(dest)); } catch (e) { plan.push({ action: 'keep', dest, note: `not valid JSON (${e.message}): remove the Clockwork hook entries by hand` }); continue; }
     const tpl = tplOf(tplRel), known = [tpl, ...(history[histKey] || [])];
     const kitScripts = new Set(Object.values(tpl.hooks || {}).flat().flatMap((g) => (g.hooks || []).map(script)).filter(Boolean));
-    const out = structuredClone(cur); const gone = [], mine = [];
+    const out = structuredClone(cur); const gone = [], mine = [], orphans = [];
     for (const [ev, groups] of Object.entries(out.hooks || {})) {
       if (!Array.isArray(groups)) continue;
       for (const g of groups) {
         g.hooks = (g.hooks || []).filter((h) => {
           const name = script(h);
-          if (!name || !kitScripts.has(name)) return true;
-          if (pastDefault(known, ev, matcherOf(g), h)) { gone.push(`${ev} ${name}`); return false; }
-          mine.push(`${ev} ${name}`); return true;
+          if (!name) return true;
+          if (kitScripts.has(name) && pastDefault(known, ev, matcherOf(g), h)) { gone.push(`${ev} ${name}`); return false; }
+          // verify-g2 N1: an entry (changed by the user, or not the kit's) that runs a script this removal deletes would
+          // fail to start, and with "onFailure": "block" block every matching action. It goes too; the backup keeps it.
+          if (goneScripts.has(name)) { orphans.push(`${ev} ${name}`); return false; }
+          if (kitScripts.has(name)) mine.push(`${ev} ${name}`);
+          return true;
         });
       }
       out.hooks[ev] = groups.filter((g) => g.hooks.length);
@@ -300,7 +323,7 @@ function removeKit(o) {
       if (!out.permissions[pk].length) delete out.permissions[pk];
     }
     if (out.permissions && !Object.keys(out.permissions).length && Object.keys(rules).length) delete out.permissions;
-    const what = [gone.length ? `removes ${gone.join(', ')}` : '', droppedRules.length ? `removes permissions ${droppedRules.join(', ')}` : ''].filter(Boolean).join('; ');
+    const what = [gone.length ? `removes ${gone.join(', ')}` : '', orphans.length ? `removes ${orphans.join(', ')} (your changed entry: it runs a script this removal deletes, so it could only fail, and a failing hook with "onFailure": "block" blocks the action; the backup keeps it)` : '', droppedRules.length ? `removes permissions ${droppedRules.join(', ')}` : ''].filter(Boolean).join('; ');
     if (mine.length) plan.push({ action: 'keep', dest, note: `${mine.join(', ')}: a kit hook you changed, kept; remove it by hand if you want it gone` });
     if (!what) continue;
     if (!Object.keys(out).length) plan.push({ action: 'remove', dest, note: `${what}; nothing else is left in it` });
