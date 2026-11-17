@@ -19,7 +19,8 @@ Closure needs a fresh verifier's evidence, not the builder's word. This project 
 | Several pages, a user flow, or several locales | the `verify-change` workflow |
 | Expensive to be wrong (launch, migration, client data) | `verify-change`, plus a second verifier with a different method; the two never coordinate |
 
-Cost: `verify-change` starts one agent per rule group per page, plus responsive, accessibility, screenshot review and design fidelity per page, plus one refuter per BLOCK; its first log line prints the count. About 150k tokens each: 5 pages with the full table is about 56 agents, about 8M tokens. Pass `groups` for the rows the change touches (overnight: always).
+Cost, before any run: write the args (step 3) without `rows`, then `node "$CLOCKWORK_TOOLS/verify-plan.mjs" '<args>'` from the project or worktree root. It reads the rules table and prints the full args (with `rows` and `maxAgents`) and one `PLAN` line: agents at most, on which model, about how many tokens (2 pages with the full shipped table: at most 38 agents, about 4M tokens before refuters). Show the user the PLAN line and wait for their yes (overnight: the plan's yes covers runs within its numbers); then pass those args. The run refuses without `maxAgents` and never starts more; at most 40 lens agents and 10 refuters per run. Pass `groups` for the rows the change touches (overnight: always).
+No Workflow tool in this session (Pro: `/config` → Dynamic workflows; `disableWorkflows`; https://code.claude.com/docs/en/workflows): the slow path is one `verifier` agent per page, one after another, each briefed as in step 3 with that page's rows; say so to the user.
 
 Never verify in the builder's session, never with a fork (`/subtask` copies the builder's context), never on the builder's screenshots.
 
@@ -37,9 +38,9 @@ Widths and locales: from .claude/rules/design-system.md (or: <override>).
 Design source per page: <Figma frame URL, or the reference>. Visual work without one can only be PARTIAL.
 Time box: <minutes>. Report: reports/T-<n>-verify-<sha7>.md, written as you go.
 ```
-Workflow call (args pass as JSON; dates come in args, the script cannot read the clock):
+Workflow call (args pass as JSON, as verify-plan.mjs printed them; dates come in args, the script cannot read the clock):
 ```
-verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/about"],
+verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/about"], "rows": [...], "maxAgents": <n>,
   "rulesPath": ".claude/rules/design-system.md",
   "flows": [{"name": "contact form", "steps": "…", "downstream": "lead in CRM with email wf-test-…", "cleanup": "delete that lead"}],
   "design": {"/about": "<Figma frame URL>"}, "groups": ["SP", "TY"],

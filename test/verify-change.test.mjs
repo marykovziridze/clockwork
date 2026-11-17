@@ -37,7 +37,7 @@ async function run(args, { pin, lensFor = () => lens(), refute = () => ({ remeas
   const out = await fn(agent, parallel, pipeline, () => {}, (m) => logs.push(m), args, budget);
   return { out, calls, maxLive, logs };
 }
-const ARGS = { url: 'https://preview.example.test', sha: 'abc1234', pages: ['/', '/about'], flows: ['contact form → CRM lead'], browserAgents: 2 };
+const ARGS = { url: 'https://preview.example.test', sha: 'abc1234', pages: ['/', '/about'], flows: ['contact form → CRM lead'], browserAgents: 2, maxAgents: 100 };
 
 test('meta is a pure literal first statement with the phases used in the body', () => {
   assert.match(SRC, /^export const meta = \{/);
@@ -55,7 +55,7 @@ test('script uses no forbidden APIs (Date.now, Math.random, new Date(), import, 
 
 test('missing url or sha throws instead of verifying nothing', async () => {
   await assert.rejects(() => run({ url: 'https://x.test' }), /args\.url .* args\.sha/);
-  await assert.rejects(() => run(undefined), /needs args\.url/);
+  await assert.rejects(() => run({ maxAgents: 5 }), /needs args\.url/);
 });
 
 test('an unpinned target returns PARTIAL and runs no lens', async () => {
@@ -161,7 +161,7 @@ test('cheap stages pass a lower effort; a token budget drops lens tasks visibly,
 
 test('the first log line states the agent count and a token estimate; scratch is outside .claude/', async () => {
   const { logs, calls, out } = await run(ARGS);
-  assert.match(logs[0], /^verify-change: \d+ lens agent\(s\) \+ 1 pin \+ one refuter per BLOCK, about \d+\.\dM tokens/);
+  assert.match(logs[0], /^verify-change: \d+ lens agent\(s\) \+ 1 pin \+ up to \d+ refuter\(s\), one per BLOCK, about \d+\.\dM tokens/);
   assert.match(logs[0], /args\.groups/);
   assert.match(logs[0], /measure\.js install .* not measured/, 'the measure.js re-typing cost is named, as an assumption');
   assert.match(out.scratch, /^PM\/\.scratch\/verify\//);

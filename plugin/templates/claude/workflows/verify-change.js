@@ -1,7 +1,7 @@
 export const meta = {
   name: 'verify-change',
   description: 'Fresh multi-lens verification of one deployed change at a pinned URL + sha: design-system rows (one agent per rule group, Baseline floors included), craft review by eye, design fidelity against the Figma frame or reference, screenshot review, flows, widths x locales, accessibility, adversarial refuter. Returns PASS / BLOCK / PARTIAL with evidence and a not-measured list.',
-  whenToUse: 'Closing a BUILT row that touches several pages or needs more than one lens. Args: {url, sha, pages, rulesPath, flows, design?: {<page>: <Figma frame URL or reference>}, groups?: ["SP","TY"], widths?, locales?, date?, scratchDir?, browserAgents?}. One page, one lens: use the verifier agent directly.',
+  whenToUse: 'Closing a BUILT row that touches several pages or needs more than one lens. Args: {url, sha, pages, rulesPath, rows, maxAgents, flows, design?: {<page>: <Figma frame URL or reference>}, groups?: ["SP","TY"], widths?, locales?, date?, scratchDir?, browserAgents?}. rows and maxAgents come from .claude/tools/verify-plan.mjs; maxAgents is the count the user said yes to. At most 40 lens agents and 10 refuters per run. One page, one lens: use the verifier agent directly.',
   phases: [
     { title: 'Pin', detail: 'confirm the URL serves the sha; read the rules table' },
     { title: 'Measure', detail: 'one fresh verifier per lens and page' },
@@ -29,6 +29,12 @@ const TYPE = A.agentType || 'verifier'
 const design = A.design && typeof A.design === 'object' ? A.design : {}
 const onlyGroups = Array.isArray(A.groups) && A.groups.length ? A.groups : null
 const BUDGET = typeof budget !== 'undefined' && budget && budget.total ? budget : null
+// Hard maxima per run, the same numbers as .claude/tools/verify-plan.mjs (a test checks they match). The user sees
+// that tool's count first and passes it as maxAgents; the run never starts more agents than that.
+const MAX_LENS = 40, MAX_REFUTERS = 10
+const MAX_AGENTS = Number(A.maxAgents)
+if (!(MAX_AGENTS > 0)) throw new Error('verify-change needs args.maxAgents: run .claude/tools/verify-plan.mjs, show the user its PLAN line, and pass its maxAgents only after their yes')
+const givenRows = Array.isArray(A.rows) ? A.rows : null
 
 const S = (extra) => ({ type: 'object', ...extra })
 const STR = { type: 'string' }
@@ -87,7 +93,7 @@ async function limited(n, thunks) {
 
 phase('Pin')
 const pin = await agent(`${COMMON}
-Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) Read ${rulesPath}: return every row of every table in it (the Baseline BL-n rows included) as {id, rule, value, how}: rule and value cells copied verbatim (keep any {{…}} placeholder exactly as written), "how to measure" column verbatim; return its widths and locales rows${A.widths ? ` (caller overrides widths: ${JSON.stringify(A.widths)})` : ''}${A.locales ? ` (caller overrides locales: ${JSON.stringify(A.locales)})` : ''}. (3) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
+Job: pin the target before anyone measures. (1) Prove ${A.url} serves sha ${A.sha}: find the deployment id or build marker in the served HTML/headers and match it to the sha (git log -1 ${A.sha}); name the method. If you cannot prove it, pinned=false. (2) ${givenRows ? `Rows: return rows: [] (the caller read them from ${rulesPath}).` : `Read ${rulesPath}: return every row of every table in it (the Baseline BL-n rows included) as {id, rule, value, how}: rule and value cells copied verbatim (keep any {{…}} placeholder exactly as written), "how to measure" column verbatim.`} Return its widths and locales rows${A.widths ? ` (caller overrides widths: ${JSON.stringify(A.widths)})` : ''}${A.locales ? ` (caller overrides locales: ${JSON.stringify(A.locales)})` : ''}. (3) List known instrument hangs for this site you find in the rules or reports (e.g. networkidle0, full-page screenshots).`,
   { label: 'pin', phase: 'Pin', schema: PIN, agentType: TYPE, effort: 'low' })
 
 if (!pin || !pin.pinned) {
@@ -101,6 +107,7 @@ if (!pin || !pin.pinned) {
 const widths = A.widths || (pin.widths.length ? pin.widths : [320, 390, 768, 1024, 1440, 1710, 1920, 2560])
 const locales = A.locales || (pin.locales.length ? pin.locales : ['default'])
 const hangs = (pin.known_hangs || []).length ? `Known instrument hangs, avoid them: ${pin.known_hangs.join('; ')}.` : ''
+const allRows = givenRows || pin.rows
 const rowText = (r) => `- ${r.id}: ${r.rule}${r.value ? ` = ${r.value}` : ''} | how: ${r.how}`
 // Rows judged by looking (how = "screenshot review") get their own lens; the rest split by group (SP, TY, CO …),
 // so one agent measures a handful of rows, not the whole table, and a PASS is reachable.
@@ -111,8 +118,8 @@ const rowText = (r) => `- ${r.id}: ${r.rule}${r.value ? ` = ${r.value}` : ''} | 
 const isUnfilled = (r) => /\{\{[^}]*\}\}/.test(`${r.rule} ${r.value || ''}`)
 const isBaseline = (r) => /^BL-\d+$/.test(String(r.id))
 const backsOf = (r) => ((/\(backs ([^)]+)\)/.exec(r.rule) || [])[1] || '').split(/,\s*/).filter(Boolean)
-const baseRows = pin.rows.filter(isBaseline)
-const projRows = pin.rows.filter((r) => !isBaseline(r))
+const baseRows = allRows.filter(isBaseline)
+const projRows = allRows.filter((r) => !isBaseline(r))
 const backerOf = (id) => baseRows.find((b) => backsOf(b).includes(id))
 const heldToBaseline = projRows.filter((r) => isUnfilled(r) && backerOf(r.id)).map((r) => ({ id: r.id, via: backerOf(r.id).id }))
 const unfilled = projRows.filter((r) => isUnfilled(r) && !backerOf(r.id)).map((r) => ({ id: r.id, why: 'not measurable: unfilled' }))
@@ -152,8 +159,14 @@ for (const f of flows) {
   const name = typeof f === 'string' ? f : f.name
   tasks.push({ lens: 'functional-flow', page: name, prompt: `Lens: functional flow "${name}": ${JSON.stringify(f)}. Drive it end to end in the browser as the real user would. Proof is the downstream record (CRM row, stored file, email in the test inbox, analytics event arriving), never the UI toast or an HTTP 2xx. Before any write: state the blast radius, use only test accounts/markers named in the flow, clean up and read back. If you cannot read the downstream store with your tools, the flow is NOT MEASURED.` })
 }
+// Over the maxima: refuse here, before any lens agent (verify-plan.mjs refuses the same case before the pin).
+if (tasks.length > MAX_LENS || 1 + tasks.length > MAX_AGENTS) {
+  return { verdict: 'PARTIAL', url: A.url, sha: A.sha, date: A.date || null, reason: `not run: ${tasks.length} lens agents is over ${tasks.length > MAX_LENS ? `the ${MAX_LENS} maximum per run` : `the ${MAX_AGENTS} agents the user accepted`}; pass groups or fewer pages, and run verify-plan.mjs again`,
+    confirmed_blocks: [], unconfirmed_blocks: [], refuted: [], warnings: [], passes: 0, not_measured: [{ what: 'every lens', why: 'over the agent maximum; nothing was measured' }] }
+}
+let refuteSlots = Math.min(MAX_REFUTERS, MAX_AGENTS - 1 - tasks.length)
 // Cost is stated up front, so nobody launches a multi-million-token run by accident (about 150k tokens per lens agent).
-log(`verify-change: ${tasks.length} lens agent(s) + 1 pin + one refuter per BLOCK, about ${(tasks.length * 0.15).toFixed(1)}M tokens (estimate, ~150k each), plus the measure.js install each browser agent re-types per page load (~30 KB, assumed ~9k output tokens each time, not measured). ${Object.keys(groups).length} rule group(s) x ${pages.length} page(s), plus 1 craft agent per page (3 widths in one agent); pass args.groups to measure only the rows the change touches.`)
+log(`verify-change: ${tasks.length} lens agent(s) + 1 pin + up to ${refuteSlots} refuter(s), one per BLOCK, about ${(tasks.length * 0.15).toFixed(1)}M tokens (estimate, ~150k each), plus the measure.js install each browser agent re-types per page load (~30 KB, assumed ~9k output tokens each time, not measured). ${Object.keys(groups).length} rule group(s) x ${pages.length} page(s), plus 1 craft agent per page (3 widths in one agent); pass args.groups to measure only the rows the change touches.`)
 // No silent caps: with a token target set (budget.total), keep what fits (about 150k tokens per lens agent) and
 // list the rest as not measured.
 const dropped = []
@@ -172,9 +185,17 @@ const results = await limited(BROWSER_AGENTS, tasks.map((t, i) => async () => {
   } catch (e) { r = null }
   if (!r) return { task: t, label, dead: true }
   const blocks = r.findings.filter((f) => f.severity === 'BLOCK')
-  // Second, independent reader for every BLOCK (L76). Pipelined per lens: no barrier across lenses.
-  const verdicts = await parallel(blocks.map((f, j) => () => agent(`Target: ${A.url} at sha ${A.sha}. You are a second, independent verifier. Another agent claims this BLOCK:\n${JSON.stringify(f)}\nTry to refute it with a DIFFERENT method from "${f.method}" (a different instrument, width, or the source of truth: design file, rules row, served HTML). Install .claude/tools/measure.js and check harnessOk before any browser read. remeasured=true only if you took your own measurement; refuted=true only if it contradicts the claim.`,
-    { label: `refute-${label}-${j}`, phase: 'Refute', schema: REFUTE, agentType: TYPE, effort: 'medium' })))
+  // Second, independent reader for every BLOCK (L76), one after another inside this lane, so the browser cap holds.
+  // Past the refuter maximum a BLOCK stays unconfirmed (PARTIAL), never dropped.
+  const verdicts = []
+  for (const [j, f] of blocks.entries()) {
+    if (refuteSlots <= 0) { verdicts.push({ over: true }); continue }
+    refuteSlots--
+    let v = null
+    try { v = await agent(`Target: ${A.url} at sha ${A.sha}. You are a second, independent verifier. Another agent claims this BLOCK:\n${JSON.stringify(f)}\nTry to refute it with a DIFFERENT method from "${f.method}" (a different instrument, width, or the source of truth: design file, rules row, served HTML). Install .claude/tools/measure.js and check harnessOk before any browser read. remeasured=true only if you took your own measurement; refuted=true only if it contradicts the claim.`,
+    { label: `refute-${label}-${j}`, phase: 'Refute', schema: REFUTE, agentType: TYPE, effort: 'medium' }) } catch (e) { v = null }
+    verdicts.push(v)
+  }
   return { task: t, label, r, blocks: blocks.map((f, j) => ({ ...f, lens: t.lens, second: verdicts[j] })) }
 }))
 
@@ -198,7 +219,8 @@ for (const res of results) {
   else if (r.passes.length) notMeasured.push({ what: `${task.lens} on ${task.page}: ${r.passes.length} passes`, why: r.harness_ok ? 'negative control not caught: instrument unproven' : `harness failed: ${r.harness}` })
   warnings.push(...r.findings.filter((f) => f.severity === 'WARN').map((f) => ({ ...f, lens: task.lens })))
   for (const b of res.blocks) {
-    if (!b.second) unconfirmed.push({ ...b, why: 'second refuter died' })
+    if (b.second && b.second.over) unconfirmed.push({ ...b, why: `not re-measured: over the ${MAX_REFUTERS}-refuter maximum of this run` })
+    else if (!b.second) unconfirmed.push({ ...b, why: 'second refuter died' })
     else if (!b.second.remeasured) unconfirmed.push({ ...b, why: `second reader could not re-measure: ${b.second.evidence}` })
     else if (b.second.refuted) refuted.push(b)
     else confirmed.push(b)

@@ -85,7 +85,7 @@ async function simulate(argsIn, overrides = {}) {
   const meta = await fn(agent, parallel, pipeline, (t) => phases.push(t), (m) => logs.push(m), argsIn);
   return { calls, phases, logs, meta };
 }
-const ARGS = { kit: '/kit', project: '/Users/x/Desktop/Demo Project', staging: '/Users/x/dev/.clockwork-onboard/demo-project-20260930-1200', date: '2026-09-30', case: 'B', discoverJson: '/s/discover.json', censusBefore: '/s/census-before.json' };
+const ARGS = { kit: '/kit', project: '/Users/x/Desktop/Demo Project', staging: '/Users/x/dev/.clockwork-onboard/demo-project-20260930-1200', date: '2026-09-30', case: 'B', discoverJson: '/s/discover.json', censusBefore: '/s/census-before.json', maxAgents: 600 };
 const HAPPY = {
   inventory: { sources: [
     { path: 'CLAUDE.md', bytes: 9000, lens: 'instructions', reader: 'text', textPath: 'CLAUDE.md', units: [{ label: '1', from: 1, to: 200 }], registeredInV1DocMap: false, sweep: false, why: '' },
@@ -191,7 +191,7 @@ test('workflow: a full stubbed run uses the right models, guards every prompt an
   assert.deepEqual([...new Set(phases)], ['Discover', 'Map', 'Install', 'Condense', 'Seed', 'Sweep', 'Check', 'Verify', 'Report']);
   const by = (re) => calls.filter((c) => re.test(c.label));
   for (const c of by(/^(inventory|discover-|extract-|quotes-|install\+migrate|seed-rows|dispatch-|check$|sweep-checker|sample-)/)) assert.equal(c.model, 'sonnet', `${c.label} runs on sonnet`);
-  for (const c of by(/^(map|condense-|merge-|verifier|report)$|^(condense|merge)-/)) assert.equal(c.model, 'opus', `${c.label} runs on opus`);
+  for (const c of by(/^(map|condense-|merge-|verifier|report)$|^(condense|merge)-/)) assert.equal(c.model, undefined, `${c.label} runs on the session's model (Fix 9: no opus pin)`);
   assert.ok(by(/^discover-/).length >= 2, 'one discovery agent per source type, in parallel');
   assert.equal(by(/^verifier$/).length, 1);
   assert.match(by(/^verifier$/)[0].prompt, /PROVE that onboarding lost something, invented something, or decided something silently/);
@@ -407,7 +407,7 @@ test('workflow: a design condense is followed by the mechanical coverage check a
   assert.match(mech.prompt, /onboard\.mjs" coverage "\/Users\/x\/dev\/\.clockwork-onboard\/demo-project-20260930-1200" --json/);
   assert.match(mech.prompt, /You write NOTHING in this step/);
   const sem = calls.find((c) => c.label === 'coverage-semantic');
-  assert.equal(sem.model, 'opus'); assert.match(sem.prompt, /FRESH design-coverage checker: you did not condense/);
+  assert.equal(sem.model, undefined); assert.match(sem.prompt, /FRESH design-coverage checker: you did not condense/);
   assert.match(sem.prompt, /"must" is not "should", "never" is not "avoid"/);
   const fix = calls.find((c) => c.label === 'coverage-fix');
   assert.match(fix.prompt, /"never\\" became \\"avoid\\"|never\\" became/); assert.match(fix.prompt, /row CO-9 is not in/);

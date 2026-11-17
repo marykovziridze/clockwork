@@ -338,7 +338,7 @@ function removeKit(o) {
 // records this kit's absolute path as its default KIT ($CLOCKWORK_KIT still wins); clockwork-kit.json is the version
 // stamp. A changed copy is backed up to ~/.claude/clockwork-backups/ first: a backup inside ~/.claude/skills/ would
 // load as a second skill with the same frontmatter name.
-const SKILL_FILES = ['SKILL.md', 'mapping.md', 'plan-template.md', 'workflows'];
+const SKILL_FILES = ['SKILL.md', 'mapping.md', 'plan-template.md', 'slow-path.md', 'workflows'];
 function listFiles(dir, rel = '') {
   const out = [];
   for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -640,6 +640,8 @@ function main() {
   }
   if (elsewhere.length) console.log(`!!! Registries found in ${elsewhere.join(', ')} but not in ${registryDir}/. --apply refuses until you pass --registry-dir "${elsewhere[0]}", so no second, empty copy is created.`);
   if (preIgnored?.length) console.log(`NOTE  ${ignoredText(preIgnored)}.`);
+  // What a pin costs (cross-check E-4): every kit agent moves to that model, the extractor and the verifier included.
+  if (agentModel) console.log(`NOTE  agentModel ${agentModel}: every kit agent (${['builder', 'checker', 'extractor', 'verifier'].join(', ')}) runs on ${agentModel}. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits. Without a pin, the verifier runs on the session's model and the others on their own lines.`);
   if (liveAdopt) console.log(`!!! This folder already holds a project's own records (${isV1 ? 'Clockwork v1' : [...new Set(ownRecords)].slice(0, 4).join(', ')}). Existing projects move to Clockwork 2 only through onboarding (decision D15): run /clockwork-onboard in a Claude Code session there. It stages a copy, installs and migrates in the copy, and changes the real folder only after you approve. --apply refuses here.`);
   if (isV1) console.log(`v1 project detected (.claude/hooks/clockwork-doctor.mjs, no manifest). ${o.adopt ? '--adopt: replaced files are backed up to .claude/.clockwork-backups/ first.' : '--apply needs --adopt.'}`);
   const w = Math.max(4, ...plan.map((x) => x.dest.length));
