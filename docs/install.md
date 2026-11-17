@@ -28,7 +28,7 @@ Exit codes: 0 ok, 1 refused or conflicts, 2 crashed. The installer never rewrite
 
 Run `/clockwork-onboard` in the project. It handles three cases: a project on Clockwork v1, a project with its own documents, and a project with none. A project already on 2.0 or later gets sweep mode (documents only).
 
-All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questions. A before/after count proves nothing was lost. The real folder changes only after you say "apply it", with a backup.
+All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questions. Before it copies anything, onboarding says where the copy goes (`~/dev/.clockwork-onboard/<project>-<time>/`) and how big it is, and waits for your yes. Possible secrets (env files, keys, password and credential files, database configs and dumps) and the project's git history are never copied. Copies stay until you remove them: `node "<kit>/onboard/onboard.mjs" clean` lists them with their size, `clean --yes` removes them. A before/after count proves nothing was lost. The real folder changes only after you say "apply it", with a backup.
 
 ## What lands in a project
 

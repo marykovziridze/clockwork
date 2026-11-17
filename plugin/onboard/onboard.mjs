@@ -3,8 +3,9 @@
 // Brings an existing project under Clockwork 2.0 without losing anything, whatever it has today:
 //   A = Clockwork v1 · B = other documentation · C = no documentation.
 // Usage:
-//   node onboard.mjs discover <project> [--json]                        read-only inventory + case/stack guess
-//   node onboard.mjs stage <project> [--to <dir>] [--json]              copy to a staging folder off iCloud + manifest
+//   node onboard.mjs discover <project> [--json] [--save]               read-only inventory + case/stack guess (--save: JSON to a new temp folder)
+//   node onboard.mjs stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]   without --yes: where, how big, what is left out; copies nothing
+//   node onboard.mjs clean [<staging>] [--yes] [--json]                 list staging copies with their size; --yes removes them
 //   node onboard.mjs census <dir> [--out f.json] [--json]               IDs + a hash of every doc line
 //   node onboard.mjs migrate <staging> [--dry-run] [--reports-dir <rel>] [--json]   mechanical fixes only
 //   node onboard.mjs compare <before.json> <after.json> [--plan <ONBOARDING-PLAN.md>] [--json]
@@ -46,7 +47,6 @@ const VOID_DUP = '✖ VOID — duplicate of';
 const HEAVY = new Set(['node_modules', '.next', 'dist', 'build', 'vendor', '.cache', '.turbo', '.parcel-cache', 'coverage',
   '__pycache__', '.venv', 'venv', '.pytest_cache', '.mypy_cache', '.svelte-kit', '.nuxt', '.output', '.vercel', '.expo', 'Pods', '.gradle', '.DS_Store']);
 const BIG = 5 * 1024 * 1024;
-const GIT_CAP = 500 * 1024 * 1024;
 const DOC_TEXT = new Set(['.md', '.mdx', '.markdown', '.mdc', '.rst', '.txt']);
 const DOC_BIN = new Set(['.docx', '.doc', '.pdf', '.vtt', '.srt', '.pptx', '.xlsx', '.eml', '.msg', '.rtf', '.pages']);
 const WORKDIR = '.clockwork-onboard'; // census/compare/migrate logs inside a staging copy; never applied
@@ -54,7 +54,6 @@ const PRISTINE = `${WORKDIR}/pristine`; // clone of every staged file as it was 
 const PLAN = 'ONBOARDING-PLAN.md';
 const MANIFEST = 'staging-manifest.json';
 const APPLYING = 'APPLYING.json'; // in the apply backup folder while writes are in progress
-const NO_PUSH = 'no-push://clockwork-onboard-staging-copy';
 // Gitignored Clockwork files a worktree needs (CONTRACT-ONBOARD §1.5). Registries are NOT copied: tools read the
 // main copy. https://code.claude.com/docs/en/worktrees.md "Copy gitignored files into worktrees" (read 2026-09-30):
 // .gitignore syntax; a file is copied only if it matches AND is gitignored; name the ignored directory in the pattern.
@@ -246,10 +245,16 @@ export const SECRET = (rel) => {
   if (/[-_.]key\.json$/i.test(b) || (/api[-_]?keys?/i.test(b) && !/\.mdx?$/i.test(b))) return 'key file';
   if (['rclone.conf', 'parameters.yml', 'parameters.yaml', 'local-config.php'].includes(lower) || /^appsettings(\.[\w-]+)?\.json$/i.test(b)
     || (/^wp-config[-_.].*\.php$/i.test(b) && !/sample/i.test(b)) || /^env\.(local|production|prod|development|dev|staging|test)$/i.test(b)) return 'may hold credentials';
+  // Cross-check F-10, reproduced: a database config with its password, a mobile app's API-key file and an SQL dump
+  // with customer rows were staged. Documentation about secrets (.md, an example or template) is still staged,
+  // and so is code (a password-reset form is not a password).
+  const doc = /\.(mdx?|markdown|rst|adoc)$/i.test(b) || /[-_.](example|sample|template|dist)(\.|$)/i.test(b);
+  const code = /\.(m?[jt]sx?|vue|svelte|php|py|rb|go|java|kt|swift|cs|css|scss|html?)$/i.test(b);
+  if (/^database\.ya?ml$/i.test(b) || /^(google-services\.json|googleservice-info\.plist|master\.key)$/i.test(lower)) return 'may hold credentials';
+  if (!doc && !code && /(passw(or)?d|passwd|secret|credential|private[-_]?key)/i.test(b)) return 'name says password, secret, credential or private key';
+  if (/\.(sql|sql\.gz|sql\.zip|dump|sqlite3?|db|db3|mdb|accdb|bak|kdbx|keychain|gpg|crt|cer|der)$/i.test(b)) return 'database dump, key store or certificate (may hold personal data or keys)';
   return null;
 };
-// user:token@ in a remote URL is a credential; `git@` (ssh user) is not.
-const scrubUserinfo = (s) => s.replace(/(\/\/)([^@/\s"]+)@/g, (m, sl, u) => (u === 'git' ? m : sl));
 
 // ── markdown table + registry parsing ───────────────────────────────────────
 // Same cell rules as registry.mjs pipesOf()/cellsOf(): split on unescaped pipes, positions in the right-trimmed line.
@@ -573,6 +578,9 @@ export function discover(projectArg) {
   if (offloaded.length) warnings.push(`${offloaded.length} file(s) are offloaded by iCloud and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
   const ver = installedVersions(root);
   if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);
+  // Earlier staging copies stay until the user removes them (F-3): name them on every run.
+  const oldCopies = clean(null).copies;
+  if (oldCopies.length) warnings.push(`${oldCopies.length} earlier staging copy(ies) (${kb(oldCopies.reduce((n, c) => n + c.bytes, 0))}) in ${stagingHome()}: onboard.mjs clean lists them, clean --yes removes them`);
   if (live.checked && live.sessions.length) warnings.push(`${live.sessions.length} other Claude session(s) are live in the project: files will keep changing while onboarding runs (then: rebase before apply)`);
   if (recent.length) warnings.push(`${recent.length} file(s) changed in the last hour (newest: ${recent.slice(0, 3).map((f) => f.rel).join(', ')})`);
   if (registryFolders.length > 1) warnings.push(`registries sit in ${registryFolders.length} folders (${registryFolders.map((x) => `${x.dir}: ${x.files.join(', ')}`).join(' · ')}); registry.mjs reaches only one — the plan must ask which`);
@@ -658,10 +666,15 @@ function printDiscover(d) {
 }
 
 // ── stage ────────────────────────────────────────────────────────────────────
-export function stage(projectArg, toArg) {
+// Where staging copies go: $CLOCKWORK_ONBOARD_HOME, else ~/dev/.clockwork-onboard (`onboard.mjs clean` lists and removes them).
+const stagingHome = () => process.env.CLOCKWORK_ONBOARD_HOME || path.join(os.homedir(), 'dev', '.clockwork-onboard');
+// Cross-check F-3: the copy is a whole project in the user's home folder, so it is never made unannounced. Without
+// --yes, stage only says where the copy would go, how big it is and what it leaves out, and copies nothing; the skill
+// tells the user and waits for their yes before running it with --yes.
+export function stage(projectArg, toArg, { yes = false, discoverFile = null } = {}) {
   const root = real(path.resolve(projectArg));
   if (!exists(root) || !fs.statSync(root).isDirectory()) refuse(`project folder does not exist: ${root}`);
-  const base = process.env.CLOCKWORK_ONBOARD_HOME || path.join(os.homedir(), 'dev', '.clockwork-onboard');
+  const base = stagingHome();
   // Resolved through the deepest folder that exists, so a missing parent, a symlinked parent (/var → /private/var)
   // or another spelling of the project's name (case, Unicode form) cannot put staging inside the real project.
   let destReal = resolveDeep(toArg || path.join(base, `${slugOf(root)}-${stamp()}`));
@@ -671,29 +684,56 @@ export function stage(projectArg, toArg) {
   if (exists(destReal) && fs.readdirSync(destReal).length) refuse(`staging folder ${destReal} already exists and is not empty; pick a new --to`);
   const synced = syncedRootOf(destReal);
   if (synced) refuse(`staging folder ${destReal} is inside a synced folder (${synced}); stage to a local folder such as ~/dev/`);
+  if (!yes) return stagePlan(root, destReal);
   const created = !exists(destReal);
   fs.mkdirSync(destReal, { recursive: true });
-  try { return stageInto(root, destReal); } catch (e) {
+  try {
+    const m = stageInto(root, destReal);
+    if (discoverFile) carryDiscover(discoverFile, destReal);
+    return m;
+  } catch (e) {
     // Only a folder this call created (or found empty) is removed: nothing half-made is left looking usable.
     if (created || !fs.readdirSync(destReal).includes(MANIFEST)) try { fs.rmSync(destReal, { recursive: true, force: true }); } catch { /* leave it */ }
     throw e;
   }
 }
+// What stage --yes would copy, without copying: the target, the size, and every class of file it leaves out.
+function stagePlan(root, destReal) {
+  const w = walk(root, 'stage');
+  const plan = { plan: true, project: root, staging: destReal, files: 0, bytes: 0, excluded: { secrets: [], big: [], offloaded: [], folders: w.skipped }, gitRepos: w.gitEntries.length };
+  for (const f of w.files) {
+    const secret = SECRET(f.rel);
+    if (secret) plan.excluded.secrets.push({ path: f.rel, why: secret });
+    else if (f.link) continue;
+    else if (f.size > BIG) plan.excluded.big.push({ path: f.rel, bytes: f.size });
+    else if (f.offloaded) plan.excluded.offloaded.push({ path: f.rel, bytes: f.size });
+    else { plan.files++; plan.bytes += f.size; }
+  }
+  return plan;
+}
+// discover --save wrote its JSON into a temp folder of its own; stage moves it into the staging work folder.
+function carryDiscover(file, destReal) {
+  const src = path.resolve(file);
+  const to = path.join(destReal, WORKDIR, 'discover.json');
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.copyFileSync(src, to);
+  const dir = path.dirname(src);
+  if (/^clockwork-discover-/.test(path.basename(dir))) fs.rmSync(dir, { recursive: true, force: true });
+}
 // Refuses before copying anything when the target disk cannot hold the copy (a full disk otherwise shows up as a raw
-// ENOSPC crash half-way through). Counts the files and .git folders stage would copy, plus a margin.
+// ENOSPC crash half-way through). Counts the files stage would copy, plus a margin.
 export function spaceCheck(w, root, destReal) {
   let need = 0;
   for (const f of w.files) if (!f.link && !f.offloaded && !SECRET(f.rel) && f.size <= BIG) need += f.size;
-  for (const g of w.gitEntries) if (g.dir) { const b = dirBytes(path.join(root, g.rel)); if (b <= GIT_CAP) need += b; }
   let free = Number(process.env.CLOCKWORK_TEST_FREE_BYTES || NaN);
   if (!Number.isFinite(free)) { try { const st = fs.statfsSync(destReal); free = st.bavail * st.bsize; } catch { return { need, free: null }; } }
   const margin = Math.max(256 * 1024 * 1024, need * 0.1);
   if (free < need + margin) {
     const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`;
-    const base = process.env.CLOCKWORK_ONBOARD_HOME || path.join(os.homedir(), 'dev', '.clockwork-onboard');
+    const base = stagingHome();
     let old = []; try { old = fs.readdirSync(base).filter((n) => !n.startsWith('.') && path.join(base, n) !== destReal); } catch { /* none */ }
-    refuse(`not enough disk space: staging needs about ${gb(need + margin)} (${gb(need)} of files and .git plus a margin), ${gb(free)} free on the disk holding ${path.dirname(destReal)}. Free space, or pass --to "<a folder on another disk>". Nothing was copied.`
-      + (old.length ? ` Older staging copies in ${base} (delete the ones you no longer need, by hand): ${old.slice(0, 8).join(', ')}${old.length > 8 ? ' …' : ''}.` : ''));
+    refuse(`not enough disk space: staging needs about ${gb(need + margin)} (${gb(need)} of files plus a margin), ${gb(free)} free on the disk holding ${path.dirname(destReal)}. Free space, or pass --to "<a folder on another disk>". Nothing was copied.`
+      + (old.length ? ` Older staging copies in ${base}: ${old.slice(0, 8).join(', ')}${old.length > 8 ? ' …' : ''}; onboard.mjs clean lists and removes them.` : ''));
   }
   return { need, free };
 }
@@ -728,26 +768,25 @@ function stageInto(root, destReal) {
     files[f.rel] = { sha256: sha(buf), bytes: buf.length };
     bytes += buf.length;
   }
+  // .git is never copied (cross-check F-10): its history can hold a secret committed once and deleted since
+  // (`git show HEAD:.env` printed a password in a staging copy), and a copy can push or run the project's hooks.
+  // Where the project has a repository, staging gets an EMPTY one on the same branch name, so ignore rules
+  // (git check-ignore, in migrate and the installer) work there. Branch and history checks run read-only in the
+  // real project. A .git file that points outside the project (a linked worktree) gets nothing.
   for (const g of w.gitEntries) {
-    const src = path.join(root, g.rel), dst = path.join(destReal, g.rel), repo = path.posix.dirname(g.rel);
+    const src = path.join(root, g.rel), dstDir = path.dirname(path.join(destReal, g.rel)), repo = path.posix.dirname(g.rel);
     const head = git(path.dirname(src), ['rev-parse', 'HEAD']), br = git(path.dirname(src), ['branch', '--show-current']);
-    const entry = { repo: repo === '.' ? '.' : repo, head: head.ok ? head.out : null, branch: br.ok ? br.out : null };
+    const entry = { repo: repo === '.' ? '.' : repo, head: head.ok ? head.out : null, branch: br.ok ? br.out : null, copied: false };
     if (!g.dir) {
-      const txt = readText(src); const target = (/^gitdir:\s*(.+)$/m.exec(txt) || [])[1]?.trim() || '';
-      const abs = path.resolve(path.dirname(src), target), resolved = resolveDeep(abs);
-      if (!within(resolved, root)) { entry.copied = false; entry.why = `linked worktree of ${abs}: .git not copied (git in the staging copy would write to the real repository)`; gits.push(entry); continue; }
-      // A submodule pointer written as an absolute path would send git in staging into the REAL module repo.
-      const out = path.isAbsolute(target) ? txt.replace(/^gitdir:\s*.+$/m, `gitdir: ${path.relative(path.dirname(dst), path.join(destReal, resolved.slice(root.length + 1)))}`) : txt;
-      fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.writeFileSync(dst, out); entry.copied = true; if (out !== txt) entry.repointed = true; gits.push(entry); continue;
+      const target = (/^gitdir:\s*(.+)$/m.exec(readText(src)) || [])[1]?.trim() || '';
+      const abs = path.resolve(path.dirname(src), target);
+      if (!within(resolveDeep(abs), root)) { entry.why = `linked worktree of ${abs}: .git not copied (git in the staging copy would write to the real repository)`; gits.push(entry); continue; }
     }
-    const offGit = [];
-    const size = dirBytes(src, offGit);
-    entry.bytes = size;
-    if (offGit.length) { entry.copied = false; entry.why = `${offGit.length} file(s) in .git are offloaded by iCloud (first: ${offGit[0]}): .git not copied, since copying would read them — branch checks in staging will not work. Download them (Finder, or brctl download "<path>"), then re-stage`; gits.push(entry); continue; }
-    if (size > GIT_CAP) { entry.copied = false; entry.why = `.git is ${kb(size)} (over ${kb(GIT_CAP)}): not copied — branch checks in staging will not work; run them in the real project read-only`; gits.push(entry); continue; }
-    fs.cpSync(src, dst, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
-    entry.copied = true;
-    Object.assign(entry, sealGitCopy(dst, root, destReal));
+    fs.mkdirSync(dstDir, { recursive: true });
+    const init = git(dstDir, ['-c', `init.defaultBranch=${entry.branch || 'main'}`, 'init', '-q']);
+    if (init.ok) git(dstDir, ['config', 'core.hooksPath', process.platform === 'win32' ? 'NUL' : '/dev/null']);
+    entry.emptyRepo = init.ok;
+    entry.why = `history not copied (it can hold secrets committed in the past)${init.ok ? '; an empty repository stands in so ignore rules work' : `; git init failed (${init.err})`}. Branch and history checks run read-only in the real project`;
     gits.push(entry);
   }
   // A read-only clone of every staged file: the "before" that repair, the verifier, sources and rebase read, so they
@@ -764,68 +803,33 @@ function stageInto(root, destReal) {
   writeAtomic(path.join(destReal, MANIFEST), JSON.stringify(manifest, null, 1) + '\n');
   return manifest;
 }
-// Every git dir inside a copied .git: the repo's own, plus one per submodule (.git/modules/<name…>/, which has its
-// own config, remotes and credentials; a submodule in staging pushes with THAT config).
-function gitDirsIn(gitDir) {
-  const out = [gitDir]; const stack = [path.join(gitDir, 'modules')];
-  while (stack.length) {
-    const d = stack.pop(); let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
-    for (const e of ents) {
-      if (!e.isDirectory()) continue;
-      const p = path.join(d, e.name);
-      if (exists(path.join(p, 'config')) && exists(path.join(p, 'HEAD'))) { out.push(p); stack.push(path.join(p, 'modules')); } else stack.push(p);
-    }
+
+// ── clean ────────────────────────────────────────────────────────────────────
+// Cross-check F-3: staging copies were never deleted. clean lists every staging copy in the staging home (or the one
+// named) with its size; with --yes it removes them. Only a folder holding a staging manifest written by stage, whose
+// recorded path is that folder, is ever touched.
+export function clean(target, { yes = false } = {}) {
+  const base = stagingHome();
+  const isCopy = (d) => { try { const m = JSON.parse(readText(path.join(d, MANIFEST))); return m.tool === 'clockwork onboard.mjs stage' && fold(real(m.staging)) === fold(real(d)) ? m : null; } catch { return null; } };
+  let dirs;
+  if (target) {
+    const d = real(path.resolve(target));
+    if (!isCopy(d)) refuse(`${d} is not a staging copy (no ${MANIFEST} written by onboard.mjs stage for this folder); nothing removed`);
+    dirs = [d];
+  } else {
+    try { dirs = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(base, e.name)).filter(isCopy); } catch { dirs = []; }
   }
-  return out;
+  const copies = dirs.map((d) => ({ path: d, project: isCopy(d).project, createdAt: isCopy(d).createdAt, bytes: dirBytes(d) }));
+  if (yes) for (const c of copies) { chmodTree(c.path); fs.rmSync(c.path, { recursive: true, force: true }); c.removed = !exists(c.path); }
+  return { base, copies, removed: yes };
 }
-// --work-tree: a submodule's core.worktree may not exist in staging (nothing staged there yet); config and remote
-// commands need none, and git would otherwise refuse to start.
-const gitAt = (gd, args) => git(path.dirname(gd), ['--git-dir', gd, '--work-tree', gd, ...args]);
-// The copied .git (and every submodule's) must never push, never carry a credential, never run the project's hooks,
-// and never point at the real project's worktrees or working tree.
-function sealGitCopy(gitDir, root, destReal) {
-  const out = { credentialFilesScrubbed: 0, worktreeMetadataDropped: [], submodulesSealed: 0 };
-  const bad = [];
-  for (const gd of gitDirsIn(gitDir)) {
-    if (gd !== gitDir) out.submodulesSealed++;
-    // 1. Linked-worktree metadata: `git worktree repair/prune/remove` in staging would act on the REAL worktrees.
-    const wtDir = path.join(gd, 'worktrees');
-    if (exists(wtDir)) { out.worktreeMetadataDropped.push(...fs.readdirSync(wtDir)); fs.rmSync(wtDir, { recursive: true, force: true }); }
-    // 2. Credentials: user:token@ in remote URLs (also in reflog text) and http extraheader lines.
-    const cfgPath = path.join(gd, 'config');
-    if (exists(cfgPath)) {
-      const t = readText(cfgPath);
-      const n = scrubUserinfo(t).split('\n').filter((l) => !/^\s*extraheader\s*=/i.test(l)).join('\n');
-      if (n !== t) { fs.writeFileSync(cfgPath, n); out.credentialFilesScrubbed++; }
-    }
-    const stack = [path.join(gd, 'logs')]; const extra = [path.join(gd, 'FETCH_HEAD')];
-    while (stack.length) { const d = stack.pop(); let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; } for (const e of ents) (e.isDirectory() ? stack : extra).push(path.join(d, e.name)); }
-    for (const f of extra) { let t; try { t = readText(f); } catch { continue; } const n = scrubUserinfo(t); if (n !== t) { fs.writeFileSync(f, n); out.credentialFilesScrubbed++; } }
-    // 3. A submodule's absolute core.worktree would make git in staging work on the REAL checkout: re-point it.
-    const wt = gitAt(gd, ['config', '--get', 'core.worktree']);
-    if (wt.ok && path.isAbsolute(wt.out)) {
-      const r = resolveDeep(wt.out);
-      if (within(r, root) && fold(r) !== fold(root)) gitAt(gd, ['config', 'core.worktree', path.relative(gd, path.join(destReal, r.slice(root.length + 1)))]);
-      else if (within(r, root)) gitAt(gd, ['config', 'core.worktree', path.relative(gd, destReal)]);
-      else bad.push(`${path.relative(destReal, gd)}: core.worktree points outside the project (${wt.out})`);
-    }
-    // 4. Hooks: a commit an agent makes in staging must not run the project's hooks (they may deploy or notify).
-    gitAt(gd, ['config', 'core.hooksPath', '/dev/null']);
-    // 5. Pushing: every push URL of every remote → nowhere (--replace-all: a remote may have several pushurls), and
-    // any explicit URL push is rewritten to nowhere too. Proven by reading the push URLs back, never assumed.
-    const rem = gitAt(gd, ['remote']);
-    if (!rem.ok) { bad.push(`${path.relative(destReal, gd)}: could not list remotes (${rem.err})`); continue; }
-    for (const r of rem.out.split('\n').filter(Boolean)) {
-      const set = gitAt(gd, ['config', '--replace-all', `remote.${r}.pushurl`, NO_PUSH]);
-      const got = gitAt(gd, ['remote', 'get-url', '--push', '--all', r]);
-      const urls = got.ok ? got.out.split('\n').filter(Boolean) : [];
-      if (!set.ok || !got.ok || !urls.length || urls.some((u) => u !== NO_PUSH)) bad.push(`${path.relative(destReal, gd)} ${r}: ${set.ok ? '' : set.err} ${got.ok ? urls.join(', ') : got.err}`.trim());
-    }
-    for (const pre of ['https://', 'http://', 'ssh://', 'git://', 'git@', 'file://', '/', '.']) gitAt(gd, ['config', '--add', `url.${NO_PUSH}/.pushInsteadOf`, pre]);
+// The before-copy is read-only; a read-only file blocks removal on Windows, so everything is made writable first.
+function chmodTree(d) {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const p = path.join(d, e.name);
+    if (e.isSymbolicLink()) continue;
+    if (e.isDirectory()) chmodTree(p); else try { fs.chmodSync(p, 0o644); } catch { /* removal says so */ }
   }
-  if (bad.length) refuse(`could not seal the git copy in staging (${bad.join('; ')}); staging removed, nothing staged`);
-  out.pushDisabled = true; out.hooksDisabled = true;
-  return out;
 }
 
 // ── census ───────────────────────────────────────────────────────────────────
@@ -1838,22 +1842,42 @@ function printCompare(r) {
 }
 function main(argv) {
   const cmd = argv[0];
-  const a = parseArgs(argv.slice(1), ['dry-run', 'yes', 'allow-live', 'resume']);
+  const a = parseArgs(argv.slice(1), ['dry-run', 'yes', 'allow-live', 'resume', 'save']);
   const json = (o) => out(JSON.stringify(o, null, 1));
   switch (cmd) {
     case 'discover': {
-      if (!a._[0]) refuse('usage: discover <project> [--json]');
+      if (!a._[0]) refuse('usage: discover <project> [--json] [--save]');
       const d = discover(a._[0]);
+      // --save: the JSON goes to a temp folder of its own (mkdtemp: a unique name, readable by this user only), never
+      // to a fixed name in a shared temp folder (cross-check E-20, F-19). stage --discover moves it into staging.
+      let saved = null;
+      if (a.save) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-discover-'));
+        saved = path.join(dir, 'discover.json');
+        writeAtomic(saved, JSON.stringify(d, null, 1) + '\n');
+      }
       if (a.json) json(d); else out(printDiscover(d));
-      return `discover case ${d.case}${d.mode === 'sweep' ? ' (sweep mode: Clockwork 2 already installed)' : ''} · stack ${d.stack.guess} · ${d.docs.length} docs · ${d.registries.length} registries · ${d.notChecked.length} not checked`;
+      if (saved) out(`  saved: ${saved}`);
+      return `${saved ? `saved ${saved} · ` : ''}discover case ${d.case}${d.mode === 'sweep' ? ' (sweep mode: Clockwork 2 already installed)' : ''} · stack ${d.stack.guess} · ${d.docs.length} docs · ${d.registries.length} registries · ${d.notChecked.length} not checked`;
     }
     case 'stage': {
-      if (!a._[0]) refuse('usage: stage <project> [--to <dir>] [--json]');
-      const m = stage(a._[0], a.to);
+      if (!a._[0]) refuse('usage: stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]');
+      const m = stage(a._[0], a.to, { yes: !!a.yes, discoverFile: a.discover || null });
+      if (m.plan) {
+        if (a.json) json(m);
+        else {
+          out(`Would copy ${m.files} files (${kb(m.bytes)}) from ${m.project}`);
+          out(`  to ${m.staging}`);
+          if (m.excluded.secrets.length) out(`  left out as possible secrets (${m.excluded.secrets.length}): ${m.excluded.secrets.slice(0, 12).map((x) => x.path).join(', ')}${m.excluded.secrets.length > 12 ? ' …' : ''}`);
+          if (m.excluded.big.length) out(`  left out, over 5 MB: ${m.excluded.big.length} file(s)`);
+          if (m.gitRepos) out(`  git history is not copied: staging gets an empty repository in its place`);
+        }
+        return `plan only, nothing copied: ${m.files} files, ${kb(m.bytes)} → ${m.staging}. Tell the user where and how big; on their yes, run stage again with --yes`;
+      }
       if (a.json) json({ ...m, files: undefined });
       else {
         out(`Staged ${m.fileCount} files (${kb(m.bytes)}) → ${m.staging}`);
-        for (const g of m.git) out(`  git ${g.repo}: ${g.copied ? `copied${g.pushDisabled ? ', pushing and hooks disabled in the copy (checked)' : ''}${g.submodulesSealed ? ` (and in ${g.submodulesSealed} submodule(s))` : ''}${g.credentialFilesScrubbed ? `, credentials removed from ${g.credentialFilesScrubbed} git file(s)` : ''}${g.worktreeMetadataDropped?.length ? `, links to ${g.worktreeMetadataDropped.length} real worktree(s) dropped` : ''}${g.repointed ? ', absolute submodule pointer re-pointed inside staging' : ''}` : `NOT copied — ${g.why}`}`);
+        for (const g of m.git) out(`  git ${g.repo}: ${g.why}`);
         if (m.excluded.symlinks.length) out(`  not copied (symlinks pointing outside the project): ${m.excluded.symlinks.map((x) => `${x.path} → ${x.target}`).join(', ')}`);
         if (m.symlinks.some((x) => x.stagedAs !== x.target)) out(`  symlinks re-pointed inside staging: ${m.symlinks.filter((x) => x.stagedAs !== x.target).map((x) => x.path).join(', ')}`);
         out(`  before-copy (read-only): ${path.join(m.staging, m.pristine)}`);
@@ -1864,6 +1888,17 @@ function main(argv) {
         out(`  manifest: ${path.join(m.staging, MANIFEST)}`);
       }
       return `staged ${m.staging}`;
+    }
+    case 'clean': {
+      const r = clean(a._[0], { yes: !!a.yes });
+      if (a.json) json(r);
+      else {
+        if (!r.copies.length) out(`no staging copies in ${r.base}`);
+        for (const c of r.copies) out(`  ${r.removed ? (c.removed ? 'removed' : 'NOT removed') : 'copy'}  ${c.path}  ${kb(c.bytes)}  of ${c.project}  made ${c.createdAt}`);
+      }
+      const total = kb(r.copies.reduce((n, c) => n + c.bytes, 0));
+      if (r.removed && r.copies.some((c) => !c.removed)) refuse(`${r.copies.filter((c) => !c.removed).length} staging copy(ies) could not be removed; see above`);
+      return r.removed ? `removed ${r.copies.length} staging copy(ies), ${total}` : `${r.copies.length} staging copy(ies), ${total}, nothing removed; add --yes to remove ${r.copies.length === 1 ? 'it' : 'them'}`;
     }
     case 'census': {
       if (!a._[0]) refuse('usage: census <dir> [--out f.json] [--json]');
