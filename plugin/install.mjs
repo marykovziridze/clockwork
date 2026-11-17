@@ -4,6 +4,7 @@
 //        [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable]
 //        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]
 //        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this Mac)
+//        node install.mjs <projectDir> --remove [--include-data] [--yes]   (takes Clockwork out of a project)
 // Default is a DRY RUN: prints the plan, writes nothing. Exit 0 ok · 1 refused / conflicts left · 2 crashed.
 // Env (tests): CLOCKWORK_TEMPLATES = templates dir; CLOCKWORK_SYNCED_ROOTS = synced roots (path.delimiter-separated; replaces the defaults).
 import fs from 'node:fs';
@@ -21,7 +22,7 @@ const AGENT_MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
 const SOLO_SKIP = new Set(['registries/CLIENT.md', 'registries/MEETING-LOG.md', 'registries/APPROVAL-QUEUE.md', 'claude/skills/pre-send/SKILL.md']);
 const GITIGNORE = ['.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-backups/', 'PM/.scratch/'];
 const MANIFEST = '.claude/.clockwork-manifest.json';
-const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]  ·  node install.mjs --global-skill [--apply]';
+const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
 
@@ -31,8 +32,8 @@ const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
 
 function parseArgs(argv) {
-  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
-  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex' };
+  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, remove: false, yes: false, includeData: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
+  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex', '--remove': 'remove', '--yes': 'yes', '--include-data': 'includeData' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (flags[a]) o[flags[a]] = true;
@@ -46,11 +47,17 @@ function parseArgs(argv) {
     else o.dir = a;
   }
   if (o.globalSkill) {
-    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
+    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'remove', 'yes', 'includeData', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
     if (extra) fail(`--global-skill takes only --apply, not ${extra}. ${USAGE}`);
     return o;
   }
   if (!o.dir) fail(`no project directory given. ${USAGE}`);
+  if (o.remove) {
+    const extra = ['apply', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+    if (extra.length) fail(`--remove takes only --include-data and --yes, not ${extra.join(', ')} (--yes, not --apply, carries out a removal). ${USAGE}`);
+    return o;
+  }
+  if (o.yes || o.includeData) fail(`--yes and --include-data belong to --remove. ${USAGE}`);
   if (o.stack && !STACKS.includes(o.stack)) fail(`--stack must be one of ${STACKS.join('|')}`);
   if (o.mode && !MODES.includes(o.mode)) fail(`--mode must be one of ${MODES.join('|')}`);
   if (o.agentModel && !AGENT_MODELS.includes(o.agentModel)) fail(`--agent-model must be one of ${AGENT_MODELS.join('|')} (an alias, never a dated ID)`);
@@ -135,15 +142,15 @@ const pastDefault = (history, ev, matcher, h) => history.some((entry) => (entry.
   && (g.hooks || []).some((x) => script(x) === script(h) && same(x, h))));
 function mergeSettings(cur, tpl, history = []) {
   const out = structuredClone(cur);
-  const added = []; const updated = []; const differs = [];
+  const added = []; const updated = []; const differs = []; const perms = []; // perms: [key, rule] the kit added, for --remove
   for (const [k, v] of Object.entries(tpl)) {
     if (k === 'hooks') continue;
-    if (!(k in out)) { out[k] = structuredClone(v); added.push(`setting ${k}`); continue; }
+    if (!(k in out)) { out[k] = structuredClone(v); added.push(`setting ${k}`); if (k === 'permissions') for (const [pk, pv] of Object.entries(v || {})) if (Array.isArray(pv)) perms.push(...pv.map((r) => [pk, r])); continue; }
     if (k === 'permissions' && v && typeof v === 'object') {
       for (const [pk, pv] of Object.entries(v)) {
         if (!Array.isArray(pv)) continue;
-        if (!Array.isArray(out.permissions[pk])) { if (!(pk in out.permissions)) { out.permissions[pk] = [...pv]; added.push(`permissions.${pk}`); } continue; }
-        for (const rule of pv) if (!out.permissions[pk].includes(rule)) { out.permissions[pk].push(rule); added.push(`permissions.${pk} ${rule}`); }
+        if (!Array.isArray(out.permissions[pk])) { if (!(pk in out.permissions)) { out.permissions[pk] = [...pv]; added.push(`permissions.${pk}`); perms.push(...pv.map((r) => [pk, r])); } continue; }
+        for (const rule of pv) if (!out.permissions[pk].includes(rule)) { out.permissions[pk].push(rule); added.push(`permissions.${pk} ${rule}`); perms.push([pk, rule]); }
       }
     }
   }
@@ -179,13 +186,142 @@ function mergeSettings(cur, tpl, history = []) {
       }
     }
   }
-  return { out, added, updated, differs };
+  return { out, added, updated, differs, perms };
 }
 
 function linesMerge(curText, tplLines) {
   const norm = (l) => l.trim().replace(/^\//, '').replace(/\/$/, '');
   const have = new Set(curText.split(/\r?\n/).map(norm));
   return tplLines.filter((l) => l.trim() && !l.trim().startsWith('#') && !have.has(norm(l)));
+}
+
+// --remove: takes Clockwork out of a project (E-1). Uninstalling the plugin never touches a project it onboarded: the
+// hooks, rules and tools were copied into the project, so this is the only way out. Dry run unless --yes.
+// What goes: every kit-managed file whose bytes still equal the manifest (an edited one is kept and named), every
+// project-owned file the kit created and nobody changed since, the kit's hook handlers (a handler equal to the current
+// template or to an earlier kit default from hook-history.json; one the user changed is kept and named), the permission
+// rules and the .gitignore / .worktreeinclude lines the manifest says the kit added, and the manifest itself.
+// What stays unless --include-data: the registries (the project's records). With --include-data they go too.
+// Every file changed or deleted is copied first to <project>/.clockwork-removed-<time>/ (delete it when satisfied).
+// Left alone and named: .claude/.state/ (claims, baseline), .claude/.clockwork-backups/, .claude/reports/.
+function removeKit(o) {
+  const KIT = path.dirname(fileURLToPath(import.meta.url));
+  const TPL = path.resolve(process.env.CLOCKWORK_TEMPLATES || path.join(KIT, 'templates'));
+  const dir = path.resolve(o.dir);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail(`project directory does not exist: ${dir}`);
+  const P = (rel) => path.join(dir, rel);
+  if (!exists(P(MANIFEST))) fail(`${MANIFEST} not found in ${dir}: without it nothing tells kit files from the project's own, so nothing was removed. If Clockwork was installed here, remove .claude/hooks/, .claude/tools/ and the Clockwork entries in .claude/settings.json by hand`);
+  let manifest;
+  try { manifest = readJson(P(MANIFEST)); if (!manifest.files) throw new Error('no "files" key'); } catch (e) { fail(`${MANIFEST} is unreadable (${e.message}); nothing removed`); }
+  let history = {};
+  try { history = readJson(path.join(path.dirname(TPL), 'hook-history.json')); } catch { /* none: only the current template counts */ }
+  const tplOf = (rel) => { try { return readJson(path.join(TPL, rel)); } catch { return {}; } };
+  const plan = []; // { action: remove|keep|edit, dest, note, write? }
+  const hashNow = (rel) => sha(fs.readFileSync(P(rel)));
+  for (const [dest, h] of Object.entries(manifest.files)) {
+    if (!exists(P(dest))) continue;
+    if (hashNow(dest) === h) plan.push({ action: 'remove', dest, note: 'kit file, unchanged' });
+    else plan.push({ action: 'keep', dest, note: 'kit file you edited since install: kept' });
+  }
+  for (const [dest, rec] of Object.entries(manifest.owned || {})) {
+    if (!exists(P(dest))) continue;
+    if (rec.registry) {
+      if (o.includeData) plan.push({ action: 'remove', dest, note: 'registry (--include-data); a copy is kept in the backup folder', data: true });
+      else plan.push({ action: 'keep', dest, note: 'registry: your records, kept (--include-data removes them)' });
+    } else if (hashNow(dest) === rec.hash) plan.push({ action: 'remove', dest, note: 'created by the kit, unchanged' });
+    else plan.push({ action: 'keep', dest, note: 'created by the kit, edited since: kept' });
+  }
+  if (!manifest.owned) for (const f of ['AGENTS.md', 'CLAUDE.md', '.claude/clockwork.json']) if (exists(P(f))) plan.push({ action: 'keep', dest: f, note: 'installed before the kit recorded what it created: kept; delete by hand if it is the kit\'s' });
+  // Hook wiring: drop the kit's handlers, then empty groups, events and the hooks key; a file left as {} goes.
+  for (const [dest, tplRel, histKey] of [['.claude/settings.json', 'claude/settings.json', 'settings'], ['.codex/hooks.json', 'codex/hooks.json', 'codex']]) {
+    if (!exists(P(dest))) continue;
+    let cur; try { cur = readJson(P(dest)); } catch (e) { plan.push({ action: 'keep', dest, note: `not valid JSON (${e.message}): remove the Clockwork hook entries by hand` }); continue; }
+    const tpl = tplOf(tplRel), known = [tpl, ...(history[histKey] || [])];
+    const kitScripts = new Set(Object.values(tpl.hooks || {}).flat().flatMap((g) => (g.hooks || []).map(script)).filter(Boolean));
+    const out = structuredClone(cur); const gone = [], mine = [];
+    for (const [ev, groups] of Object.entries(out.hooks || {})) {
+      if (!Array.isArray(groups)) continue;
+      for (const g of groups) {
+        g.hooks = (g.hooks || []).filter((h) => {
+          const name = script(h);
+          if (!name || !kitScripts.has(name)) return true;
+          if (pastDefault(known, ev, matcherOf(g), h)) { gone.push(`${ev} ${name}`); return false; }
+          mine.push(`${ev} ${name}`); return true;
+        });
+      }
+      out.hooks[ev] = groups.filter((g) => g.hooks.length);
+      if (!out.hooks[ev].length) delete out.hooks[ev];
+    }
+    if (out.hooks && !Object.keys(out.hooks).length) delete out.hooks;
+    const rules = manifest.permissions?.[dest] || {}; const droppedRules = [];
+    for (const [pk, list] of Object.entries(rules)) {
+      if (!Array.isArray(out.permissions?.[pk])) continue;
+      out.permissions[pk] = out.permissions[pk].filter((r) => (list.includes(r) ? (droppedRules.push(`${pk} ${r}`), false) : true));
+      if (!out.permissions[pk].length) delete out.permissions[pk];
+    }
+    if (out.permissions && !Object.keys(out.permissions).length && Object.keys(rules).length) delete out.permissions;
+    const what = [gone.length ? `removes ${gone.join(', ')}` : '', droppedRules.length ? `removes permissions ${droppedRules.join(', ')}` : ''].filter(Boolean).join('; ');
+    if (mine.length) plan.push({ action: 'keep', dest, note: `${mine.join(', ')}: a kit hook you changed, kept; remove it by hand if you want it gone` });
+    if (!what) continue;
+    if (!Object.keys(out).length) plan.push({ action: 'remove', dest, note: `${what}; nothing else is left in it` });
+    else plan.push({ action: 'edit', dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
+  }
+  // Lines the kit added (an install from before the record: the kit's own lines).
+  let wtTpl = []; try { wtTpl = fs.readFileSync(path.join(TPL, 'worktreeinclude'), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { /* none */ }
+  for (const [dest, fallback] of [['.gitignore', ['# Clockwork', ...GITIGNORE]], ['.worktreeinclude', wtTpl]]) {
+    if (!exists(P(dest))) continue;
+    const kitLines = manifest.lines?.[dest] || fallback;
+    const text = fs.readFileSync(P(dest), 'utf8'), eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const left = [...kitLines]; const dropped = [];
+    const kept = text.split(/\r?\n/).filter((l) => { const i = left.indexOf(l.trim()); if (i >= 0 && l.trim()) { left.splice(i, 1); dropped.push(l.trim()); return false; } return true; });
+    if (!dropped.length) continue;
+    const rest = kept.join(eol).replace(/^\s+|\s+$/g, '');
+    if (!rest) plan.push({ action: 'remove', dest, note: `removes ${dropped.length} kit line(s); nothing else is left in it` });
+    else plan.push({ action: 'edit', dest, note: `removes ${dropped.join(' ')}`, write: Buffer.from(rest + eol) });
+  }
+  plan.push({ action: 'remove', dest: MANIFEST, note: 'the install record' });
+  const leftAlone = ['.claude/.state', '.claude/.clockwork-backups', '.claude/reports'].filter((d) => exists(P(d)));
+
+  console.log(`Remove Clockwork ${manifest.version || ''} from ${dir} · ${o.yes ? 'REMOVING' : 'DRY RUN (nothing is changed)'}`);
+  const w = Math.max(4, ...plan.map((x) => x.dest.length));
+  console.log(`\n${'ACTION'.padEnd(9)}${'PATH'.padEnd(w + 2)}NOTE`);
+  for (const x of plan) console.log(`${x.action.padEnd(9)}${x.dest.padEnd(w + 2)}${x.note || ''}`.trimEnd());
+  for (const d of leftAlone) console.log(`NOTE  ${d}/ is left in place (session state, backups or reports); delete it by hand if you no longer need it`);
+  const kept = plan.filter((x) => x.action === 'keep');
+  const keptKit = kept.filter((x) => !/^registry:/.test(x.note));
+  if (keptKit.length) console.log(`NOTE  ${keptKit.length} kit path(s) kept because they changed since install: compare each with the kit and delete it by hand if it is no longer yours`);
+  if (kept.length > keptKit.length) console.log(`NOTE  ${kept.length - keptKit.length} registry file(s) kept: they hold the project's records`);
+  const changes = plan.filter((x) => x.action !== 'keep');
+  console.log(`\n${['remove', 'edit', 'keep'].map((a) => `${plan.filter((x) => x.action === a).length} ${a}`).join(' · ')}`);
+  if (!o.yes) { console.log('OK dry run — nothing changed. Re-run with --remove --yes to do this.'); return 0; }
+
+  // Tracked paths, read before anything is deleted: only they belong in the commit (git add refuses an ignored path
+  // and a deleted path it never tracked).
+  const ls = spawnSync('git', ['-C', dir, 'ls-files', '-z', '--', ...changes.map((x) => x.dest)], { encoding: 'utf8', timeout: 5000 });
+  const tracked = new Set(ls.status === 0 ? ls.stdout.split('\0').filter(Boolean) : []);
+  const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  let backup = P(`.clockwork-removed-${ts}`);
+  for (let i = 2; exists(backup); i++) backup = P(`.clockwork-removed-${ts}-${i}`);
+  for (const x of changes) {
+    const b = path.join(backup, x.dest);
+    fs.mkdirSync(path.dirname(b), { recursive: true });
+    fs.copyFileSync(P(x.dest), b);
+    if (sha(fs.readFileSync(b)) !== hashNow(x.dest)) fail(`backup of ${x.dest} did not verify; stopped before changing anything else`, 2);
+  }
+  const dirs = new Set();
+  for (const x of changes) {
+    if (x.action === 'edit') { const tmp = `${P(x.dest)}.clockwork-tmp-${process.pid}`; fs.writeFileSync(tmp, x.write); fs.renameSync(tmp, P(x.dest)); continue; }
+    fs.rmSync(P(x.dest), { force: true });
+    for (let d = path.dirname(x.dest); d && d !== '.' && d !== path.dirname(d); d = path.dirname(d)) dirs.add(d);
+  }
+  // Folders the kit's files left empty (deepest first); never the project itself.
+  for (const d of [...dirs].sort((a, b) => b.length - a.length)) { try { fs.rmdirSync(P(d)); } catch { /* not empty: stays */ } }
+  console.log(`backup: ${path.relative(dir, backup)}/ (every file changed or removed, as it was; delete it when you are satisfied)`);
+  // The commit names each changed path (never add -A).
+  const toCommit = changes.map((x) => x.dest).filter((d) => tracked.has(d));
+  if (toCommit.length) console.log(`NEXT  commit the removal: git -C "${dir}" add -- ${toCommit.map((d) => `"${d}"`).join(' ')} && git -C "${dir}" commit -m "Remove Clockwork"`);
+  console.log(`OK removed Clockwork: ${changes.length} change(s)${kept.length ? `, ${kept.length} path(s) kept` : ''}`);
+  return 0;
 }
 
 // --global-skill: installs the onboarding skill for every project on this Mac (decision D16). Personal skills live at
@@ -252,6 +388,7 @@ function globalSkill(apply) {
 function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.globalSkill) return globalSkill(o.apply);
+  if (o.remove) return removeKit(o);
   const KIT = path.dirname(fileURLToPath(import.meta.url));
   const TPL = path.resolve(process.env.CLOCKWORK_TEMPLATES || path.join(KIT, 'templates'));
   if (!fs.existsSync(TPL)) fail(`templates folder not found: ${TPL}`);
@@ -381,22 +518,22 @@ function main() {
       }
       if (c.kind === 'config') buf = Buffer.from(JSON.stringify(fillCfg(JSON.parse(buf.toString('utf8'))), null, 2) + '\n');
       else if (rel.endsWith('.md')) buf = Buffer.from(fillText(buf.toString('utf8')));
-      plan.push({ action: 'create', dest: c.dest, note: 'project-owned', write: buf, mode: fmode, registry: rel.startsWith('registries/') });
+      plan.push({ action: 'create', dest: c.dest, note: 'project-owned', write: buf, mode: fmode, registry: rel.startsWith('registries/'), owned: true });
     } else if (c.kind === 'settings') {
-      if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf }); continue; }
+      if (!present) { const tplPerms = JSON.parse(buf.toString('utf8')).permissions || {}; plan.push({ action: 'create', dest: c.dest, write: buf, perms: Object.entries(tplPerms).flatMap(([pk, pv]) => (Array.isArray(pv) ? pv.map((r) => [pk, r]) : [])) }); continue; }
       let cur;
       try { cur = readJson(d); } catch (e) { plan.push({ action: 'conflict', dest: c.dest, note: `not valid JSON (${e.message}) — fix by hand, then re-run` }); continue; }
-      const { out, added, updated, differs } = mergeSettings(cur, JSON.parse(buf.toString('utf8')), hookHistory[c.codex ? 'codex' : 'settings'] || []);
+      const { out, added, updated, differs, perms } = mergeSettings(cur, JSON.parse(buf.toString('utf8')), hookHistory[c.codex ? 'codex' : 'settings'] || []);
       notices.push(...differs.map((x) => `${path.posix.basename(c.dest)}: ${x}`));
       const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : ''].filter(Boolean).join('; ');
-      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n') });
+      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
-      if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf }); continue; }
+      if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf, lines: buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()) }); continue; }
       const cur = fs.readFileSync(d, 'utf8');
       const miss = linesMerge(cur, buf.toString('utf8').split(/\r?\n/));
       if (!miss.length) { plan.push({ action: 'keep', dest: c.dest, note: 'has every kit line' }); continue; }
-      plan.push({ action: 'merge', dest: c.dest, note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + miss.join('\n') + '\n') });
+      plan.push({ action: 'merge', dest: c.dest, note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + miss.join('\n') + '\n'), lines: miss });
     } else { // managed
       const h = sha(buf);
       const cur = present ? sha(fs.readFileSync(d)) : null;
@@ -417,11 +554,11 @@ function main() {
   // .gitignore (CONTRACT §3): state, worktrees, installer backups.
   {
     const d = P('.gitignore');
-    if (!exists(d)) plan.push({ action: 'create', dest: '.gitignore', write: Buffer.from(`# Clockwork\n${GITIGNORE.join('\n')}\n`) });
+    if (!exists(d)) plan.push({ action: 'create', dest: '.gitignore', write: Buffer.from(`# Clockwork\n${GITIGNORE.join('\n')}\n`), lines: ['# Clockwork', ...GITIGNORE] });
     else {
       const cur = fs.readFileSync(d, 'utf8');
       const miss = linesMerge(cur, GITIGNORE);
-      if (miss.length) plan.push({ action: 'merge', dest: '.gitignore', note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + `# Clockwork\n${miss.join('\n')}\n`) });
+      if (miss.length) plan.push({ action: 'merge', dest: '.gitignore', note: `appends ${miss.join(' ')}`, write: Buffer.from(cur + (cur.endsWith('\n') || !cur ? '' : '\n') + `# Clockwork\n${miss.join('\n')}\n`), lines: ['# Clockwork', ...miss] });
       else plan.push({ action: 'keep', dest: '.gitignore', note: 'has every kit line' });
     }
   }
@@ -525,7 +662,16 @@ function main() {
   };
   for (const x of todo) writeAtomic(x.dest, x.write, x.mode);
   const sorted = Object.fromEntries(Object.keys(newFiles).sort().map((k) => [k, newFiles[k]]));
-  const next = JSON.stringify({ version, files: sorted }, null, 2) + '\n';
+  // Every other path the kit wrote, for --remove: project-owned files it created (with their hash then, so a file the
+  // user edited since is kept), lines it added to .gitignore / .worktreeinclude, and permission rules it added.
+  const owned = { ...(manifest?.owned || {}) }, lines = structuredClone(manifest?.lines || {}), permissions = structuredClone(manifest?.permissions || {});
+  for (const x of todo) {
+    if (x.owned) owned[x.dest] = { hash: sha(x.write), ...(x.registry ? { registry: true } : {}) };
+    if (x.lines?.length) lines[x.dest] = [...new Set([...(lines[x.dest] || []), ...x.lines])];
+    if (x.perms?.length) { permissions[x.dest] ??= {}; for (const [pk, r] of x.perms) permissions[x.dest][pk] = [...new Set([...(permissions[x.dest][pk] || []), r])]; }
+  }
+  const sortKeys = (obj) => Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
+  const next = JSON.stringify({ version, files: sorted, ...(Object.keys(owned).length ? { owned: sortKeys(owned) } : {}), ...(Object.keys(lines).length ? { lines: sortKeys(lines) } : {}), ...(Object.keys(permissions).length ? { permissions: sortKeys(permissions) } : {}) }, null, 2) + '\n';
   const prev = exists(P(MANIFEST)) ? fs.readFileSync(P(MANIFEST), 'utf8') : null;
   if (next !== prev) writeAtomic(MANIFEST, Buffer.from(next));
   if (backupDir) console.log(`backups: ${path.relative(dir, backupDir)}/`);

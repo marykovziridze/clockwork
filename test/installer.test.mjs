@@ -517,3 +517,86 @@ test('Fix 1: the real kit upgrades a project that holds an earlier default of th
   assert.deepEqual(JSON.parse(read(path.join(p, '.codex/hooks.json'))).hooks, JSON.parse(read(path.join(KITDIR, 'templates/codex/hooks.json'))).hooks);
   assert.doesNotMatch(r.out, /kept yours/);
 });
+
+// ── Fix 5 (E-1): install.mjs <project> --remove ─────────────────────────────────────────────────────────────────
+const contentOf = (dir) => { const s = snapshot(dir); return Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.split(':')[0]])); };
+const REAL_TPL = path.join(path.dirname(INSTALL), 'templates');
+
+test('Fix 5: --remove on a real install brings the project back to what it was; the user\'s own lines and hooks stay', () => {
+  const p = proj('Remove Real');
+  put(path.join(p, '.gitignore'), 'node_modules/\n');
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }, null, 2));
+  put(path.join(p, 'src/app.js'), 'x\n');
+  const before = contentOf(p);
+  const inst = run(REAL_TPL, [p, '--apply', '--stack', 'nextjs', '--codex']);
+  assert.equal(inst.code, 0, inst.out);
+  const m = manifest(p);
+  assert.ok(m.owned['AGENTS.md'] && m.owned['.claude/TASKS.md'].registry, 'the manifest records project-owned files the kit created');
+  assert.deepEqual(m.lines['.gitignore'], ['# Clockwork', '.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-backups/', 'PM/.scratch/']);
+  assert.ok(m.lines['.worktreeinclude'].includes('.claude/hooks/**'));
+  const installed = contentOf(p);
+  const dry = run(REAL_TPL, [p, '--remove']);
+  assert.equal(dry.code, 0, dry.out);
+  assert.match(dry.out, /DRY RUN/);
+  assert.match(dry.out, /registry: your records, kept/);
+  assert.deepEqual(contentOf(p), installed, 'a dry run changes nothing');
+  const r = run(REAL_TPL, [p, '--remove', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  const after = contentOf(p);
+  const backups = Object.keys(after).filter((f) => f.startsWith('.clockwork-removed-'));
+  assert.ok(backups.length > 20, 'every changed or removed file is backed up first');
+  const regs = Object.keys(after).filter((f) => !f.startsWith('.clockwork-removed-') && !(f in before));
+  assert.deepEqual(regs.sort(), Object.keys(m.owned).filter((f) => m.owned[f].registry).sort(), 'only the registries are left beyond what was there');
+  for (const f of Object.keys(before).filter((x) => x !== '.claude/settings.json')) assert.equal(after[f], before[f], `${f} is back as it was`);
+  assert.deepEqual(JSON.parse(read(path.join(p, '.claude/settings.json'))), { model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }, 'settings: the same JSON as before (rewritten, so the layout is the kit\'s)');
+  assert.ok(!fs.existsSync(path.join(p, '.codex')) && !fs.existsSync(path.join(p, '.claude/hooks')) && !fs.existsSync(path.join(p, '.worktreeinclude')), 'kit folders and files are gone');
+  assert.ok(!fs.existsSync(path.join(p, '.claude/.clockwork-manifest.json')));
+});
+
+test('Fix 5: --remove keeps an edited kit file and an edited AGENTS.md and names them; --include-data takes the registries with a copy', () => {
+  const t = kit(); const p = proj('Remove Edited');
+  assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  fs.appendFileSync(path.join(p, '.claude/tools/registry.mjs'), '// mine\n');
+  fs.appendFileSync(path.join(p, 'AGENTS.md'), 'My rule\n');
+  fs.appendFileSync(path.join(p, '.claude/TASKS.md'), '| T-1 | real work |\n');
+  const r = run(t, [p, '--remove', '--yes', '--include-data']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(row(r.out, '.claude/tools/registry.mjs'), /^keep .*edited since install/);
+  assert.match(row(r.out, 'AGENTS.md'), /^keep .*edited since/);
+  assert.match(r.out, /2 kit path\(s\) kept because they changed/);
+  assert.ok(fs.existsSync(path.join(p, '.claude/tools/registry.mjs')) && fs.existsSync(path.join(p, 'AGENTS.md')));
+  assert.ok(!fs.existsSync(path.join(p, '.claude/TASKS.md')) && !fs.existsSync(path.join(p, 'CLAUDE.md')) && !fs.existsSync(path.join(p, '.claude/settings.json')));
+  const b = fs.readdirSync(p).find((f) => f.startsWith('.clockwork-removed-'));
+  assert.match(read(path.join(p, b, '.claude/TASKS.md')), /real work/, 'the removed registry is in the backup folder');
+});
+
+test('Fix 5: --remove keeps a kit hook the user changed, removes the unchanged one, and drops the kit\'s permission rules', () => {
+  const t = kit(); const p = proj('Remove Hooks');
+  const tplSettings = JSON.parse(read(path.join(t, 'claude/settings.json')));
+  tplSettings.permissions = { allow: ['Bash(node .claude/tools/registry.mjs:*)'] };
+  put(path.join(t, 'claude/settings.json'), JSON.stringify(tplSettings));
+  put(path.join(p, '.claude/settings.json'), JSON.stringify({ permissions: { allow: ['Read'] } }));
+  assert.equal(run(t, [p, '--apply', '--stack', 'nextjs']).code, 0);
+  const s = JSON.parse(read(path.join(p, '.claude/settings.json')));
+  s.hooks.Stop[0].hooks[0].timeout = 5; // the user's own change to a kit hook
+  put(path.join(p, '.claude/settings.json'), JSON.stringify(s));
+  const r = run(t, [p, '--remove', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /Stop clockwork-doctor\.mjs: a kit hook you changed, kept/);
+  const after = JSON.parse(read(path.join(p, '.claude/settings.json')));
+  assert.deepEqual(after.permissions, { allow: ['Read'] }, 'only the kit\'s rule goes');
+  assert.equal(after.hooks.Stop[0].hooks[0].timeout, 5);
+  assert.equal(after.hooks.SessionStart, undefined, 'the unchanged kit hook is gone');
+});
+
+test('Fix 5: --remove refuses without a manifest, with --apply, and --yes or --include-data without --remove', () => {
+  const t = kit(); const p = proj('Remove Refuse');
+  put(path.join(p, '.claude/hooks/guard-bash.mjs'), '// someone\'s\n');
+  const before = snapshot(p);
+  const r = run(t, [p, '--remove', '--yes']);
+  assert.equal(r.code, 1); assert.match(r.out, /manifest\.json not found.*nothing was removed/);
+  assert.deepEqual(snapshot(p), before);
+  assert.match(run(t, [p, '--remove', '--apply']).out, /--remove takes only --include-data and --yes, not --apply/);
+  assert.match(run(t, [p, '--yes']).out, /--yes and --include-data belong to --remove/);
+  assert.match(run(t, ['--global-skill', '--remove']).out, /--global-skill takes only --apply/);
+});

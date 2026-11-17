@@ -9,6 +9,7 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | Plugin | `claude plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork` (Claude Code 2.1.292 or later; in a session: `/plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork`), then `/clockwork-sessions:onboard` in the project. The plugin adds only that skill; hooks and rules land in the project it onboards, never in others. Update: `claude plugin update clockwork-sessions@clockwork` |
 | New project | `node "$K" "<project>" --stack nextjs` (or `wordpress`, `python`, `other`), then the same with `--apply` |
 | Upgrade | `node "$K" "<project>" --apply`. Unedited kit files are replaced; edited ones are kept as conflicts (`--force-managed` backs up, then replaces) |
+| Remove from a project | `node "$K" "<project>" --remove` lists what goes; add `--yes` to do it. See "Remove Clockwork from a project" below |
 | Existing project | "Bring an existing project in" below; `--apply` refuses a project with its own records (decision D15 in WHY.md) |
 | Registries in a sub-folder | add `--registry-dir "site/.claude"` and `--site-dir site` |
 | No client (solo) | add `--mode solo`: no client registries, decisions in `DECISIONS.md` (decision D17 in WHY.md). Onboarding asks |
@@ -32,6 +33,21 @@ All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questio
 ## What lands in a project
 
 - **Project-owned** (created once, never overwritten): `AGENTS.md`, `CLAUDE.md` (line 1 `@AGENTS.md`), `.claude/clockwork.json`, the registries (TASKS, CLIENT, FACTS, MEETING-LOG, OPEN-ASKS, APPROVAL-QUEUE, DOC-MAP, ROUTING), `.claude/rules/design-system.md`, `.claude/skills/intake/routing.md`.
-- **Kit-managed** (replaced on upgrade, listed in `.claude/.clockwork-manifest.json`): `.claude/hooks/` (5), `tools/` (4), `agents/` (4), `skills/` (5), `workflows/` (3), `rules/` (registries, engineering, `stack-nextjs` or `stack-wordpress`), `overnight-settings.json`.
+- **Kit-managed** (replaced on upgrade, listed in `.claude/.clockwork-manifest.json`, which also records the project-owned files the kit created and the lines and permission rules it added, for `--remove`): `.claude/hooks/` (5), `tools/` (4), `agents/` (4), `skills/` (5), `workflows/` (3), `rules/` (registries, engineering, `stack-nextjs` or `stack-wordpress`), `overnight-settings.json`.
 - **Merged** (lines only added): `.worktreeinclude`, `.gitignore`. `.claude/settings.json` and `.codex/hooks.json` (with `--codex`): missing kit hooks are added; a kit hook entry still equal to an earlier kit default (listed in `hook-history.json`) is brought to the current one; an entry you changed is kept and named in a `NOTE` line with what the kit uses. Nothing else in the file is touched.
 - **Per Mac, in no repo**: `~/.claude/clockwork-overnight-deny.json`, deny rules for each client's own connectors.
+
+## Remove Clockwork from a project
+
+Uninstalling the plugin (`claude plugin uninstall clockwork-sessions`) does not remove Clockwork from any project: onboarding copied the hooks, tools and rules into the project, and they keep running there. To take them out, run in a terminal:
+
+```sh
+node "<kit folder>/plugin/install.mjs" "<project>" --remove         # lists what goes, changes nothing
+node "<kit folder>/plugin/install.mjs" "<project>" --remove --yes   # does it
+```
+
+With the plugin and no clone, use the plugin's own copy, which is the same folder as `plugin/` in a clone: `node "$HOME/.claude/plugins/cache/clockwork/clockwork-sessions/<version>/install.mjs" "<project>" --remove` (the newest version folder; the path is `cache/<marketplace>/<plugin>/<version>/` under `~/.claude/plugins`, https://code.claude.com/docs/en/plugins/loading, read 2026-11-17). Remove Clockwork from your projects before you uninstall the plugin: Claude Code deletes that folder 14 days after an uninstall.
+
+What goes: every kit file still as the kit wrote it, `AGENTS.md`, `CLAUDE.md` and the other files the kit created if nobody changed them, the kit's hook entries in `.claude/settings.json` and `.codex/hooks.json`, the permission rules and the `.gitignore` and `.worktreeinclude` lines it added, and the install record (`.claude/.clockwork-manifest.json`). A settings or ignore file left with nothing else in it is deleted.
+
+What stays, and is named: the registries (your records; `--include-data` removes them too), any kit file or hook entry you changed since install, `.claude/.state/`, `.claude/.clockwork-backups/` and `.claude/reports/`. Every file the removal changes or deletes is copied first to `.clockwork-removed-<time>/` in the project; delete that folder when you are satisfied. The output ends with the `git add` command for the commit. A project installed before the record of created files (Clockwork 2.5.0 and earlier) keeps `AGENTS.md`, `CLAUDE.md` and `.claude/clockwork.json`; delete them by hand.
