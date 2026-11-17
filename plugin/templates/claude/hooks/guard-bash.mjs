@@ -1407,13 +1407,14 @@ function readStdin(ms = 5000) {
   });
 }
 
-// Hard rule 8 (cross-check B-3, C-12): inside a subagent other than the verifier (agent_type, set by Claude Code in a
-// subagent), refuse a command that closes a task or that names a verdict file (reports/<ID>-verify-<sha7>.md) next to
-// anything that can write. Text match only: a command that builds the name at run time is not seen (AGENTS.md rule 8).
-const VERDICT_NAME = /(?:reports[\\/]|\breport\s+)[A-Z]+-\d+-verify-/i;
+// Hard rule 8 (cross-check B-3, C-12): inside a subagent other than the kit's verifier (agent_id set: see guard-edit's
+// subagentOf), refuse a command that closes a task or that names a verdict file (<ID>-verify-<sha7>.md, in any folder
+// spelling: verify-g5 N-6) next to anything that can write. Text match only: a command that builds the name at run
+// time is not seen (AGENTS.md rule 8).
+const VERDICT_NAME = /(?<![\w-])[A-Z]+-\d+-verify-[0-9a-f]{7,40}\b/i;
 const WRITE_HINT = /[^2&]>|^>|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bdd\b|\bln\b|registry\.mjs|\bsed\s+-i|\bperl\b|\bpython3?\b|\bnode\b|\bruby\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bCopy-Item\b|\bMove-Item\b|\bNew-Item\b/i;
 export function verdictCommand(command, agentType) {
-  if (!agentType || /(?:^|:)verifier$/.test(agentType)) return null;
+  if (!agentType || /^(?:clockwork-sessions:)?verifier$/.test(agentType)) return null;
   if (/registry\.mjs\b[\s\S]*\bstatus\b[\s\S]*✅/.test(command)) return `Blocked: only the main session closes a task, after the verifier's PASS; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
   if (VERDICT_NAME.test(command) && WRITE_HINT.test(command)) return `Blocked: this command names a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task, next to something that can write it. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Read it with the Read tool if you need its findings.`;
   return null;
@@ -1457,7 +1458,7 @@ async function main() {
   const off = configOffloaded(cfg);
   if (broken) result.warnings.unshift(`${broken.file} is not valid JSON (${broken.why}): checked with the built-in defaults (registry folder .claude, default production patterns); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
-  const v = verdictCommand(command, typeof input.agent_type === 'string' ? input.agent_type : '');
+  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '');
   if (v) result.findings.unshift({ deny: v });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);
