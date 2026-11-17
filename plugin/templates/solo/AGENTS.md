@@ -25,7 +25,7 @@ Tool-neutral project rules. Solo mode: no client; the user owns the project and 
 12. Ending with work in flight: write the handover (`handover` skill), then tell peers your claim is released.
 
 ## Parallel sessions
-- Name each session `<project>-<role>`. One worktree per code-editing session; `.worktreeinclude` copies env files into it.
+- Name each session `<project>-<role>`. One worktree per code-editing session; `.worktreeinclude` copies kit files in; env files only by opt-in.
 - The CLAIM message (re-send when anything changes):
   `CLAIM <session> · branch <b> · worktree <path> · IDs <T-…> · files: <exact paths> · until <condition>`
 - Name files, not intentions. A shared stylesheet or component has one owner session; ask it.

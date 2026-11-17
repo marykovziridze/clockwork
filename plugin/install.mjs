@@ -2,7 +2,7 @@
 // Clockwork installer — seeds or upgrades a project from templates/ (CONTRACT §1, §3, §4).
 // Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"]
 //        [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable]
-//        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]
+//        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]
 //        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this Mac)
 //        node install.mjs <projectDir> --remove [--include-data] [--yes]   (takes Clockwork out of a project)
 // Default is a DRY RUN: prints the plan, writes nothing. Exit 0 ok · 1 refused / conflicts left · 2 crashed.
@@ -21,8 +21,13 @@ const AGENT_MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
 // version (same path below templates/) plus solo-only files (registries/DECISIONS.md); these are never installed solo.
 const SOLO_SKIP = new Set(['registries/CLIENT.md', 'registries/MEETING-LOG.md', 'registries/APPROVAL-QUEUE.md', 'claude/skills/pre-send/SKILL.md']);
 const GITIGNORE = ['.claude/.state/', '.claude/worktrees/', '.claude/.clockwork-backups/', 'PM/.scratch/'];
+// --worktree-env (kept as "worktreeEnv": true in clockwork.json): the only way env files reach .worktreeinclude, which
+// copies them into every worktree Claude Code makes, subagent and overnight ones included (decision D13, cross-check
+// B-4, E-10, F-14). .env.local is the local-development file; .env.production and the rest stay out even then.
+const WORKTREE_ENV = ['.env', '.env.local'];
+const LEGACY_ENV = ['.env', '.env.*']; // what kits up to 2.5.0 put in every project's .worktreeinclude
 const MANIFEST = '.claude/.clockwork-manifest.json';
-const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
+const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
 
@@ -32,8 +37,8 @@ const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const fail = (msg, code = 1) => { console.log(`ERR ${msg}`); process.exit(code); };
 
 function parseArgs(argv) {
-  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, remove: false, yes: false, includeData: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
-  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex', '--remove': 'remove', '--yes': 'yes', '--include-data': 'includeData' };
+  const o = { apply: false, adopt: false, allowSynced: false, forceManaged: false, globalSkill: false, codex: false, worktreeEnv: false, remove: false, yes: false, includeData: false, dir: null, stack: null, project: null, registryDir: null, siteDir: null, mode: null, agentModel: null };
+  const flags = { '--apply': 'apply', '--adopt': 'adopt', '--allow-synced': 'allowSynced', '--force-managed': 'forceManaged', '--global-skill': 'globalSkill', '--codex': 'codex', '--worktree-env': 'worktreeEnv', '--remove': 'remove', '--yes': 'yes', '--include-data': 'includeData' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (flags[a]) o[flags[a]] = true;
@@ -47,13 +52,13 @@ function parseArgs(argv) {
     else o.dir = a;
   }
   if (o.globalSkill) {
-    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'remove', 'yes', 'includeData', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
+    const extra = o.dir ? `a project directory (${o.dir})` : ['adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'remove', 'yes', 'includeData', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`).join(', ');
     if (extra) fail(`--global-skill takes only --apply, not ${extra}. ${USAGE}`);
     return o;
   }
   if (!o.dir) fail(`no project directory given. ${USAGE}`);
   if (o.remove) {
-    const extra = ['apply', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+    const extra = ['apply', 'adopt', 'allowSynced', 'forceManaged', 'codex', 'worktreeEnv', 'stack', 'project', 'registryDir', 'siteDir', 'mode', 'agentModel'].filter((k) => o[k]).map((k) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
     if (extra.length) fail(`--remove takes only --include-data and --yes, not ${extra.join(', ')} (--yes, not --apply, carries out a removal). ${USAGE}`);
     return o;
   }
@@ -426,6 +431,8 @@ function main() {
   const agentModel = cfg ? cfg.agentModel || null : o.agentModel || null;
   if (agentModel && !AGENT_MODELS.includes(agentModel)) fail(`agentModel "${agentModel}" in clockwork.json is not one of ${AGENT_MODELS.join('|')}; edit it by hand`);
   if (o.agentModel && cfg && agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} ignored: clockwork.json is project-owned and says ${agentModel || 'nothing (kit pins)'}. Set "agentModel" there by hand, then re-run`);
+  const worktreeEnv = cfg ? cfg.worktreeEnv === true : o.worktreeEnv;
+  if (o.worktreeEnv && cfg && cfg.worktreeEnv !== true) notices.push('--worktree-env ignored: clockwork.json is project-owned. Set "worktreeEnv": true there by hand, then re-run, to have .env and .env.local copied into every worktree');
   if (o.stack && cfg?.stack && o.stack !== cfg.stack) notices.push(`--stack ${o.stack} differs from clockwork.json (${cfg.stack}); clockwork.json is project-owned and is not changed — edit "stack" there by hand`);
 
   let manifest = null;
@@ -451,6 +458,7 @@ function main() {
       if (j.sizeBudgets) { delete j.sizeBudgets['CLIENT.md']; delete j.sizeBudgets['MEETING-LOG.md']; j.sizeBudgets['DECISIONS.md'] = { warn: 120000, error: 300000 }; }
     }
     if (agentModel) j.agentModel = agentModel;
+    if (worktreeEnv) j.worktreeEnv = true;
     if (o.registryDir) j.registryDir = registryDir;
     if (o.siteDir) j.siteDir = o.siteDir.replace(/\/+$/, '') || '.';
     if (j.overnight) j.overnight.sessionName = `${project.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-overnight`;
@@ -530,6 +538,12 @@ function main() {
       if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
+      if (worktreeEnv) buf = Buffer.from(`${buf.toString('utf8').replace(/\n?$/, '\n')}# Env files, by opt-in (--worktree-env, D13)\n${WORKTREE_ENV.join('\n')}\n`);
+      else if (present) {
+        const have = new Set(fs.readFileSync(d, 'utf8').split(/\r?\n/).map((l) => l.trim()));
+        const env = LEGACY_ENV.filter((l) => have.has(l));
+        if (env.length) notices.push(`.worktreeinclude still has ${env.join(' and ')}: Claude Code copies those env files (.env.production too, through .env.*) into every worktree it makes, subagent and overnight sessions included. Clockwork no longer adds them (decision D13). To stop it, delete those lines from .worktreeinclude; to keep them on purpose, set "worktreeEnv": true in .claude/clockwork.json and this note stops`);
+      }
       if (!present) { plan.push({ action: 'create', dest: c.dest, write: buf, lines: buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()) }); continue; }
       const cur = fs.readFileSync(d, 'utf8');
       const miss = linesMerge(cur, buf.toString('utf8').split(/\r?\n/));
