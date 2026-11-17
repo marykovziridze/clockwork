@@ -147,6 +147,21 @@ const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'objec
 const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 const matcherOf = (g) => g?.matcher ?? '';
 // Was (matcher, handler) for this event and script ever a kit default?
+// hook-history.json next to the templates (verify-g1 N14): missing is a visible warning (every kit entry an earlier
+// version wrote then counts as the user's own and is kept); there but unreadable is an error, before anything is written.
+function loadHookHistory(TPL) {
+  const f = path.join(path.dirname(TPL), 'hook-history.json');
+  if (!exists(f)) {
+    console.log(`WARN  hook-history.json not found next to the kit's templates (${f}): every kit hook entry an earlier version wrote counts as your own and is kept, not updated. Reinstall or update the kit to get the file back`);
+    return {};
+  }
+  let h;
+  try { h = readJson(f); } catch (e) { fail(`${f}: hook-history.json is not valid JSON (${e.message}); nothing was changed. Reinstall or update the kit`); }
+  if (!h || typeof h !== 'object' || Array.isArray(h)) fail(`${f}: hook-history.json is not a JSON object; nothing was changed. Reinstall or update the kit`);
+  return h;
+}
+// Was this handler (any matcher) ever a kit default for this event and script?
+const pastHandler = (history, ev, h) => history.some((entry) => (entry.hooks?.[ev] || []).some((g) => (g.hooks || []).some((x) => script(x) === script(h) && same(x, h))));
 const pastDefault = (history, ev, matcher, h) => history.some((entry) => (entry.hooks?.[ev] || []).some((g) => matcherOf(g) === matcher
   && (g.hooks || []).some((x) => script(x) === script(h) && same(x, h))));
 function mergeSettings(cur, tpl, history = []) {
@@ -178,20 +193,37 @@ function mergeSettings(cur, tpl, history = []) {
         if (have.some(({ grp, x }) => same(x, h) && matcherOf(grp) === matcherOf(g))) continue;
         const name = script(h);
         if (!name) { if (!have.some(({ x }) => x.command === h.command)) { place(ev, g, h); added.push(`${ev} ${h.command}`); } continue; }
-        const mine = have.find(({ x }) => script(x) === name);
-        if (!mine) { place(ev, g, h); added.push(`${ev} ${name}`); continue; }
-        if (!pastDefault(history, ev, matcherOf(mine.grp), mine.x)) {
-          differs.push(`${ev} runs ${name} with your own settings — kept yours; kit uses: matcher ${JSON.stringify(g.matcher ?? '(none)')}, ${JSON.stringify(h)}`);
-          continue;
+        // Every place this script is wired (verify-g1 N13: a script wired twice was updated once and then ran twice).
+        const all = have.filter(({ x }) => script(x) === name);
+        if (!all.length) { place(ev, g, h); added.push(`${ev} ${name}`); continue; }
+        const isCur = ({ grp, x }) => same(x, h) && matcherOf(grp) === matcherOf(g);
+        const olds = all.filter((m) => !isCur(m) && pastDefault(history, ev, matcherOf(m.grp), m.x));
+        // A kit handler (current or earlier default) under a matcher the kit never used: the user wired it a second time.
+        // Its handler is brought up to date, its matcher kept, and the double run named.
+        const extra = all.filter((m) => !isCur(m) && !olds.includes(m) && (same(m.x, h) || pastHandler(history, ev, m.x)));
+        const users = all.filter((m) => !isCur(m) && !olds.includes(m) && !extra.includes(m));
+        for (const m of extra) {
+          if (!same(m.x, h)) { m.grp.hooks[m.grp.hooks.indexOf(m.x)] = structuredClone(h); if (!updated.includes(`${ev} ${name}`)) updated.push(`${ev} ${name}`); }
+          differs.push(`${ev} runs ${name} a second time under your matcher ${JSON.stringify(matcherOf(m.grp) || '(none)')} (kit: ${JSON.stringify(g.matcher ?? '(none)')}), so it runs twice where both match; its handler was brought up to date. Remove one group if that is not on purpose`);
         }
-        if (matcherOf(mine.grp) === matcherOf(g) || mine.grp.hooks.length === 1) {
-          mine.grp.hooks[mine.i] = structuredClone(h);
-          if (g.matcher === undefined) delete mine.grp.matcher; else mine.grp.matcher = g.matcher;
-        } else { // the group also holds the user's own handlers: leave them, move the kit's to the new matcher
-          mine.grp.hooks.splice(mine.i, 1);
-          place(ev, g, h);
-        }
-        updated.push(`${ev} ${name}`);
+        for (const m of users) differs.push(`${ev} runs ${name} with your own settings — kept yours; kit uses: matcher ${JSON.stringify(g.matcher ?? '(none)')}, ${JSON.stringify(h)}`);
+        if (!olds.length) continue;
+        // The first old kit default becomes the current one (in place when it can be), unless the script already runs
+        // as the current default or as the user's own; every other old copy goes.
+        const keepOne = !all.some(isCur) && !users.length; // (an extra copy under the user's matcher does not replace the kit's)
+        const emptied = new Set();
+        olds.forEach((m, k) => {
+          if (k === 0 && keepOne && (matcherOf(m.grp) === matcherOf(g) || m.grp.hooks.length === 1)) {
+            m.grp.hooks[m.grp.hooks.indexOf(m.x)] = structuredClone(h);
+            if (g.matcher === undefined) delete m.grp.matcher; else m.grp.matcher = g.matcher;
+            return;
+          }
+          m.grp.hooks.splice(m.grp.hooks.indexOf(m.x), 1); // the group may also hold the user's own handlers: they stay
+          if (!m.grp.hooks.length) emptied.add(m.grp);
+          if (k === 0 && keepOne) place(ev, g, h);
+        });
+        out.hooks[ev] = out.hooks[ev].filter((grp) => !emptied.has(grp)); // a group this left empty goes
+        if (!updated.includes(`${ev} ${name}`)) updated.push(`${ev} ${name}`);
       }
     }
   }
@@ -219,11 +251,10 @@ function removeKit(o) {
   const dir = path.resolve(o.dir);
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail(`project directory does not exist: ${dir}`);
   const P = (rel) => path.join(dir, rel);
+  const history = loadHookHistory(TPL);
   if (!exists(P(MANIFEST))) fail(`${MANIFEST} not found in ${dir}: without it nothing tells kit files from the project's own, so nothing was removed. If Clockwork was installed here, remove .claude/hooks/, .claude/tools/ and the Clockwork entries in .claude/settings.json by hand`);
   let manifest;
   try { manifest = readJson(P(MANIFEST)); if (!manifest.files) throw new Error('no "files" key'); } catch (e) { fail(`${MANIFEST} is unreadable (${e.message}); nothing removed`); }
-  let history = {};
-  try { history = readJson(path.join(path.dirname(TPL), 'hook-history.json')); } catch { /* none: only the current template counts */ }
   const tplOf = (rel) => { try { return readJson(path.join(TPL, rel)); } catch { return {}; } };
   const plan = []; // { action: remove|keep|edit, dest, note, write? }
   const hashNow = (rel) => textHash(fs.readFileSync(P(rel)));
@@ -449,8 +480,7 @@ function main() {
   if (!version) { try { version = readJson(path.join(TPL, 'clockwork.json')).clockworkVersion || ''; } catch { /* none */ } }
   version ||= 'unknown';
   // Every hook wiring the kit has shipped (kit root, next to VERSION); missing = no earlier defaults known.
-  let hookHistory = {};
-  try { hookHistory = readJson(path.join(path.dirname(TPL), 'hook-history.json')); } catch { /* none: entries are only added */ }
+  const hookHistory = loadHookHistory(TPL);
 
   // The config this install uses: the project's own clockwork.json, else the template filled in below.
   const fillCfg = (j) => {

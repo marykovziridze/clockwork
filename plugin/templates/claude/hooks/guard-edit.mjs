@@ -275,6 +275,7 @@ async function main() {
   if (got.why) return warn(`could not read the hook input (${got.why})`);
   let input;
   try { input = JSON.parse(got.raw || '{}'); } catch { return warn('the hook input was not JSON'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return warn('the hook input was not a JSON object');
   const ti = input?.tool_input || {};
   let targets;
   if (input?.tool_name === 'apply_patch') {
@@ -286,7 +287,9 @@ async function main() {
     targets = [{ file, added: input.tool_name === 'Write' }];
   }
   const overnight = process.env.OVERNIGHT === '1';
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+  // verify-g1 N16: a cwd that is not text is not used (path.join would throw: exit 1, neither allow nor deny).
+  const inCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || inCwd;
   let registryDir = '.claude';
   let broken = null;
   try {
@@ -296,20 +299,23 @@ async function main() {
       let text = null;
       try { text = fs.readFileSync(cfgFile, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') broken = `${cfgFile} could not be read (${e.code || e.message})`; }
       if (text !== null) {
-        try { registryDir = JSON.parse(text).registryDir || '.claude'; } catch (e) { broken = `${cfgFile} is not valid JSON (${e.message})`; }
+        let j;
+        try { j = JSON.parse(text); } catch (e) { broken = `${cfgFile} is not valid JSON (${e.message})`; }
+        if (!broken && (!j || typeof j !== 'object' || Array.isArray(j))) broken = `${cfgFile} is not a JSON object`; // [] as well (N16)
+        else if (!broken) registryDir = typeof j.registryDir === 'string' && j.registryDir ? j.registryDir : '.claude';
       }
     }
   } catch (e) { return warn(`internal error (${e && e.message})`); }
   if (broken && overnight) return deny(`Blocked during an overnight run: ${broken}, so this project's rules cannot be read and no edit can be cleared. Overnight nobody can fix it, so every edit is blocked. Stop the run; the user fixes the file and starts the night again.`);
   if (broken) note(`${broken}: this edit was checked with the defaults (registry folder .claude); fix the file. Overnight every edit is blocked until it is fixed`);
   if (overnight) {
-    const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(input.cwd || process.cwd(), t.file))).find(isGuardFile);
+    const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(inCwd, t.file))).find(isGuardFile);
     if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);
   }
   const allRules = [];
   for (const t of targets) {
     let hit = null, held = [], regFile = false, rules = [], wtCopy = null;
-    const abs = path.isAbsolute(t.file) ? t.file : path.join(input.cwd || process.cwd(), t.file);
+    const abs = path.isAbsolute(t.file) ? t.file : path.join(inCwd, t.file);
     try {
       held = await heldByOthers(abs, input.session_id || '');
       hit = mainCheckoutEdit(abs, registryDir);
@@ -352,4 +358,5 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();
+// Any error main() did not catch is a warning by day and a deny overnight, never exit 1 (verify-g1 N16).
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main().catch((e) => warn(`internal error (${e && e.message})`));

@@ -91,10 +91,12 @@ describe('guard-bash protocol', () => {
       assert.equal(r.code, 0); assert.equal(r.stdout, '');
     }
   });
-  test('JSON null / array / number on stdin is treated as empty input: silent exit 0 (no crash)', () => {
+  // verify-g1 N16: these used to pass silently (overnight too); now they are named by day (and denied overnight:
+  // test/fail-closed.test.mjs).
+  test('JSON null / array / number on stdin is not hook input: a visible fail-open by day, never a crash', () => {
     for (const raw of ['null', '[]', '42', '"x"']) {
       const r = runHook(GUARD, null, { env: CLEAN_ENV, rawInput: raw });
-      assert.equal(r.code, 0, raw); assert.equal(r.stdout, '', raw);
+      assert.equal(r.code, 0, raw); assert.match(r.json.systemMessage, /not a JSON object.*NOT checked/, raw);
     }
   });
   test('unreadable stdin fails OPEN with a visible warning (systemMessage), never a crash', () => {
