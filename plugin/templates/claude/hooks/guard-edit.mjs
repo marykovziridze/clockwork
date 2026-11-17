@@ -172,7 +172,8 @@ export function rulesFor(rel, rulesDir, skipped = []) {
   try { names = fs.readdirSync(rulesDir).filter((n) => n.endsWith('.md')); } catch { return out; }
   for (const n of names) {
     if (offloadState(path.join(rulesDir, n)) === 'offloaded') { skipped.push(path.join(rulesDir, n)); continue; }
-    let text; try { text = fs.readFileSync(path.join(rulesDir, n), 'utf8'); } catch { continue; }
+    // CRLF read as LF: a rule file checked out with Windows line endings is still found (cross-check A-13).
+    let text; try { text = fs.readFileSync(path.join(rulesDir, n), 'utf8').replace(/\r\n/g, '\n'); } catch { continue; }
     const fm = /^---\n([\s\S]*?)\n---/.exec(text);
     if (!fm) continue;
     const globs = [...fm[1].matchAll(/^\s*-\s*["']?([^"'\n]+?)["']?\s*$/gm)].map((m) => m[1]);

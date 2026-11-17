@@ -314,6 +314,9 @@ function writeChecked(reg, content, fault = '') {
     throw new Conflict(`${reg.name} changed on disk since it was read (someone wrote it without the lock)`);
   if (fault === 'before') throw new Error(`injected fault before writing ${reg.name}`);
   const tmp = path.join(path.dirname(reg.file), `.${path.basename(reg.file)}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  // Keep the file's own line endings: a registry checked out with CRLF (Windows) stays CRLF instead of ending up with
+  // both kinds after one write (cross-check B-7).
+  if (/\r\n/.test(reg.text || '')) content = content.replace(/\r?\n/g, '\r\n');
   fs.writeFileSync(tmp, content);
   if (now) fs.chmodSync(tmp, now.mode & 0o777);
   fs.renameSync(tmp, reg.file);
@@ -486,7 +489,7 @@ function editStatus(ctx, a, change) {
     live.p.lines[row.line] = newLine;
     writeChecked(live, live.p.lines.join('\n'));
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
-    if (after.length !== 1 || after[0].text !== newLine) throw new Error(`${live.name}: verify after write failed for ${id}`);
+    if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
     return id;
   });
 }
@@ -588,7 +591,7 @@ function cmdCompact(ctx, a) {
     if ((old !== null && !reHist.startsWith(old)) || !reHist.includes(row.text) || plan.moved.some((s) => !reHist.includes(s)))
       throw new Error(`${hname}: verify after write failed (earlier history kept, row and moved text present)`);
     const after = live.p.rows.filter((r) => r.key === row.key && r.full);
-    if (after.length !== 1 || after[0].text !== newLine) throw new Error(`${live.name}: verify after write failed for ${id}`);
+    if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
     const open = plan.moved.filter((s) => LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s));
     if (open.length) say(`NOTICE: ${open.length} moved segment(s) named open work (owed, awaiting, a look …); if any is still open, append it again: ${open.map((s) => `"${s.slice(0, 60)}${chars(s) > 60 ? '…' : ''}"`).join(', ')}`);
     say(`compact ${id}: ${chars(row.text)} → ${chars(newLine)} chars; ${plan.moved.length} segment(s) moved to ${hname}`);
@@ -878,7 +881,9 @@ function cmdLine(ctx, a) {
     const sec = reg.p.sections.find((x) => x.heading === a.section.trim());
     if (!sec) refuse(`section "${a.section}" not found in ${name}; it has: ${reg.p.sections.map((x) => x.heading).join(' / ') || 'none'}`);
     if (a.replace !== undefined) {
-      const at = lines.map((l, i) => (l === a.replace && i > sec.start && i < sec.end ? i : -1)).filter((i) => i >= 0);
+      // A CRLF file's lines end in \r; the user's --replace text never does (cross-check B-7).
+      const want = String(a.replace).replace(/\r$/, '');
+      const at = lines.map((l, i) => (l.replace(/\r$/, '') === want && i > sec.start && i < sec.end ? i : -1)).filter((i) => i >= 0);
       if (at.length !== 1) refuse(`--replace text matches ${at.length} lines in ${a.section} of ${name}; it must match exactly one, copied exactly`);
       lines.splice(at[0], 1, ...text.split('\n'));
     } else {
@@ -893,7 +898,7 @@ function cmdLine(ctx, a) {
     }
     bumpLastUpdated(lines, reg.p.headerEnd);
     writeChecked(reg, lines.join('\n'));
-    if (!reg.text.includes(text)) throw new Error(`${name}: verify after write failed`);
+    if (!reg.text.replace(/\r\n/g, '\n').includes(text)) throw new Error(`${name}: verify after write failed`);
     return `line ${name}`;
   });
 }
