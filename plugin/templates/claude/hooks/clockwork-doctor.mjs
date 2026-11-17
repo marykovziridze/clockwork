@@ -124,7 +124,8 @@ let gitHung = false;
 const HUNG = `git did not answer within ${GIT_MS / 1000} s (iCloud stall or a lock?)`;
 function git(dir, args) {
   if (gitHung) return null;
-  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: GIT_MS });
+  // GIT_OPTIONAL_LOCKS=0: a status on every Stop must not take index.lock from a peer session's git add (B-16).
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: GIT_MS, env: Object.assign({}, process.env, { GIT_OPTIONAL_LOCKS: '0' }) });
   if (r.error?.code === 'ETIMEDOUT' || r.signal) { gitHung = true; return null; }
   return r.status === 0 ? r.stdout.trim() : null;
 }

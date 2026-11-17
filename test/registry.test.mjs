@@ -92,22 +92,29 @@ test('(a) race: 20 parallel mints get 20 unique consecutive IDs, 20 rows, counte
   assert.ok(!fs.existsSync(path.join(root, '.claude', '.state', 'locks', 'registry.lock')), 'lock released');
 });
 
-test('(b) stale lock: dead PID and old mtime are broken with a notice; a live fresh lock is waited on then refused', () => {
+// Fix 23 changed this test (B-9): an old lock whose holder is alive on this machine used to be broken after 60 s.
+test('(b) stale lock: a dead PID, or an old lock from another machine, is broken with a notice; a live holder, fresh or old, is waited on then refused', () => {
   const root = project();
   const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
-  const plant = (pid, ageS = 0) => {
+  const plant = (pid, ageS = 0, host = os.hostname()) => {
     fs.mkdirSync(lock, { recursive: true });
     const o = path.join(lock, 'owner.json');
-    fs.writeFileSync(o, JSON.stringify({ pid, host: os.hostname(), token: `planted-${pid}`, cmd: 'test', since: 'x' }));
+    fs.writeFileSync(o, JSON.stringify({ pid, host, token: `planted-${pid}`, cmd: 'test', since: 'x' }));
     if (ageS) { const t = new Date(Date.now() - ageS * 1000); fs.utimesSync(o, t, t); fs.utimesSync(lock, t, t); }
   };
   const dead = spawnSync(process.execPath, ['-e', '0']).pid;
   plant(dead);
   let r = run(root, ['mint', 'T', '--title', 'after dead holder']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, new RegExp(`broke stale registry lock .*holder PID ${dead} is not running`));
-  plant(process.pid, 120);
+  plant(process.pid, 120, 'another-machine');
   r = run(root, ['mint', 'T', '--title', 'after old lock']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, /broke stale registry lock .*older than 60 s/);
+  plant(process.pid, 120);
+  let held = sha(tasks(root));
+  r = run(root, ['mint', 'T', '--title', 'live old holder'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /^ERR registry lock busy/); assert.doesNotMatch(r.out, /broke/);
+  assert.equal(sha(tasks(root)), held, 'a live holder is never broken, however old its lock');
+  fs.rmSync(lock, { recursive: true });
   plant(process.pid);
   const before = sha(tasks(root));
   r = run(root, ['mint', 'T', '--title', 'blocked'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
