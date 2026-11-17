@@ -231,6 +231,12 @@ const fileClass = (rel) => (/(^|\/)\.clockwork-backups\/conflict-copies\//.test(
 export const SECRET = (rel) => {
   const b = path.posix.basename(rel), lower = b.toLowerCase(), segs = rel.split('/');
   if (/^\.env/i.test(b)) return /\.(example|sample|template)$/i.test(b) ? null : 'env file';
+  // verify-g2 N6: env files without the dot (env.txt, prod.env.json), Python and Docker settings files that hold keys,
+  // and anything in a folder named secrets or credentials (docs about them are still staged).
+  const isDoc = /\.(mdx?|markdown|rst|adoc)$/i.test(b) || /[-_.](example|sample|template|dist)(\.|$)/i.test(b);
+  if (!isDoc && (/^env$/i.test(b) || /^(?:[\w-]+[-_.])?env(?:[-_.][\w-]+)?\.(?:txt|json|ya?ml|sh|ini|cfg|conf|list|properties)$/i.test(b))) return 'env file';
+  if (/^(local_settings|settings_local|secrets?|secret_settings)\.py$/i.test(b) || /^\.secrets\.(toml|ya?ml|json)$/i.test(b) || /^(docker[-_.]?config\.json|\.?dockercfg)$/i.test(b)) return 'may hold credentials';
+  if (!isDoc && segs.slice(0, -1).some((s) => /^\.?(secrets?|credentials?)$/i.test(s))) return 'in a secrets or credentials folder';
   if (/\.env$/i.test(b)) return 'env file';
   if (/\.(pem|key|p12|pfx|keystore|jks|ppk|p8)$/i.test(b) || /^id_(rsa|dsa|ecdsa|ed25519)/.test(b)) return 'key file (a Keynote .key deck lands here too: copy it by hand if needed)';
   if (['.npmrc', '.netrc', '_netrc', '.pypirc', 'auth.json', '.dev.vars', 'wp-config.php', '.git-credentials', '.pgpass', '.htpasswd', 'kubeconfig', '.boto', '.s3cfg'].includes(lower)) return 'may hold credentials';
@@ -592,7 +598,7 @@ export function discover(projectArg) {
   if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);
   // Earlier staging copies stay until the user removes them (F-3): name them on every run.
   const oldCopies = clean(null).copies;
-  if (oldCopies.length) warnings.push(`${oldCopies.length} earlier staging copy(ies) (${kb(oldCopies.reduce((n, c) => n + c.bytes, 0))}) in ${stagingHome()}: onboard.mjs clean lists them, clean --yes removes them`);
+  if (oldCopies.length) warnings.push(`${oldCopies.length} earlier staging copy(ies) or discover temp folder(s) (${kb(oldCopies.reduce((n, c) => n + c.bytes, 0))}) in ${stagingHome()}: onboard.mjs clean lists them, clean --yes removes them`);
   if (live.checked && live.sessions.length) warnings.push(`${live.sessions.length} other Claude session(s) are live in the project: files will keep changing while onboarding runs (then: rebase before apply)`);
   if (recent.length) warnings.push(`${recent.length} file(s) changed in the last hour (newest: ${recent.slice(0, 3).map((f) => f.rel).join(', ')})`);
   if (registryFolders.length > 1) warnings.push(`registries sit in ${registryFolders.length} folders (${registryFolders.map((x) => `${x.dir}: ${x.files.join(', ')}`).join(' · ')}); registry.mjs reaches only one — the plan must ask which`);
@@ -702,6 +708,7 @@ export function stage(projectArg, toArg, { yes = false, discoverFile = null } = 
   try {
     const m = stageInto(root, destReal);
     if (discoverFile) carryDiscover(discoverFile, destReal);
+    if (toArg) track('staging', destReal);
     return m;
   } catch (e) {
     // Only a folder this call created (or found empty) is removed: nothing half-made is left looking usable.
@@ -712,15 +719,19 @@ export function stage(projectArg, toArg, { yes = false, discoverFile = null } = 
 // What stage --yes would copy, without copying: the target, the size, and every class of file it leaves out.
 function stagePlan(root, destReal) {
   const w = walk(root, 'stage');
-  const plan = { plan: true, project: root, staging: destReal, files: 0, bytes: 0, excluded: { secrets: [], big: [], offloaded: [], folders: w.skipped }, gitRepos: w.gitEntries.length };
+  const plan = { plan: true, project: root, staging: destReal, files: 0, bytes: 0, diskBytes: 0, excluded: { secrets: [], big: [], offloaded: [], folders: w.skipped }, gitRepos: w.gitEntries.length };
   for (const f of w.files) {
     const secret = SECRET(f.rel);
     if (secret) plan.excluded.secrets.push({ path: f.rel, why: secret });
     else if (f.link) continue;
     else if (f.size > BIG) plan.excluded.big.push({ path: f.rel, bytes: f.size });
     else if (f.offloaded) plan.excluded.offloaded.push({ path: f.rel, bytes: f.size });
-    else { plan.files++; plan.bytes += f.size; }
+    else { plan.files++; plan.bytes += f.size; plan.diskBytes += 2 * Math.ceil(f.size / 4096) * 4096; }
   }
+  // verify-g2 N12: on disk, staging holds every file twice (the working copy and the read-only before-copy, an APFS
+  // clone only where the disk supports it), each in whole 4 KB blocks, plus an empty repository per git repo (about
+  // 100 KB, git's sample hooks). Announced as "about".
+  plan.diskBytes += plan.gitRepos * 100 * 1024;
   return plan;
 }
 // discover --save wrote its JSON into a temp folder of its own; stage moves it into the staging work folder.
@@ -817,6 +828,17 @@ function stageInto(root, destReal) {
 }
 
 // ── clean ────────────────────────────────────────────────────────────────────
+// verify-g2 N13: two leftovers outside the staging home are tracked in <home>/.clean-list.json for clean to find: a
+// copy made with --to, and the temp folder discover --save made (it stays when the user says no to staging).
+const trackFile = () => path.join(stagingHome(), '.clean-list.json');
+const readTracked = () => { try { const a = JSON.parse(readText(trackFile())); return Array.isArray(a) ? a.filter((x) => x && typeof x.path === 'string' && ['staging', 'discover'].includes(x.kind)) : []; } catch { return []; } };
+function track(kind, d) {
+  const list = readTracked();
+  if (list.some((x) => x.path === d)) return;
+  fs.mkdirSync(stagingHome(), { recursive: true });
+  writeAtomic(trackFile(), JSON.stringify([...list, { kind, path: d }], null, 1) + '\n');
+}
+const isDiscoverTemp = (d) => { try { return fs.lstatSync(d).isDirectory() && /^clockwork-discover-/.test(path.basename(d)) && fs.readdirSync(d).every((f) => f === 'discover.json'); } catch { return false; } };
 // Cross-check F-3: staging copies were never deleted. clean lists every staging copy in the staging home (or the one
 // named) with its size; with --yes it removes them. Only a folder holding a staging manifest written by stage, whose
 // recorded path is that folder, is ever touched.
@@ -830,9 +852,12 @@ export function clean(target, { yes = false } = {}) {
     dirs = [d];
   } else {
     try { dirs = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(base, e.name)).filter(isCopy); } catch { dirs = []; }
+    for (const t of readTracked().filter((x) => x.kind === 'staging')) { const r = exists(t.path) ? real(t.path) : null; if (r && isCopy(r) && !dirs.some((x) => fold(x) === fold(r))) dirs.push(r); }
   }
-  const copies = dirs.map((d) => ({ path: d, project: isCopy(d).project, createdAt: isCopy(d).createdAt, bytes: dirBytes(d) }));
-  if (yes) for (const c of copies) { chmodTree(c.path); fs.rmSync(c.path, { recursive: true, force: true }); c.removed = !exists(c.path); }
+  const copies = dirs.map((d) => ({ path: d, kind: 'staging', project: isCopy(d).project, createdAt: isCopy(d).createdAt, bytes: dirBytes(d) }));
+  if (!target) for (const t of readTracked().filter((x) => x.kind === 'discover' && isDiscoverTemp(x.path))) copies.push({ path: t.path, kind: 'discover', project: null, createdAt: fs.statSync(t.path).mtime.toISOString(), bytes: dirBytes(t.path) });
+  if (yes) for (const c of copies) { if (c.kind === 'staging') chmodTree(c.path); fs.rmSync(c.path, { recursive: true, force: true }); c.removed = !exists(c.path); }
+  if (yes && !target) { const all = readTracked(), left = all.filter((x) => exists(x.path)); if (left.length !== all.length) try { writeAtomic(trackFile(), JSON.stringify(left, null, 1) + '\n'); } catch { /* listed again next time */ } }
   return { base, copies, removed: yes };
 }
 // The before-copy is read-only; a read-only file blocks removal on Windows, so everything is made writable first.
@@ -1866,6 +1891,7 @@ function main(argv) {
       if (a.save) {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-discover-'));
         saved = path.join(dir, 'discover.json');
+        try { track('discover', dir); } catch { /* clean will not list it; stage --discover still removes it */ }
         writeAtomic(saved, JSON.stringify(d, null, 1) + '\n');
       }
       if (a.json) json(d); else out(printDiscover(d));
@@ -1878,13 +1904,13 @@ function main(argv) {
       if (m.plan) {
         if (a.json) json(m);
         else {
-          out(`Would copy ${m.files} files (${kb(m.bytes)}) from ${m.project}`);
+          out(`Would copy ${m.files} files (${kb(m.bytes)}) from ${m.project}: about ${kb(m.diskBytes)} on disk, with the read-only before-copy`);
           out(`  to ${m.staging}`);
           if (m.excluded.secrets.length) out(`  left out as possible secrets (${m.excluded.secrets.length}): ${m.excluded.secrets.slice(0, 12).map((x) => x.path).join(', ')}${m.excluded.secrets.length > 12 ? ' …' : ''}`);
           if (m.excluded.big.length) out(`  left out, over 5 MB: ${m.excluded.big.length} file(s)`);
           if (m.gitRepos) out(`  git history is not copied: staging gets an empty repository in its place`);
         }
-        return `plan only, nothing copied: ${m.files} files, ${kb(m.bytes)} → ${m.staging}. Tell the user where and how big; on their yes, run stage again with --yes`;
+        return `plan only, nothing copied: ${m.files} files, ${kb(m.bytes)}, about ${kb(m.diskBytes)} on disk → ${m.staging}. Tell the user where and how big; on their yes, run stage again with --yes`;
       }
       if (a.json) json({ ...m, files: undefined });
       else {
@@ -1906,7 +1932,7 @@ function main(argv) {
       if (a.json) json(r);
       else {
         if (!r.copies.length) out(`no staging copies in ${r.base}`);
-        for (const c of r.copies) out(`  ${r.removed ? (c.removed ? 'removed' : 'NOT removed') : 'copy'}  ${c.path}  ${kb(c.bytes)}  of ${c.project}  made ${c.createdAt}`);
+        for (const c of r.copies) out(`  ${r.removed ? (c.removed ? 'removed' : 'NOT removed') : c.kind === 'discover' ? 'temp' : 'copy'}  ${c.path}  ${kb(c.bytes)}  ${c.kind === 'discover' ? 'discover --save output, never staged' : `of ${c.project}`}  made ${c.createdAt}`);
       }
       const total = kb(r.copies.reduce((n, c) => n + c.bytes, 0));
       if (r.removed && r.copies.some((c) => !c.removed)) refuse(`${r.copies.filter((c) => !c.removed).length} staging copy(ies) could not be removed; see above`);

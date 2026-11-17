@@ -729,3 +729,39 @@ test('N4, N5: discover says "behind" only for an older project; a newer one is "
   assert.deepEqual([d.clockwork.behind, d.clockwork.ahead], [true, false], '2.9.0 is behind 2.10.0 (not a string comparison)');
   assert.ok(d.warnings.some((w) => /Offer the upgrade first/.test(w)));
 });
+
+// ── verify-g2 N6, N12, N13: wider secret skip, honest size, clean knows every leftover ────────────────────────────
+test('N6: SECRET skips secrets/ and credentials/ folders, env files without the dot, Python and Docker settings; docs stay', () => {
+  for (const s of ['secrets/values.yaml', 'deploy/secrets/prod.json', '.credentials/app.toml', 'env.txt', 'env', 'config/prod.env.json', 'env-staging.yaml', 'local_settings.py', 'app/settings_local.py', 'secrets.py', '.secrets.toml', 'docker-config.json', '.dockercfg'])
+    assert.ok(SECRET(s), `${s} is a secret`);
+  for (const d of ['secrets/README.md', 'docs/env.md', 'environment.yml', 'src/env.ts', 'src/settings.py', 'docs/secrets.md', 'config/env.example.json', 'src/secretsPanel.tsx'])
+    assert.equal(SECRET(d), null, `${d} is not a secret`);
+});
+
+test('N12: the stage plan announces about what staging takes on disk (the files twice, in whole blocks)', () => {
+  const p = repo(put(dir('Size proj'), { 'README.md': '# s\n', ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`docs/n${i}.md`, 'x'.repeat(1000)])) }));
+  const to = stagingPath();
+  const plan = run(['stage', p, '--to', to, '--json']);
+  assert.ok(plan.json.diskBytes >= 2 * plan.json.bytes, 'counts the before-copy');
+  assert.match(run(['stage', p, '--to', to]).out, /Would copy 21 files \(.*\) from .*: about .* on disk, with the read-only before-copy/);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  const du = Number(execFileSync('du', ['-sk', to], { encoding: 'utf8' }).split(/\s/)[0]) * 1024;
+  assert.ok(du <= plan.json.diskBytes * 1.5 && du >= plan.json.diskBytes / 3, `announced ${plan.json.diskBytes}, du ${du}`);
+});
+
+test('N13: clean lists and removes a copy made with --to and a discover --save folder that was never staged', () => {
+  const home = dir('clean home 2');
+  const env = { CLOCKWORK_ONBOARD_HOME: home };
+  const p = put(dir('Clean to proj'), { 'README.md': '# c\n' });
+  const to = stagingPath();
+  assert.equal(run(['stage', '--yes', p, '--to', to], env).code, 0);
+  const saved = /^OK saved (.+?) · /.exec(run(['discover', p, '--save'], env).last)?.[1];
+  assert.ok(saved && fs.existsSync(saved));
+  const list = run(['clean'], env);
+  assert.match(list.out, new RegExp(`copy  ${to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(list.out, /temp  .*clockwork-discover-.*discover --save output, never staged/);
+  const rm = run(['clean', '--yes'], env);
+  assert.equal(rm.code, 0, rm.out);
+  assert.ok(!fs.existsSync(to) && !fs.existsSync(path.dirname(saved)), 'both gone');
+  assert.match(run(['clean'], env).out, /no staging copies/);
+});
