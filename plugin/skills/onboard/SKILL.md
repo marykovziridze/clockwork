@@ -44,7 +44,7 @@ This copies nothing. Tell the user in two lines where the copy will go, how big 
 KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}"
 node "$KIT/onboard/onboard.mjs" stage "<project>" --discover "<discover>" --yes
 ```
-`<staging>` is the path in the last line (`OK staged <path>`). Secrets are never copied, on purpose.
+`<staging>` is the path in the last line (`OK staged <path>`). Files named like secrets are not copied; a secret inside another file is.
 
 ## 3. Give the workflow access
 The workflow's agents write in staging and read the kit, both outside this folder. Unless the session has both (`--add-dir`), ask the user to type these two lines and wait:
