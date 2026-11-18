@@ -41,6 +41,8 @@ function run(args, env = {}) {
 }
 function allFiles(root) { const out = []; const st = ['']; while (st.length) { const r = st.pop(); for (const e of fs.readdirSync(path.join(root, r), { withFileTypes: true })) { const x = path.join(r, e.name); if (e.isDirectory()) st.push(x); else if (e.isFile()) out.push(x); } } return out; }
 function treeHash(root) { return sha(allFiles(root).sort().map((r) => `${r}:${sha(fs.readFileSync(path.join(root, r)))}`).join('\n')); }
+// Fix 19: apply re-runs compare against the census of the fresh copy (skill step 4), so every apply fixture keeps one.
+const prep = (to) => assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-before.json')]).code, 0);
 const approve = (to) => fs.writeFileSync(path.join(to, 'ONBOARDING-PLAN.md'), '---\napproved: true\n---\n# Onboarding plan\n');
 const repo = (root) => { git(root, 'init', '-q', '-b', 'main'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'init'); return root; };
 
@@ -130,6 +132,7 @@ test('stage: a symlink into the project is re-pointed inside staging; one pointi
   assert.equal(read(pr, 'README.md'), '# l\n');
   assert.equal(fs.statSync(path.join(pr, 'README.md')).mode & 0o222, 0, 'before-copy files are read-only');
   fs.writeFileSync(path.join(to, 'theme-src', 'style.md'), 'real style\n'); // undo the probe edit
+  prep(to);
   approve(to);
   const a = run(['apply', to, p, '--yes', '--json']);
   assert.equal(a.code, 0, a.out + a.err);
@@ -306,7 +309,8 @@ test('apply: a failure half-way leaves a marker, restore commands and a way to f
   const p = put(dir('Half proj'), { 'CLAUDE.md': '# Rules\n', 'docs/a.md': 'old a\n' });
   const to = stagingPath();
   assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
-  put(to, { 'AGENTS.md': '# Agents\n', 'CLAUDE.md': '@AGENTS.md\n', 'docs/a.md': 'new a\n' });
+  prep(to);
+  put(to, { 'AGENTS.md': '# Rules\n', 'CLAUDE.md': '@AGENTS.md\n', 'docs/a.md': 'old a\nnew a\n' }); // moved, not lost (apply re-runs compare)
   approve(to);
   fs.chmodSync(path.join(p, 'docs'), 0o555);
   const r = run(['apply', to, p, '--yes']);
@@ -323,7 +327,7 @@ test('apply: a failure half-way leaves a marker, restore commands and a way to f
   fs.chmodSync(path.join(p, 'docs'), 0o755);
   const res = run(['apply', to, p, '--yes', '--resume']);
   assert.equal(res.code, 0, res.out + res.err);
-  assert.equal(read(p, 'docs/a.md'), 'new a\n');
+  assert.equal(read(p, 'docs/a.md'), 'old a\nnew a\n');
   assert.ok(!fs.existsSync(path.join(bdir, 'APPLYING.json')), 'marker removed when every write is done');
   assert.match(read(bdir, 'SHA256SUMS'), /  docs\/a\.md\n/);
   assert.equal(read(bdir, 'docs/a.md'), 'old a\n', 'the backup is the pre-apply file');
@@ -346,6 +350,7 @@ test('apply: every doctor ERROR line is shown and the full report is kept with t
   const p = put(dir('Doc proj'), { 'CLAUDE.md': '# Rules\n' });
   const to = stagingPath();
   assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  prep(to);
   fs.mkdirSync(path.join(to, '.claude', 'hooks'), { recursive: true });
   fs.copyFileSync(path.join(KIT, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs'), path.join(to, '.claude', 'hooks', 'clockwork-doctor.mjs'));
   fs.mkdirSync(path.join(to, '.claude', 'tools'), { recursive: true }); // the doctor reads rows with registry.mjs, installed next to it

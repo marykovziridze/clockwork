@@ -32,7 +32,7 @@ export function pluginSkill(src, v = version) {
     .replace(/\/clockwork-(onboard|upgrade)\b/g, '/clockwork-sessions:$1')
     .replaceAll(SKILL_VERSION_MARK, v)
     // The plugin skill's folder holds only SKILL.md: the files beside onboard/SKILL.md are in the kit's onboard/ (E-16).
-    .replace(/(?<![/\w])(mapping\.md|plan-template\.md)/g, '${CLAUDE_PLUGIN_ROOT}/onboard/$1')
+    .replace(/(?<![/\w])(mapping\.md|plan-template\.md|slow-path\.md)/g, '${CLAUDE_PLUGIN_ROOT}/onboard/$1')
     .replace('else `/path/to/clockwork` (`install.mjs --global-skill` writes the real kit path there)', 'else this plugin\'s folder, `${CLAUDE_PLUGIN_ROOT}`')
     // verify-g2 N15: in the plugin, skill and kit ship together; a mismatch means $CLOCKWORK_KIT names another kit.
     .replace('If not, the skill and its kit differ: stop; they run `node "$KIT/install.mjs" --global-skill --apply`.', 'If not, $CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin (`claude plugin update clockwork-sessions@clockwork`).')

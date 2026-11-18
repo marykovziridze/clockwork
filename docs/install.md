@@ -13,7 +13,7 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | Existing project | "Bring an existing project in" below; `--apply` refuses a project with its own records (decision D15 in WHY.md) |
 | Registries in a sub-folder | add `--registry-dir "site/.claude"` and `--site-dir site` |
 | No client (solo) | add `--mode solo`: no client registries, decisions in `DECISIONS.md` (decision D17 in WHY.md). Onboarding asks |
-| One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel` |
+| One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel`. Every agent then runs on it: per token fable costs 2x opus, opus 2x sonnet (API list prices). Without it the verifier uses the session's model |
 | Env files in every worktree | add `--worktree-env`: `.worktreeinclude` gets `.env` and `.env.local`, kept in clockwork.json as `worktreeEnv`. Off by default: Claude Code copies those files into every worktree it makes, subagent and overnight ones too (D13 in WHY.md). An install from 2.5.0 or earlier has `.env` and `.env.*` there; an upgrade names them and leaves them, so delete the two lines by hand unless you want them |
 | Codex hooks too | add `--codex`: writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
 | Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may (you decide; the guard asks an agent first). macOS and Linux, with `lsof` |
@@ -24,6 +24,8 @@ Also `--project "Name"`. `--apply` refuses a synced folder (iCloud Drive, Deskto
 Exit codes: 0 ok, 1 refused or conflicts, 2 crashed. The installer never rewrites a project-owned file; it prints a `FIX` line instead.
 
 **Commit (and push) before any `claude -w` session.** A worktree holds only committed files, from origin's default branch; `--apply` prints the command. A project may keep `.claude/` gitignored (D13): `.worktreeinclude` then copies the kit into each worktree.
+
+**Sandbox and worktree sessions.** `registry.mjs` writes every row to the main copy, also from a `claude -w` session. With Claude Code's sandbox on, a sandboxed command may write only its own folder, the temp folder and added folders (https://code.claude.com/docs/en/sandboxing), so every registry write from a worktree is refused. `registry.mjs` then says so and names the setting: add the main copy's registry folder and `.claude/.state` to `"sandbox": {"filesystem": {"allowWrite": [...]}}` in `.claude/settings.local.json`, or write rows from a session in the main checkout. Not tried in a sandboxed session.
 
 ## Bring an existing project in
 
