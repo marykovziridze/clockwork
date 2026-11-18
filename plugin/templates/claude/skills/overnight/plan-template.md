@@ -27,7 +27,7 @@ Has a pass/fail but touches production data, main, an outgoing message, billing 
 - <item or "none yet">
 
 ## Rules for the run
-- Time: read `date` for every timestamp and every stop-time check. Never estimate.
+- Time: read `node .claude/tools/registry.mjs now` for every timestamp and every stop-time check. Never estimate.
 - Each cycle: re-read the ledger, pick one slice, build it, fresh verify, commit, add one ledger line.
 - Retry cap: 2 attempts per defect, then accept the result, flag it in the ledger, and move on.
 - Independent slices: the `build-slices` workflow (at most 4 builders at once, one owner per file); then `verify-change` per the `verify-task` skill, scoped with `groups` to the changed area.

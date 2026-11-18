@@ -14,8 +14,8 @@ Managed by Clockwork. Each line is a trap that cost a real session time. Add a p
 
 ## Build and run
 - The real build is the gate, not the typecheck. A function prop passed to a client component, or an `as const` that narrows a `useState` type, passes `tsc` and lint and fails the build.
-- Never pipe a build into `| grep | head`: it can kill the build after "Compiled successfully" and leave a half-written `.next`. Send output to a log file and read the tail.
-- Stop a stale server by PID: `lsof -nP -iTCP:<port> -sTCP:LISTEN`, then `kill <pid>`. `pkill -f 'next start'` misses a renamed `next-server` that keeps serving the old build.
+- Never pipe a build into a filter that stops reading early: it can kill the build after "Compiled successfully" and leave a half-written `.next`. Send output to a log file and read the tail.
+- Stop a stale server by PID: `node .claude/tools/registry.mjs port <port>`, then `kill <pid>` (bash and PowerShell). Killing by process name misses a renamed `next-server` that keeps serving the old build.
 - A repo on iCloud Desktop gets `" 2"` conflict copies in `node_modules` and `.next`, and every route fails. Keep code off iCloud; delete both folders and reinstall.
 
 ## Rendering and caching

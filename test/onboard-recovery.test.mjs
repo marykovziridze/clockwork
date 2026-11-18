@@ -129,7 +129,7 @@ test('Fix 19 (F-11): onboard.mjs allow prints rules that allow edits in staging 
   assert.ok(rules.every((x) => !x.includes(p) || x.includes(to)), 'no rule names the real project');
   assert.ok(!rules.some((x) => / (apply|stage|clean|rebase) \*\)$/.test(x)), 'apply, stage, clean and rebase are never allowed');
   assert.ok(rules.includes(`Bash(node "${OB}" census "${to}" --out "${path.join(to, '.clockwork-onboard', 'census-after.json')}")`), 'verify-g3 N5: census only to the after-count file');
-  assert.ok(!rules.some((x) => / census \*\)$/.test(x)) && rules.some((x) => /registry\.mjs" \*\)$/.test(x)));
+  assert.ok(!rules.some((x) => / census \*\)$/.test(x)) && rules.some((x) => /registry\.mjs" --root "[^"]+" \*\)$/.test(x)), 'Fix 22: registry rows through --root, no env -u prefix');
   for (const x of rules) assert.match(x, /^(Edit|Bash)\(.+\)$/);
   assert.match(r.last, /Add them with \/permissions \(Allow, user settings/);
   assert.equal(run(['allow', p]).code, 1, 'a folder that is not a staging copy is refused');
