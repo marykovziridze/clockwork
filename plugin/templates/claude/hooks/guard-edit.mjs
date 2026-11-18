@@ -72,7 +72,7 @@ const deny = (reason) => {
   fs.writeSync(2, `${reason}\n`); process.exit(2);
 };
 const warn = (msg) => (process.env.OVERNIGHT === '1'
-  ? deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit (${msg}), and overnight nobody can review it, so it does not happen. Queue it for the user with node "$CLOCKWORK_TOOLS/registry.mjs" mint A.`)
+  ? deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit (${msg}), and overnight nobody can review it, so it does not happen. Queue it for the user with node .claude/tools/registry.mjs mint A.`)
   : out({ systemMessage: `clockwork guard-edit: ${msg}. This edit was NOT checked.` }));
 // The guards' own files and what they depend on (A-16; verify-g1 N1, N2), as a path relative to anything:
 // .claude/hooks/…, .claude/tools/… (registry.mjs, which both guards import), .claude/*settings*.json,
@@ -344,11 +344,11 @@ async function main() {
   // go through registry.mjs (a Bash command, which guard-bash still lets through).
   if (overnight && nightStopped(path.join(clockworkRoot(projectDir) || projectDir, '.claude', '.state'))) {
     const other = targets.find((t) => !AFTER_STOP_EDIT.test(path.basename(t.file)));
-    if (other) return deny(`Blocked: the overnight stop time has passed, so ${other.file} is not edited: no new work starts after it. Save what you have (git add <file> && git commit), update the registry rows with node "$CLOCKWORK_TOOLS/registry.mjs", and write the handover (HANDOVER-<date>-<slug>.md, then registry.mjs report). Only the handover and the ledger are written now.`);
+    if (other) return deny(`Blocked: the overnight stop time has passed, so ${other.file} is not edited: no new work starts after it. Save what you have (git add <file> && git commit), update the registry rows with node .claude/tools/registry.mjs, and write the handover (HANDOVER-<date>-<slug>.md, then registry.mjs report). Only the handover and the ledger are written now.`);
   }
   if (overnight) {
     const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(inCwd, t.file))).find(isGuardFile);
-    if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);
+    if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node .claude/tools/registry.mjs mint A --title "<exact change, and why>", then carry on with other work.`);
   }
   const allRules = [];
   for (const t of targets) {
@@ -368,16 +368,16 @@ async function main() {
         for (const p of skipped) note(`${offloadNote(p)} (its path rules were not checked for this new file)`);
       }
     } catch (e) { return warn(`internal error (${e && e.message})`); }
-    if (gitSlow && overnight) return deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit because ${gitSlow} (the hook has 10 s in all). Overnight nobody can review it, so it does not happen. Queue it for the user with node "$CLOCKWORK_TOOLS/registry.mjs" mint A, then carry on with other work.`);
+    if (gitSlow && overnight) return deny(`Blocked during an overnight run: Clockwork guard-edit could not check this edit because ${gitSlow} (the hook has 10 s in all). Overnight nobody can review it, so it does not happen. Queue it for the user with node .claude/tools/registry.mjs mint A, then carry on with other work.`);
     if (gitSlow) note(`${gitSlow}, so this edit was NOT fully checked (main checkout, claims, worktree copies); it goes ahead. A git this slow is often iCloud fetching files: run git status in the project to see. Overnight such an edit is refused`);
     if (regFile) {
       decide(`${path.basename(abs)} is a registry file: registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). `
-        + 'Use node "$CLOCKWORK_TOOLS/registry.mjs" mint/append/status for rows, line <FILE> --section "## …" --text "…" [--replace "<old line>"] for other lines, dedupe <ID> for a duplicate. Approve only a hand edit the user asked for.', overnight);
+        + 'Use node .claude/tools/registry.mjs mint/append/status for rows, line <FILE> --section "## …" --text "…" [--replace "<old line>"] for other lines, dedupe <ID> for a duplicate. Approve only a hand edit the user asked for.', overnight);
     }
     if (held.length) {
       const c = held[0];
       decide(`${path.basename(abs)} is claimed by session ${c.session} (${c.hit.join(', ')}; branch ${c.branch || '-'}; until ${c.until || c.expires}). `
-        + 'Never edit a file another session holds: send that session the change you need (SendMessage), or ask the user. See the holders: node "$CLOCKWORK_TOOLS/registry.mjs" claims', overnight);
+        + 'Never edit a file another session holds: send that session the change you need (SendMessage), or ask the user. See the holders: node .claude/tools/registry.mjs claims', overnight);
     }
     if (wtCopy) {
       decide(`${wtCopy.rel} here is this worktree's gitignored copy (.claude/ is gitignored on purpose, D13): git never sees an edit to it and removing the worktree deletes it. `
@@ -386,7 +386,7 @@ async function main() {
     if (hit) {
       decide(`${hit.rel} is in the MAIN checkout while ${hit.others.length} other worktree(s) exist (${hit.others.slice(0, 3).map((p) => path.basename(p)).join(', ')}). `
         + `Code is edited only in your own worktree (AGENTS.md hard rule 5): ${CODEX ? 'create one with `git worktree add`' : 'start one with `claude -w <task>` or use EnterWorktree'}, then edit there. `
-        + 'Registry lines go through node "$CLOCKWORK_TOOLS/registry.mjs".', overnight);
+        + 'Registry lines go through node .claude/tools/registry.mjs.', overnight);
     }
     for (const r of rules) if (!allRules.includes(r)) allRules.push(r);
   }

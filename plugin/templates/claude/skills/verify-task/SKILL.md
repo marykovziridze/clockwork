@@ -5,12 +5,13 @@ description: Close a BUILT task with a fresh verifier. Pins the preview URL + sh
 
 # Verify a change
 
-Closure needs a fresh verifier's evidence, not the builder's word. Named `verify-task`, not `verify`: Claude Code tells Claude to run a project skill named `verify` right before each commit, and its bundled `/verify` (build and run the app) stays free (https://code.claude.com/docs/en/skills, "Run your checks before each commit", read 2026-11-17). Why each step exists: lessons L37, L39, L45, L46, L49, L60, L66, L76, L77 (kit WHY.md).
+Closure needs a fresh verifier's evidence, not the builder's word. Named `verify-task`, not `verify`: Claude Code tells Claude to run a project skill named `verify` right before each commit, and its bundled `/verify` (build and run the app) stays free (https://code.claude.com/docs/en/skills, "Run your checks before each commit", read 2026-11-17).
 
 ## 1. Ready to verify?
 - The row is `🔧 BUILT`, the work is committed, and a **preview deployment of that exact sha** exists. Get its URL and the sha (`git rev-parse --short HEAD` in the builder's worktree).
-- No preview? Localhost cannot close a task. "I could not test it" is a problem to solve (deploy a preview, run locally against the real database with a minted test session), not a status. Until then the row stays BUILT, with the reason appended.
-- Mark it: `node "$CLOCKWORK_TOOLS/registry.mjs" status T-<n> "🔎 VERIFYING"`.
+- No web surface (a CLI, library, API or script project; stack `python` or `other`): no preview needed. Brief the `verifier` agent with `checks` in place of the URL; it runs the closure command, test and lint on the sha in a clean checkout and writes the same verdict file.
+- No preview for a web project? Localhost cannot close a task. "I could not test it" is a problem to solve (deploy a preview, run locally against the real database with a minted test session), not a status. Until then the row stays BUILT, with the reason appended.
+- Mark it: `node .claude/tools/registry.mjs status T-<n> "🔎 VERIFYING"`.
 
 ## 2. Pick the shape
 | Change | Run |
@@ -19,7 +20,7 @@ Closure needs a fresh verifier's evidence, not the builder's word. Named `verify
 | Several pages, a user flow, or several locales | the `verify-change` workflow |
 | Expensive to be wrong (launch, migration, client data) | `verify-change`, plus a second verifier with a different method; the two never coordinate |
 
-Cost, before any run: write the args (step 3) without `rows`, then `node "$CLOCKWORK_TOOLS/verify-plan.mjs" '<args>'` from the project or worktree root. It reads the rules table and prints the full args (with `rows` and `maxAgents`) and one `PLAN` line: agents at most, on which model, about how many tokens (2 pages with the full shipped table: at most 38 agents, about 4M tokens for the lens agents). Show the user the PLAN line and wait for their yes (overnight: the plan's "Agent limits" line is that yes; a run over it is not started and the item is FLAGGED); then pass those args. The run refuses without `maxAgents` and never starts more; at most 40 lens agents and 10 refuters per run. Pass `groups` for the rows the change touches (overnight: always).
+Cost, before any run: write the args (step 3) without `rows`, then `node .claude/tools/verify-plan.mjs '<args>'` from the project or worktree root. It reads the rules table and prints the full args (with `rows` and `maxAgents`) and one `PLAN` line: agents at most, on which model, about how many tokens (2 pages with the full shipped table: at most 38 agents, about 4M tokens for the lens agents). Show the user the PLAN line and wait for their yes (overnight: the plan's "Agent limits" line is that yes; a run over it is not started and the item is FLAGGED); then pass those args. The run refuses without `maxAgents` and never starts more; at most 40 lens agents and 10 refuters per run. Pass `groups` for the rows the change touches (overnight: always).
 No Workflow tool in this session (Pro: `/config` → Dynamic workflows; `disableWorkflows`; https://code.claude.com/docs/en/workflows): the slow path is one `verifier` agent per page, one after another, each briefed as in step 3 with that page's rows; say so to the user.
 
 Never verify in the builder's session, never with a fork (`/subtask` copies the builder's context), never on the builder's screenshots.
@@ -62,7 +63,7 @@ The ✅ VERIFIED gate accepts only `<registryDir>/reports/T-<n>-verify-<sha7>.md
 | BLOCK | `status T-<n> "🔧 BUILT"`; `append T-<n> --text "verifier BLOCK: <n> findings · reports/…"`; back to the builder |
 | The user ships without a pass | `status T-<n> "🚀 LIVE-UNVERIFIED <their reason>"`; the same reason goes in the commit. Never write that a verifier ran. |
 
-(All commands: `node "$CLOCKWORK_TOOLS/registry.mjs" …`, from any folder or worktree.)
+(All commands: `node .claude/tools/registry.mjs …`, from any folder or worktree.)
 
 ## 5. After a fix
 A fix is new surface. Re-run the verifier on the fixed sha and ask it explicitly whether the fix over-reached. Re-verify every page a changed shared selector or component matches. After per-page passes on a multi-page change, run one whole-product sweep for cross-page drift.

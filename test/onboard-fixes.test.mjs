@@ -564,12 +564,12 @@ test('sources: the kit\'s own rows and unfilled rows are not source problems; a 
   assert.match(clean.last, /unfilled row\(s\)/);
   const ds = path.join(to, '.claude', 'rules', 'design-system.md');
   const text = fs.readFileSync(ds, 'utf8');
-  const kitRow = text.split('\n').find((l) => /^\| TY-2 /.test(l));
-  fs.writeFileSync(ds, text.replace(kitRow, kitRow.replace('16px', '17px')) + '\n## Project\n| Rule | Value / token | How to measure | Source |\n|---|---|---|---|\n| PX-1 Small gap | 8px | styles() | tokens.css:1 |\n| PX-2 Written by onboarding, no source | 4px | styles() | P1 §8 |\n| MO-9 Hover timing | | forced :hover | decide per project |\n');
+  const kitRow = text.split('\n').find((l) => /^\| CM-3 /.test(l)); // Fix 25: TY-2 is now decided per project; CM-3 (WCAG) ships filled
+  fs.writeFileSync(ds, text.replace(kitRow, kitRow.replace('| 44px |', '| 48px |')) + '\n## Project\n| Rule | Value / token | How to measure | Source |\n|---|---|---|---|\n| PX-1 Small gap | 8px | styles() | tokens.css:1 |\n| PX-2 Written by onboarding, no source | 4px | styles() | P1 §8 |\n| MO-9 Hover timing | | forced :hover | decide per project |\n');
   const r = run(['sources', to, '--json']);
   assert.equal(r.code, 1, r.out);
   const probs = [...r.json.failures, ...r.json.noCite].join('\n');
-  assert.match(probs, /TY-2/, 'a kit row onboarding changed must cite its project source');
+  assert.match(probs, /CM-3/, 'a kit row onboarding changed must cite its project source');
   assert.match(probs, /PX-2/);
   assert.doesNotMatch(probs, /PX-1|MO-9/);
   assert.ok(r.json.unfilled.some((x) => /MO-9/.test(x)), 'an empty "decide per project" value is unfilled, not a problem');

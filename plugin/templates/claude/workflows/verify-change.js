@@ -14,8 +14,8 @@ export const meta = {
 // global args and budget; no filesystem, no clock or random calls). Agents run as the project's `verifier` type
 // (.claude/agents/verifier.md), so its model line decides the model: measure, then pin. The cheap stages
 // (pin, refute) pass a lower effort; measuring stages keep the agent's own.
-// Why each part exists: fresh cold verifier (L37), pin URL+sha (L45, L60), harness first (L54),
-// negative control (L55), BLOCKs re-derived by a second reader (L76), not-measured list (L77).
+// Why each part exists: fresh cold verifier, pin URL+sha, harness first,
+// negative control, BLOCKs re-derived by a second reader, not-measured list.
 
 const A = args || {}
 if (!A.url || !A.sha) throw new Error('verify-change needs args.url (deployed preview, not localhost) and args.sha')
@@ -40,7 +40,7 @@ const rulesPath = A.rulesPath || '.claude/rules/design-system.md'
 const flows = Array.isArray(A.flows) ? A.flows : []
 // Not under .claude/: writes there are protected paths, never auto-approved (permission-modes.md "Protected paths").
 const scratch = A.scratchDir || `PM/.scratch/verify/${String(A.sha).slice(0, 12)}`
-const BROWSER_AGENTS = Math.max(1, Math.min(4, Number(A.browserAgents) || 2)) // cap browsers on one Mac (L14)
+const BROWSER_AGENTS = Math.max(1, Math.min(4, Number(A.browserAgents) || 2)) // cap browsers on one machine
 const TYPE = A.agentType || 'verifier'
 const design = A.design && typeof A.design === 'object' ? A.design : {}
 const onlyGroups = Array.isArray(A.groups) && A.groups.length ? A.groups : null
@@ -147,6 +147,8 @@ const outOfScope = onlyGroups ? [...new Set(ruleRows.map((r) => String(r.id).spl
 // installed with this workflow. Nothing is read from the user's home folder (cross-check C-3: a path to the author's
 // personal skill made every run PARTIAL on any other machine).
 const CRAFT = '.claude/skills/verify-task/craft-audit.md'
+// The project's own audit skills, optional (clockwork.json verify.craftSkills; verify-plan passes them as args.craftSkills).
+const CRAFT_EXTRA = Array.isArray(A.craftSkills) && A.craftSkills.length ? `, then the project's own audit skills: ${A.craftSkills.map(String).join(', ')}` : ''
 const BASE_NOTE = 'Baseline rows (BL-n): install measure.js, emulate each width the row names, run window.__cw.baselineScan() and read the list the row names; every item in it is a finding with its numbers (BLOCK), unless it falls under the exemption the row itself states. '
 
 // One task per lens x page (flows: one per flow). Each is independent, so they run without a barrier.
@@ -157,7 +159,7 @@ for (const page of pages) {
   for (const [g, rows] of Object.entries(groups)) tasks.push({ lens: `design-system ${g}`, page, prompt: `Lens: design-system rows ${g} on ${page}. ${g === 'BL' ? BASE_NOTE : ''}Measure EVERY row below with its "how" method (locale ${locales[0]}) at 390 and 1440, and at every width the row itself names; "@W" in a row means all of ${widths.join(', ')}. (The responsive lens covers every width for overflow and cut text.) A row you cannot measure goes in not_measured; never pass it by reading source.\n${rows.map(rowText).join('\n')}` })
   if (design[page]) tasks.push({ lens: 'design-fidelity', page, prompt: `Lens: design fidelity on ${page} against its design source ${design[page]}. Fetch the frame with the Figma tools (get_screenshot for the picture, get_design_context or get_metadata for sizes) or open the reference. Emulate the frame's width. Compare rendered geometry with the frame: position, width and height of each section, heading, image and button; gaps and padding; font size, weight and line height. Take your own screenshot at that width and look at both side by side. Each difference over 2px, or any element missing, moved or added, is a finding with both numbers.` })
   if (looked.length) tasks.push({ lens: 'screenshot-review', page, prompt: `Lens: screenshot review on ${page}. Take viewport screenshots at 390 and 1440 (never full-page), open each image and look at it. Judge each row below by what you see, naming the element and the screenshot; a pass needs the screenshot path as evidence.\n${looked.map(rowText).join('\n')}` })
-  tasks.push({ lens: 'craft', page, prompt: `Lens: craft review on ${page}, by eye, as a senior designer would. First read ${CRAFT} (the audit dimensions and what makes a finding a BLOCK); ${rulesPath} wins wherever they differ. At 390, 768 and 1440 (this one agent does all three): viewport screenshots only (never full-page), scroll through the whole page, open each image and look at it. Judge execution, never the design choice: an unusual layout, asymmetry, bold or sparse composition, or the absence of a hero, eyebrow or cards is never a finding by itself. Report every obvious craft defect: text or a control touching the screen edge or its box edge, missing or cramped padding, uneven spacing between like elements, edges that should line up and do not, a heading nearer the block above than its own text, stretched images, default-looking UI (browser-default buttons, fields, fonts or lists). Each finding names the element, the width and the screenshot path; a BLOCK also needs a number read with styles() or baselineScan(), a look without a number is a WARN. A pass needs the screenshot paths as evidence.` })
+  tasks.push({ lens: 'craft', page, prompt: `Lens: craft review on ${page}, by eye, as a senior designer would. First read ${CRAFT} (the audit dimensions and what makes a finding a BLOCK)${CRAFT_EXTRA}; ${rulesPath} wins wherever they differ. At 390, 768 and 1440 (this one agent does all three): viewport screenshots only (never full-page), scroll through the whole page, open each image and look at it. Judge execution, never the design choice: an unusual layout, asymmetry, bold or sparse composition, or the absence of a hero, eyebrow or cards is never a finding by itself. Report every obvious craft defect: text or a control touching the screen edge or its box edge, missing or cramped padding, uneven spacing between like elements, edges that should line up and do not, a heading nearer the block above than its own text, stretched images, default-looking UI (browser-default buttons, fields, fonts or lists). Each finding names the element, the width and the screenshot path; a BLOCK also needs a number read with styles() or baselineScan(), a look without a number is a WARN. A pass needs the screenshot paths as evidence.` })
   tasks.push({ lens: 'responsive-locales', page, prompt: `Lens: responsive + locales on ${page}. For each width in ${widths.join(', ')} and each locale in ${locales.join(', ')}: overflowScan, textCut, images (imageResolution), anchors. Name the widths and locales covered and not covered.` })
   tasks.push({ lens: 'accessibility', page, prompt: `Lens: accessibility on ${page}. renderedContrast on all text (needsPixelCheck items: two screenshots with hideInk, report the floor), focus ring after real Tab presses (focusState), targetSizes, pause control on auto-moving content, fragment targets (anchorLanding). Widths: 390 and 1440 minimum.` })
 }
@@ -207,7 +209,7 @@ const results = await limited(BROWSER_AGENTS, tasks.map((t, i) => async () => {
   } catch (e) { r = null }
   if (!r) return { task: t, label, dead: true }
   const blocks = r.findings.filter((f) => f.severity === 'BLOCK')
-  // Second, independent reader for every BLOCK (L76), one after another inside this lane, so the browser cap holds.
+  // Second, independent reader for every BLOCK, one after another inside this lane, so the browser cap holds.
   // Past the refuter maximum a BLOCK stays unconfirmed (PARTIAL), never dropped.
   const verdicts = []
   for (const [j, f] of blocks.entries()) {

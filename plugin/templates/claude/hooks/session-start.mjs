@@ -54,10 +54,12 @@ function readStdin(ms = 5000) {
 function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? process.stderr : process.stdout).write(text); } }
 
 // Promise wrapper: never rejects. { ok, code, stdout, stderr, timedOut, missing }
-function run(cmd, args, { cwd, timeout, env } = {}) {
+function run(cmd, args, { cwd, timeout, env, shell = false } = {}) {
   return new Promise((resolve) => {
     try {
-      execFile(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ...env } }, (err, stdout, stderr) => {
+      // shell: a Windows command line; arguments are quoted here (a Windows path cannot hold ").
+      const argv = shell ? args.map((x) => (/^[\w.:/\\=-]+$/.test(x) ? x : `"${String(x).replace(/"/g, '')}"`)) : args;
+      execFile(cmd, argv, { cwd, timeout, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, shell, env: { ...process.env, ...env } }, (err, stdout, stderr) => {
         if (!err) return resolve({ ok: true, code: 0, stdout, stderr });
         resolve({
           ok: false, code: typeof err.code === 'number' ? err.code : null, stdout: stdout || '', stderr: stderr || '',
@@ -182,7 +184,8 @@ async function peerFacts(root, dir, sessionId, warnings, lines) {
   const under = (p, d) => { const r = path.relative(d, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
   const extra = wt.ok ? parseWorktrees(wt.stdout).filter((w) => !w.prunable && !under(w.path, root)).map((w) => w.path).slice(0, 6) : [];
   const dirs = [root, ...extra];
-  const results = await Promise.all(dirs.map((d) => run('claude', ['agents', '--json', '--cwd', d], { timeout: 5000 })));
+  // An npm install on Windows provides claude.cmd, which Node starts only through a shell (cross-check B-17).
+  const results = await Promise.all(dirs.map((d) => run('claude', ['agents', '--json', '--cwd', d], { timeout: 5000, shell: process.platform === 'win32' })));
   const list = [];
   for (const r of results) {
     if (!r.ok) {
@@ -233,7 +236,9 @@ async function doctorFacts(root, sessionId, source, warnings, lines, callerDir) 
 // Bash. CLAUDE_ENV_FILE: SessionStart may append export lines to it (docs hooks.md, "Persist environment variables").
 function toolFacts(root, warnings, lines) {
   const tools = path.join(root, '.claude', 'tools');
-  lines.push(`Tools (the main copy; use these absolute paths from any folder or worktree): node "${path.join(tools, 'registry.mjs')}" … · doctor: node "${path.join(root, '.claude', 'hooks', 'clockwork-doctor.mjs')}" --report. In Bash, $CLOCKWORK_TOOLS is ${tools}.`);
+  // The commands in the kit's instructions are `node .claude/tools/<tool>` from the project or worktree root, so they
+  // run in PowerShell too (cross-check C-9: PowerShell gets no variable whose value holds / or \).
+  lines.push(`Tools (the main copy; these absolute paths work from any folder, worktree and shell): node "${path.join(tools, 'registry.mjs')}" … · doctor: node "${path.join(root, '.claude', 'hooks', 'clockwork-doctor.mjs')}" --report. The kit's instructions write node .claude/tools/<tool> (from the project or worktree root); from another folder use the absolute path.`);
   if (!fs.existsSync(path.join(tools, 'registry.mjs'))) warnings.push(`${path.join(tools, 'registry.mjs')} not found: registry writes will fail until the kit is installed there`);
   const envFile = process.env.CLAUDE_ENV_FILE;
   if (!envFile) return;

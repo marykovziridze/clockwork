@@ -2,6 +2,8 @@
 
 Needs Claude Code 2.1.295 or later, for two hook settings (Claude Code CHANGELOG.md, read 2026-11-17): `onFailure` (2.1.295; older versions ignore it, so a guard that cannot start or times out lets the command through) and the exec-form `args` every kit hook uses (2.1.139; older versions drop it and no kit hook runs at all). Overnight runs need 2.1.319 (`permissions.denyInsteadOfPrompting`, settings-reference): the preflight refuses older versions. Also git and Node.js (tested on 24.14). Overnight runs need macOS or Linux (Linux: tmux, or a terminal on a desktop session; `systemd-inhibit` keeps the machine awake when it exists, otherwise turn suspend off yourself). On Windows the launcher refuses: run it inside WSL. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
+Closing a task (marking it VERIFIED) needs a fresh verifier. For a web project it drives a browser through an MCP server: the kit's instructions name Chrome DevTools MCP's calls (`new_page`, `emulate`, `evaluate_script`), and another browser server works with its equivalent calls; the verifier and builder agents inherit whatever servers your session has. A project with no web page (`--stack python` or `other`, a CLI or library) needs none: the verifier runs the task's closure command, tests and lint on the commit and writes `VERDICT: PASS · checks · <sha> · <date>`.
+
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
 | Goal | Command |
@@ -15,11 +17,11 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | No client (solo) | add `--mode solo`: no client registries, decisions in `DECISIONS.md` (decision D17 in WHY.md). Onboarding asks |
 | One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel`. Every agent then runs on it: per token fable costs 2x opus, opus 2x sonnet (API list prices). Without it the verifier uses the session's model |
 | Env files in every worktree | add `--worktree-env`: `.worktreeinclude` gets `.env` and `.env.local`, kept in clockwork.json as `worktreeEnv`. Off by default: Claude Code copies those files into every worktree it makes, subagent and overnight ones too (D13 in WHY.md). An install from 2.5.0 or earlier has `.env` and `.env.*` there; an upgrade names them and leaves them, so delete the two lines by hand unless you want them |
-| Codex hooks too | add `--codex`: writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
+| Codex hooks too | add `--codex` (macOS and Linux: the hook commands are POSIX shell): writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
 | Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may (you decide; the guard asks an agent first). macOS and Linux, with `lsof` |
 | `/clockwork-onboard` in every project | `node "$K" --global-skill --apply` (copies `plugin/onboard/` to `~/.claude/skills/`; backs up a changed one) |
 
-Also `--project "Name"`. `--apply` refuses a synced folder (iCloud Drive, Desktop with iCloud sync, OneDrive, Dropbox) unless you add `--allow-synced`. Kit tools skip iCloud-offloaded files, because reading one can hang, and say so.
+Also `--project "Name"`. `--apply` refuses a synced folder unless you add `--allow-synced`: iCloud Drive, Desktop with iCloud sync and `~/Library/CloudStorage` (OneDrive, Dropbox, Google Drive, Box) on macOS; the OneDrive folders Windows names (`%OneDrive%`, `%OneDriveCommercial%`); and on every system the default sync folders in your home folder (`Dropbox`, `OneDrive - <org>`, `Google Drive`, `iCloudDrive`, `Box`). Not detected: Google Drive mounted as its own drive letter on Windows, or a sync folder you moved elsewhere. Kit tools skip iCloud-offloaded files, because reading one can hang, and say so.
 
 Exit codes: 0 ok, 1 refused or conflicts, 2 crashed. The installer never rewrites a project-owned file; it prints a `FIX` line instead.
 

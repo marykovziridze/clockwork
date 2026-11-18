@@ -4,7 +4,7 @@
 // destroyed peers' notes; unguarded rotations lost rows. Every write here: lock, re-read, assert,
 // temp file + rename, re-read to verify, release.
 // Usage (run from anywhere inside the project, including a worktree):
-//   node "$CLOCKWORK_TOOLS/registry.mjs" mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
+//   node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
 //        [--section "## Open"] [--file TASKS.md] [--opened today|YYYY-MM-DD|none] [--claim-branch <b>]
 //   … next T · append T-12 --text "…" (or append T-12 "…") · status T-12 "✅ VERIFIED …" · backup --reason <slug>
 //   … rotate TASKS.md [--dry-run] [--keep-recent 20] · check
@@ -15,6 +15,10 @@
 //        (a second claim adds to the first; --replace-claim drops the earlier files) · release --session <name> · claims
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
+//   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
+//   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
+//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
+//   --root <dir> before or after the command: use <dir>'s registries (a staging copy), like CLOCKWORK_ROOT=<dir>
 //   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
 //   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
 //        overwritten) and leaves "· history reports/T-12-history.md"; status/append over rowBudget name this command
@@ -23,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 class Refusal extends Error {}
@@ -1096,7 +1100,50 @@ function cmdClaims(ctx) {
 }
 
 // ---------- main ----------
-const COMMANDS = { mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
+// ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
+function cmdNow() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0'), off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} ${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
+}
+function cmdPort(ctx, a) {
+  const port = Number(a._[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) refuse('usage: port <1-65535>');
+  const run = (bin, args) => { const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 10000 }); return r.error ? null : r.stdout || ''; };
+  let pids = null;
+  if (process.platform === 'win32') {
+    const o = run('netstat', ['-ano', '-p', 'TCP']);
+    if (o !== null) pids = o.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 5 && /LISTEN/i.test(c[3]) && c[1].endsWith(`:${port}`)).map((c) => c[4]);
+  } else {
+    const o = run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t']);
+    if (o !== null) pids = o.split('\n').filter((x) => /^\d+$/.test(x.trim())).map((x) => x.trim());
+    else { const s = run('ss', ['-ltnpH', `sport = :${port}`]); if (s !== null) pids = [...s.matchAll(/pid=(\d+)/g)].map((m) => m[1]); }
+  }
+  if (pids === null) refuse(`no tool to list listening ports here (${process.platform === 'win32' ? 'netstat' : 'lsof or ss'} not found)`);
+  pids = [...new Set(pids)];
+  return pids.length ? `port ${port}: pid ${pids.join(', ')} (stop only a server you started: kill <pid>)` : `port ${port}: nothing listening`;
+}
+const SECRET_RE = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
+function cmdSecrets(ctx, a) {
+  const target = a._[1];
+  if (!target) refuse('usage: secrets <file-or-folder>');
+  const top = path.resolve(target);
+  if (!exists(top)) refuse(`${top} does not exist`);
+  const files = [];
+  const walkDir = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!['.git', 'node_modules'].includes(e.name)) walkDir(p); } else if (e.isFile()) files.push(p); } };
+  if (fs.statSync(top).isDirectory()) walkDir(top); else files.push(top);
+  const hits = [], skipped = [];
+  for (const f of files) {
+    const st = fs.statSync(f);
+    if (offloadState(f, st) === 'offloaded' || st.size > 20 * 1024 * 1024) { skipped.push(path.relative(path.dirname(top), f)); continue; }
+    fs.readFileSync(f, 'latin1').split('\n').forEach((l, i) => { const m = SECRET_RE.exec(l); if (m) hits.push(`${path.relative(fs.statSync(top).isDirectory() ? top : path.dirname(top), f)}:${i + 1}: ${m[0].slice(0, 4)}…`); });
+  }
+  for (const h of hits) say(h);
+  for (const s of skipped) say(`NOT SCANNED ${s} (offloaded or over 20 MB)`);
+  if (hits.length) refuse(`${hits.length} possible secret(s) in ${files.length} file(s); remove each or confirm it is not one before sending`);
+  return `secrets: 0 hits in ${files.length} file(s)${skipped.length ? `, ${skipped.length} not scanned` : ''}`;
+}
+const NO_ROOT = new Set(['now', 'port', 'secrets']);
+const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
@@ -1116,6 +1163,8 @@ function main() {
     const a = parseArgs(process.argv.slice(2));
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
+    if (NO_ROOT.has(a._[0])) { say(`OK ${fn(ctx, a)}`); process.exitCode = 0; return; }
+    if (a.root) process.env.CLOCKWORK_ROOT = path.resolve(a.root);
     ctx.root = resolveRoot(); ctx.cfg = loadConfig(ctx.root);
     say(`OK ${fn(ctx, a)}`);
     process.exitCode = 0;
