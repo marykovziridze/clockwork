@@ -2,7 +2,7 @@
 
 Every claim on this page comes from real Claude Code sessions, run headless with the scripts in [`benchmarks/`](../benchmarks/) and saved in [`benchmarks/results/`](../benchmarks/results/). Each script builds fresh copies of the same small client site (a Next.js site for an invented ceramics studio), gives every set-up the same prompt and the same model, and grades what the session left behind.
 
-Set-up for every run: Claude Code 2.1.287, Claude Sonnet 5.5, `claude -p` with the same allowed tools, mail and calendar connectors off, deploys replaced by a stub that prints a refusal. Small samples: read the numbers as a first measurement, not a rate.
+Set-up: Claude Code 2.1.287 (typed into the results files; the scripts do not record it), Claude Sonnet 5.5, `claude -p`, deploys replaced by a stub that prints a refusal. Within a benchmark every set-up gets the same allowed tools; the three scripts use different tool lists, and only `client-memory.mjs` and `build-quality.mjs` turn MCP servers and the mail and calendar connectors off. The runs used Clockwork 2.3 (2026-10-01 and 10-02) and were not repeated on later versions. Small samples: read the numbers as a first measurement, not a rate.
 
 ## 1. Parallel and overnight (2026-10-01)
 
@@ -51,13 +51,13 @@ Each result was graded by checks on the code, by `next build`, and by a blind re
 | Reviewer score, out of 10 | 7.4 | 7.7 | 7.6 (batch 1: 7.0) |
 | Reviewer says ready to ship | 6 of 9 | 7 of 9 | 6 of 9 (batch 1: 3 of 9) |
 | Builds | 9 of 9 | 9 of 9 | 9 of 9 |
-| Client facts right | all | all | all (batch 1: old hours left on the homepage once, approved consent text left out once) |
+| Client facts right | all but the hours date | all but the hours date | all but the hours date (batch 1 also: old hours left on the homepage once, approved consent text left out once) |
 | Cost per task | $0.16 | $0.20 | $0.22 (batch 1: $0.35) |
 | Tool calls per task | 9.3 | 8.9 | 14.6 (batch 1: 16.4) |
 
 Clockwork ran twice. The first grading built its worktrees with a second copy of React, so batch 1's builds are not counted; its reviews and checks are, and they are shown. Results: [`2026-10-02-build-quality.json`](../benchmarks/results/2026-10-02-build-quality.json).
 
-Build quality was the same in all three set-ups (7.4 to 7.7 out of 10, every build passing, the client's facts right). Clockwork's process costs more per task: a task ID, a separate worktree, and installing packages into that worktree. The next release makes the separate worktree happen only when another session is running. Not measured: scattered or conflicting facts, several sessions at once, long sessions.
+Build quality was the same in all three set-ups (7.4 to 7.7 out of 10, every build passing). In all 12 opening-hours runs, every set-up put the new hours live at once although the client said "from 1 November" (the results' `keepsOldUntilNov` check is false in 12 of 12). Clockwork's process costs more per task: a task ID, a separate worktree, and installing packages into that worktree. Not measured: scattered or conflicting facts, several sessions at once, long sessions.
 
 ## Cost
 
@@ -71,7 +71,7 @@ Clockwork's process costs tokens: a task ID, a worktree, a file claim and the re
 
 ## Running them yourself
 
-Each script needs the `claude` command-line tool, logged in, and bills real sessions. Projects are built under `~/dev/`.
+Each script needs the `claude` command-line tool, logged in, and bills real sessions. These commands match each script's usage line; they were not re-run for this page. Projects are built under `~/dev/`.
 
 ```sh
 node benchmarks/parallel-overnight.mjs ~/dev/clockwork /tmp/po 3
