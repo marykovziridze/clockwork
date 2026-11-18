@@ -38,4 +38,4 @@ All of these are plain files. Whether project files reach your git remote depend
 
 ## Contact
 
-Questions: [GitHub Discussions](https://github.com/marykovziridze/clockwork/discussions).
+Questions: [GitHub Discussions](https://github.com/marykovziridze/clockwork/discussions). A security problem: report it privately, as [SECURITY.md](SECURITY.md) describes.
