@@ -247,7 +247,7 @@ async function cleanupFacts(root, gitDir, warnings, lines) {
   if (!fs.existsSync(tool)) return;
   const r = await run(process.execPath, [tool, '--summary'], { cwd: gitDir, timeout: 20000 });
   if (!r.ok) { warnings.push(r.timedOut ? 'cleanup --summary timed out after 20 s: finished task folders were not counted' : `cleanup --summary failed (${line1(r.stderr) || r.message})`); return; }
-  if (/ are merged, clean and idle/.test(r.stdout)) lines.push(r.stdout.trim().replace('<tools>', path.join(root, '.claude', 'tools')) + ' Remove only with the user\'s go.');
+  if (/ are merged, clean and idle/.test(r.stdout)) lines.push(r.stdout.trim().replace('<tools>', path.join(root, '.claude', 'tools')) + ' --apply only with the user\'s go (the guard asks).');
 }
 
 function claimFacts(root, sessionName, sessionId, lines, warnings) {

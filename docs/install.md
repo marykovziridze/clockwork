@@ -16,7 +16,7 @@ Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) 
 | One model for every kit agent | add `--agent-model opus` (or `sonnet`, `haiku`, `fable`); kept in clockwork.json as `agentModel` |
 | Env files in every worktree | add `--worktree-env`: `.worktreeinclude` gets `.env` and `.env.local`, kept in clockwork.json as `worktreeEnv`. Off by default: Claude Code copies those files into every worktree it makes, subagent and overnight ones too (D13 in WHY.md). An install from 2.5.0 or earlier has `.env` and `.env.*` there; an upgrade names them and leaves them, so delete the two lines by hand unless you want them |
 | Codex hooks too | add `--codex`: writes `.codex/hooks.json` (then trust the project's `.codex/` folder and review the hooks with `/hooks` in Codex). Once the file exists, upgrades keep it current without the flag |
-| Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may |
+| Remove finished task folders | `node .claude/tools/cleanup.mjs` in the main checkout lists every worktree with its size and why it may or may not go; `--apply` removes the ones that may (you decide; the guard asks an agent first). macOS and Linux, with `lsof` |
 | `/clockwork-onboard` in every project | `node "$K" --global-skill --apply` (copies `plugin/onboard/` to `~/.claude/skills/`; backs up a changed one) |
 
 Also `--project "Name"`. `--apply` refuses a synced folder (iCloud Drive, Desktop with iCloud sync, OneDrive, Dropbox) unless you add `--allow-synced`. Kit tools skip iCloud-offloaded files, because reading one can hang, and say so.

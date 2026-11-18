@@ -32,7 +32,7 @@ Tool-neutral, client-safe project rules. Claude-only notes: CLAUDE.md. Unfilled 
 - Never edit a file with another session's uncommitted changes. Two correct changes that combine into a defect: fix your half, send the other to its owner with the numbers.
 - Re-measure a number a peer relays before acting on it, and say so.
 - A defect outside your task gets its own row; never slip it into your branch or another's.
-- Merging while main is checked out elsewhere: fetch, rebase on main, rebuild, re-check, fast-forward, then `node "$CLOCKWORK_TOOLS/cleanup.mjs" --path <worktree> --apply`.
+- Merging while main is checked out elsewhere: fetch, rebase on main, rebuild, re-check, fast-forward; removing it (`cleanup.mjs --apply`) needs the user's go.
 
 ## Hard rules
 Binary. Hooks enforce most; a block names the safe path: take it.
