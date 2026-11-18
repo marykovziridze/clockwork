@@ -6,17 +6,17 @@ Tool-neutral, client-safe project rules. Claude-only notes: CLAUDE.md. Unfilled 
 - Stack: {{stack}} · code in `{{siteDir}}` · registries in `{{registryDir}}/`: one copy, in the main checkout.
 - Build: `{{commands.build}}` · lint: `{{commands.lint}}` · test: `{{commands.test}}`
 - Preview deploy: `{{commands.previewDeploy}}` · production deploy: `{{commands.productionDeploy}}` (the user only)
-- Empty command = none set up. Say so; never guess one.
-- Tools (registry.mjs, overnight.sh, measure.js): `$CLOCKWORK_TOOLS` = the main checkout's `.claude/tools`, absolute; Claude Code sets it, other agents write it out.
+- Empty command = none set up: say so, never guess.
+- Tools (registry.mjs, overnight.sh, measure.js): `node .claude/tools/<tool>` from the project or worktree root, any shell (no `.claude/tools` there: the absolute path session start prints).
 - First session: fill each `{{…}}` in `.claude/rules/design-system.md` from the design source (tokens, theme.json, Tailwind, Figma variables); the user gives each "decide per project" value.
 
 ## Session lifecycle
 1. Fetch origin; if behind, update before anything else. List live peer sessions.
-2. Before building X, check it doesn't exist: grep main, every peer's branch (`git branch -a`), the registries.
+2. Before building X, check it doesn't exist: search main, every peer's branch (`git branch -a`), the registries.
 3. Code-editing sessions work in their own git worktree, never in the main checkout.
-4. Mint the task with closure criterion and deploy class: `node "$CLOCKWORK_TOOLS/registry.mjs" mint T --title "…" --cells "closes when …|preview|<source ID>"` → `OK T-<n>`. Never take a number from branch names or chat.
+4. Mint the task with closure criterion and deploy class: `node .claude/tools/registry.mjs mint T --title "…" --cells "closes when …|preview|<source ID>"` → `OK T-<n>`. Never take a number from branch names or chat.
 5. In your worktree: `git switch -c t<n>-<slug>`. Mint first; the tool refuses an ID whose branch already exists.
-6. Before your first edit: `node "$CLOCKWORK_TOOLS/registry.mjs" claim --session <name> --files "a,b"` (refuses files a peer holds; a later claim adds files), then send the CLAIM message below to every live peer.
+6. Before your first edit: `node .claude/tools/registry.mjs claim --session <name> --files "a,b"` (refuses files a peer holds; a later claim adds), then send the CLAIM message below to every live peer.
 7. Progress and evidence go in the row only via `registry.mjs append` / `status`.
 8. Build. Commit by explicit path as soon as a piece works. Run build, lint and test.
 9. Set `🔧 BUILT`. A fresh verifier (never the builder) checks the traced user path → `✅ VERIFIED` + one evidence line, or back to 8.
@@ -28,9 +28,9 @@ Tool-neutral, client-safe project rules. Claude-only notes: CLAUDE.md. Unfilled 
 - Name each session `<project>-<role>`. One worktree per code-editing session; `.worktreeinclude` copies kit files in; env files only by opt-in.
 - The CLAIM message (re-send when anything changes):
   `CLAIM <session> · branch <b> · worktree <path> · IDs <T-…> · files: <exact paths> · until <condition>`
-- Name files, not intentions. A shared stylesheet or component has one owner session; ask it.
+- Name files, not intentions. A shared stylesheet or component has one owner; ask it.
 - Never edit a file with another session's uncommitted changes. Two correct changes that combine into a defect: fix your half, send the other to its owner with the numbers.
-- Re-measure a number a peer relays before acting on it, and say so.
+- Re-measure a peer's number before acting on it, and say so.
 - A defect outside your task gets its own row; never slip it into your branch or another's.
 - Merging while main is checked out elsewhere: fetch, rebase on main, rebuild, re-check, fast-forward; removing it (`cleanup.mjs --apply`) needs the user's go.
 
@@ -41,7 +41,7 @@ Binary. Hooks enforce most; a block names the safe path: take it.
 3. Registries are written only with `registry.mjs` (rows: mint/append/status; other lines: `line`), in the main copy.
 4. Commit by explicit path. Never `git add -A`/`.`, `git commit -a`, `--no-verify`, `git stash`, or force-push to main.
 5. Edit code only in your own worktree. Never checkout or switch branches in the main checkout.
-6. Chain dependent commands with `&&`, never `;`. Start with an absolute `cd` or use `git -C`.
+6. A command that needs the last one to succeed is its own call, never after `;`. Use absolute paths or `git -C`.
 7. Fetch before you branch, claim, or say what exists.
 8. The builder never closes its own task: `✅ VERIFIED` needs the fresh verifier's `{{registryDir}}/reports/<ID>-verify-<sha7>.md` with `VERDICT: PASS`; visual work also the user's look. Hooks guard it from subagents only; the main session is on trust.
 9. Never claim a check ran when it did not. Say what you did not check.

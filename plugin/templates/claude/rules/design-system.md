@@ -84,14 +84,14 @@ Public floors, not taste: a page under them looks unfinished whatever the design
 | CM-6 Button labels never wrap | - | 1 line @W @L | L88 |
 | CM-7 Paired buttons share one height; buttons auto-width | - | styles() height per pair | P2 §CTA rules |
 | CM-8 Clickable at rest; nothing hover-only | - | touch emulation at 1024 | DS §Motion and compositing; L94 |
-| CM-9 A repeated interaction is one exported constant | - | grep: one definition | DS §When the symptom; L87 |
+| CM-9 A repeated interaction is one exported constant | - | search the code: one definition | DS §When the symptom; L87 |
 | CM-10 N-across rows fit the longest label per locale and their item count | - | label lines, last-row fill @W @L | DS §A component applied |
 | CM-11 Auto-moving content has a pause control | WCAG 2.2.2 | pause by keyboard | L90 |
 
 ## Motion
 | Rule | Value / token | How to measure | Source |
 |---|---|---|---|
-| MO-1 Durations and easings only from tokens | `{{--duration-*}}` | grep literals | P2 §Motion tokens; L80 |
+| MO-1 Durations and easings only from tokens | `{{--duration-*}}` | search the code for literals | P2 §Motion tokens; L80 |
 | MO-2 Hover, focus, press timing: decide per project | `{{ms · easing}}` | transition per state | P1 §6 0.4–0.8s, P2 §Audience card 0.6s vs DS ≤0.3s |
 | MO-3 Nothing animates from scale(0) | - | animationStates() | DS §Hard rules |
 | MO-4 prefers-reduced-motion fallback on every animation | - | emulate: end state only | P1 §6 |
@@ -112,14 +112,14 @@ Public floors, not taste: a page under them looks unfinished whatever the design
 |---|---|---|---|
 | IM-1 Served image ≥2× its drawn width | 2× | imageResolution() @W | L88; L99; V §25 |
 | IM-2 srcset and sizes on every img; sizes = drawn size | - | DOM scan | P1 §9; V §25 |
-| IM-3 Check EXIF orientation before judging a crop; a replaced image gets a new path | - | sips -g orientation; new URL | L99 |
+| IM-3 Check EXIF orientation before judging a crop; a replaced image gets a new path | - | EXIF Orientation tag (any EXIF reader); new URL | L99 |
 | IM-4 Know what each raster in a design frame is | - | open each asset full size | DS §Templates; L86 |
 | IM-5 Alt text and captions state only sourced facts; placeholders flagged or absent | - | alt vs sources | L98; DS §Templates |
 
 ## Banned patterns
 | Rule | Value / token | How to measure | Source |
 |---|---|---|---|
-| BAN-1 Unless a row allows it: pill buttons, gradient text, glassmorphism, nested cards, centred hero everything, h-screen crutch, Inter/DM Sans in dashboards, emoji as UI, left-border accent stripes, everything in cards, rule of three everywhere | - | screenshot review; grep bg-clip-text, backdrop-blur | DS §Banned patterns; P2 §CTA |
+| BAN-1 Unless a row allows it: pill buttons, gradient text, glassmorphism, nested cards, centred hero everything, h-screen crutch, Inter/DM Sans in dashboards, emoji as UI, left-border accent stripes, everything in cards, rule of three everywhere | - | screenshot review; search for bg-clip-text, backdrop-blur | DS §Banned patterns; P2 §CTA |
 | BAN-2 Controls made of generic parts (bordered tiles, radio rings, ticks) | - | screenshot review | L94 |
 | BAN-3 An eyebrow that repeats its heading | - | eyebrow vs heading | P2 §Eyebrows; L94 |
 | BAN-4 Decoration on legal pages | - | screenshot review | L94 |

@@ -19,14 +19,14 @@ Task ID and closure criterion · base sha to build on · write-list (the only fi
 
 ## Order of work
 1. **Check your base.** You run in a fresh worktree. `git log -1` and `git merge-base --is-ancestor <base sha> HEAD`. If the base is missing, fetch and rebase onto it, or stop and report; never build on the wrong tree.
-2. **Branch** `t<n>-<slug>`. Registry rows only via `node "$CLOCKWORK_TOOLS/registry.mjs" …`; it writes the main copy for you.
+2. **Branch** `t<n>-<slug>`. Registry rows only via `node .claude/tools/registry.mjs …`; it writes the main copy for you.
 3. **Measure before changing.** Read the served markup and computed style of the exact element; the brief is a claim and may be wrong. If it is wrong, stop and say so with the numbers.
 4. **Build inside the write-list only.** A needed file outside it → stop and ask the orchestrator. Defects you notice elsewhere → report them, do not fix them.
 5. **Never fake success.** No success state over something that did not happen, no 200 with an apology body. Placeholder content is flagged in the data so it cannot publish.
 6. **Commit by explicit path** as soon as a piece works (`git add <paths>`; never `-A`, `.`, `-a`, `--no-verify`, `git stash`).
 7. **Run the project's real build**, then lint and test. `tsc --noEmit` is not the build. Report exactly which ran.
 8. Your screenshots are for iterating, not proof.
-9. **Hand over.** Set the row to BUILT: `node "$CLOCKWORK_TOOLS/registry.mjs" status T-<n> "🔧 BUILT"` and `append T-<n> --text "sha <sha7> · build ok · lint ok · test not set up"`. Clean up scratch files and servers you started.
+9. **Hand over.** Set the row to BUILT: `node .claude/tools/registry.mjs status T-<n> "🔧 BUILT"` and `append T-<n> --text "sha <sha7> · build ok · lint ok · test not set up"`. Clean up scratch files and servers you started.
 
 ## Return exactly this
 ```

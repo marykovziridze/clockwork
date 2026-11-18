@@ -24,7 +24,7 @@ Copy `.claude/skills/overnight/plan-template.md` to `PM/overnight/OVERNIGHT-PLAN
 Sort the candidate work into three buckets (the preflight refuses a plan with an empty bucket; write `none` if it is honestly empty):
 1. **Has a pass/fail**: build it, verify it with a fresh verifier plus an adversarial refuter (a second verifier told to break it). A night of verification only is a valid night.
 2. **Is a judgement**: write the proposal and its cost. Do not build it.
-3. **Has a pass/fail but needs the user**: touches production data, main, an outgoing message, billing or a ratified surface. Queue it: `node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact one-line fix, and why it waits>"` (OPEN-ASKS).
+3. **Has a pass/fail but needs the user**: touches production data, main, an outgoing message, billing or a ratified surface. Queue it: `node .claude/tools/registry.mjs mint A --title "<exact one-line fix, and why it waits>"` (OPEN-ASKS).
 
 When sources disagree on structure or content, the one ranking with a source (one project's ruling, written for structure questions) is: the recorded decision (a ✅ VERIFIED CD row; solo: D row; one still "to confirm" is not), then the sitemap/IA, then the wireframe or generated build (trusted for layout, not for lists). Design changes go to the designer; never override a design sign-off. Anything else unclear: flag it once, log the deviation, keep it revertable in one commit.
 
@@ -50,7 +50,7 @@ Every check prints PASS, WARN or FAIL. Add `--until HH:MM` to override the plan'
 The window's first prompt is one `/goal` line (at most 4,000 characters, checked by the preflight): the goal, then "done when every Bucket 1 item has a ledger line saying VERIFIED (its check run with the output printed, then a fresh verifier) or FLAGGED after 2 failed attempts, OR the stop time arrives (read from date), OR the launch cap is used up". One passing command does not end the night while Bucket 1 still has work. A slash command as the initial prompt works (tested on 2.1.285). The evaluator reads only the transcript, which is why the session must print commands and their output.
 
 ## 3. What the night session does each cycle
-1. Run `date` and print it. Past the stop time: go to step 7. Never estimate the time.
+1. Run `node .claude/tools/registry.mjs now` and print it. Past the stop time: go to step 7. Never estimate the time.
 2. Re-read `PM/overnight/OVERNIGHT-PLAN.md` and the ledger (`PM/overnight/OVERNIGHT-LEDGER.md`). Assume no memory of earlier turns; the context gets compacted.
 3. Pick one slice: the highest-value unblocked Bucket 1 item. Independent slices (no shared file) go to the `build-slices` workflow: args `{"base": "<sha>", "slices": [{"id": "T-<n>", "goal": "…", "closes_when": "…", "files": ["<exact paths>"], "check": "<command>"}]}`; it runs at most 4 builders, each in its own worktree, and refuses overlapping file lists. One dependent chain: a single slice of `build-slices`, or `EnterWorktree`, build and commit there, then `ExitWorktree` before writing the ledger; never edit code in the main checkout (guard-edit denies it overnight). Never SendMessage an agent inside a running workflow; collect decisions for the integrate step. Merge returned branches one at a time.
 4. Each agent writes its report stub to disk first and commits as soon as something verifies (work-in-progress commits are fine).
@@ -60,7 +60,7 @@ The window's first prompt is one `/goal` line (at most 4,000 characters, checked
 
 A dead agent (limit hit, crash): resume it from its transcript with "write the report from what you measured"; if the transcript is gone, relaunch fresh with the facts restated. Never resume an agent that finished.
 
-If the usage limit hits, the window waits and continues on its own. It re-arms at most twice in a row; a reset more than 24 h away or more than 30 min of Mac sleep needs the user (press Enter). At the stop time `overnight.sh` writes `.claude/.state/overnight-stop`: from then on the guard refuses new commands and launches (reading, `date`, git add/commit, registry.mjs and the doctor still run), and 30 min later it ends `caffeinate`. The window stays open.
+If the usage limit hits, the window waits and continues on its own. It re-arms at most twice in a row; a reset more than 24 h away or more than 30 min of Mac sleep needs the user (press Enter). At the stop time `overnight.sh` writes `.claude/.state/overnight-stop`: from then on the guard refuses new commands and launches (reading, git add/commit, registry.mjs and the doctor still run), and 30 min later it ends `caffeinate`. The window stays open.
 
 ## 4. When a cloud routine is the better tool
 `/schedule` creates a routine that runs on Anthropic's cloud (https://code.claude.com/docs/en/routines, research preview): it clones the repository's default branch on each run, works with the laptop closed, and uses claude.ai connectors. Use it for repo-only chores: a nightly test run, dependency check, docs drift. Use `/overnight` when the work needs local files, worktrees, env files, a local database or preview builds, or when the night must build and verify across many pages.

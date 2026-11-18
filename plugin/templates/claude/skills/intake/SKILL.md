@@ -52,7 +52,7 @@ Read the plan output; `to confirm with the user` lines are for step 7. `unroutab
 
 ## 5. Write the rows (serial, through the tool)
 `intake.mjs apply PM/meetings/<folder>/plan.json` (or `plan-2.json` …)
-It takes a registry backup, then mints each row with `node "$CLOCKWORK_TOOLS/registry.mjs" mint …`, one at a time, and records every `OK <ID>` in `manifest.json` and `dispatch.md` (item → file → ID → quote). Never run two applies or mints in parallel. A re-run retries failed rows; after a re-plan it keeps written rows and mints new items.
+It takes a registry backup, then mints each row with `node .claude/tools/registry.mjs mint …`, one at a time, and records every `OK <ID>` in `manifest.json` and `dispatch.md` (item → file → ID → quote). Never run two applies or mints in parallel. A re-run retries failed rows; after a re-plan it keeps written rows and mints new items.
 Apply also writes the log entry (MEETING-LOG `## Log`; solo: PM/INTAKE-LOG.md; it carries the source hash that makes step 1's repeat check work). A FACTS line or Standing Obligation from a source waits for the user's yes (step 7), then one each:
 `intake.mjs landed <manifest.json> <n> --confirmed --write --line "<new line>" [--replace "<exact old line>"]` (through `registry.mjs line`; the old line must match exactly once; on no: `landed <manifest.json> <n> --declined`). FACTS lines are table rows (`| Launch date | 2026-12-01 | <as of> | <source> |`); a blank row for that fact is filled with `--replace "<the blank row>"`, never added again. `plan` prints the exact form.
 A verbal decision overriding a rule: its CD row (solo: D) names who decided, what it replaces and how to revert; fix code comments restating the old rule.

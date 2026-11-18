@@ -3,7 +3,7 @@
 // Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"]
 //        [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable]
 //        [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env] [--allow-downgrade]
-//        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this Mac)
+//        node install.mjs --global-skill [--apply]   (installs /clockwork-onboard for every project on this computer)
 //        node install.mjs <projectDir> --remove [--include-data] [--yes]   (takes Clockwork out of a project)
 // Default is a DRY RUN: prints the plan, writes nothing. Exit 0 ok · 1 refused / conflicts left · 2 crashed.
 // Env (tests): CLOCKWORK_TEMPLATES = templates dir; CLOCKWORK_SYNCED_ROOTS = synced roots (path.delimiter-separated; replaces the defaults).
@@ -13,6 +13,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { syncedRoots, syncedRootOf as syncedRootOfShared, skillKitPath } from './onboard/platform.mjs';
 
 const STACKS = ['nextjs', 'wordpress', 'python', 'other'];
 const MODES = ['client', 'solo'];
@@ -104,26 +105,8 @@ function parseArgs(argv) {
   return o;
 }
 
-// Synced folders: iCloud Drive, CloudStorage (OneDrive, Dropbox, Google Drive), and Desktop/Documents when
-// iCloud "Desktop & Documents" sync is on (its Desktop/Documents folders exist under com~apple~CloudDocs).
-function syncedRoots() {
-  const env = process.env.CLOCKWORK_SYNCED_ROOTS;
-  if (env !== undefined) return env.split(path.delimiter).filter(Boolean);
-  const h = os.homedir();
-  const docs = path.join(h, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
-  const roots = [path.join(h, 'Library', 'Mobile Documents'), path.join(h, 'Library', 'CloudStorage')];
-  if (exists(path.join(docs, 'Desktop')) || exists(path.join(docs, 'Documents'))) roots.push(path.join(h, 'Desktop'), path.join(h, 'Documents'));
-  return roots;
-}
-function syncedRootOf(real) {
-  const norm = (p) => (process.platform === 'darwin' ? p.toLowerCase() : p);
-  for (const r of syncedRoots()) {
-    let rr = path.resolve(r);
-    try { rr = fs.realpathSync(rr); } catch { /* root missing: compare as written */ }
-    if (norm(real) === norm(rr) || norm(real).startsWith(norm(rr + path.sep))) return r;
-  }
-  return null;
-}
+// Synced folders (iCloud, OneDrive, Dropbox, Google Drive …, per OS): onboard/platform.mjs, shared with onboard.mjs.
+const syncedRootOf = (real) => syncedRootOfShared(real, { roots: syncedRoots() });
 
 function walk(dir, base = dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -450,7 +433,7 @@ function removeKit(o) {
   return 0;
 }
 
-// --global-skill: installs the onboarding skill for every project on this Mac (decision D16). Personal skills live at
+// --global-skill: installs the onboarding skill for every project on this computer (decision D16). Personal skills live at
 // ~/.claude/skills/<name>/SKILL.md (https://code.claude.com/docs/en/skills.md, read 2026-09-30). The copied SKILL.md
 // records this kit's absolute path as its default KIT ($CLOCKWORK_KIT still wins); clockwork-kit.json is the version
 // stamp. A changed copy is backed up to ~/.claude/clockwork-backups/ first: a backup inside ~/.claude/skills/ would
@@ -471,7 +454,9 @@ function globalSkill(apply) {
   let version = 'unknown';
   try { version = fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim() || version; } catch { /* stays unknown */ }
   for (const f of SKILL_FILES) if (!exists(path.join(SRC, f))) fail(`${path.join(SRC, f)} is missing; nothing written`);
-  if (/["}$`\\\n]/.test(KIT)) fail(`the kit path ${KIT} holds a character the skill's shell lines cannot carry; move the kit`);
+  // Windows: written with "/" (Node reads it; cross-check E-7). A quote, $ or ` cannot be carried in a command line.
+  const KITW = skillKitPath(KIT);
+  if (!KITW) fail(`the kit path ${KIT} holds a character (", $ or \`) the skill's command lines cannot carry; move the kit`);
   // What the skill folder must hold: every source file, SKILL.md with this kit as its default KIT.
   const want = new Map();
   for (const f of SKILL_FILES) {
@@ -479,10 +464,10 @@ function globalSkill(apply) {
     for (const r of rels) want.set(r, fs.readFileSync(path.join(SRC, r)));
   }
   const skill = want.get('SKILL.md').toString('utf8');
-  const recorded = /KIT="\$\{CLOCKWORK_KIT:-([^}"]+)\}"/.exec(skill)?.[1];
-  if (!recorded) fail(`onboard/SKILL.md has no KIT="\${CLOCKWORK_KIT:-…}" line, so the copy could not find the kit; nothing written`);
+  const recorded = /process\.env\.CLOCKWORK_KIT` prints, if not `undefined`; else `([^`]+)`/.exec(skill)?.[1];
+  if (!recorded) fail('onboard/SKILL.md has no KIT line (process.env.CLOCKWORK_KIT, else a default), so the copy could not find the kit; nothing written');
   // Its step 0 compares this stamp with "$KIT/VERSION", so a copy older than its kit says so (E-24).
-  want.set('SKILL.md', Buffer.from(skill.split(recorded).join(KIT).replaceAll('0.0.0-unstamped', version)));
+  want.set('SKILL.md', Buffer.from(skill.split(recorded).join(KITW).replaceAll('0.0.0-unstamped', version)));
   const stamp = { skill: 'clockwork-onboard', clockworkVersion: version, kit: KIT, installedAt: new Date().toISOString(), files: Object.fromEntries([...want].map(([r, b]) => [r, sha(b)])) };
   // Up to date = same files, same bytes, same kit and version (the date does not count).
   let current = false, had = [];
