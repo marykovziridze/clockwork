@@ -7,10 +7,17 @@
 //   node intake.mjs start --file <raw> --date YYYY-MM-DD --topic "…" --kind call|email|chat|feedback|recap|notes
 //                         [--paraphrase] [--merged-speakers] [--origin "…"]
 //   node intake.mjs chunks <source.md> [--max 8000]    line ranges for the intake workflow
+//   node intake.mjs agents <source.md>…               workflow runs (at most 8 chunks, 4 sources each) and the
+//                                                     agent count, model and token estimate of each: shown before a run
 //   node intake.mjs routes                            parse and check routing.md
 //   node intake.mjs plan <items.json>                 schema + verbatim-quote gate + routing → plan.json
 //   node intake.mjs apply <plan.json>                 backup, mint rows ONE AT A TIME via registry.mjs, write the MEETING-LOG entry
-//   node intake.mjs landed <manifest.json> <n> --line "exact text" [--write [--replace "<exact old line>"]]
+// One meeting folder may hold several sources (source.md, source-2.md, …): each has its own items, plan, manifest and
+// dispatch (items-2.json, plan-2.json, manifest-2.json, dispatch-2.md for source-2.md), so a second source is routed too.
+// A source never settles anything: rows it gives are ⬜ OPEN, tasks are preview, and no Q row is closed. Only the user's
+// own answer in the session sets ✅ VERIFIED or ship (plan and apply list what to ask them).
+//   node intake.mjs landed <manifest.json> <n> --confirmed --line "exact text" [--write [--replace "<exact old line>"]]
+//   node intake.mjs landed <manifest.json> <n> --declined     the user said no: nothing is written, verify accepts it
 // Path arguments may be relative to the project root (as `start` prints them) or to the current folder, so every
 // command works from a worktree too; all writes go to the main copy through registry.mjs."
 //   node intake.mjs verify <manifest.json>            quotes, rows, hand edits, MEETING-LOG hash
@@ -44,10 +51,17 @@ export function normalise(text) {
 export const hashText = (t) => 'sha256:' + crypto.createHash('sha256').update(normalise(t)).digest('hex');
 // Quotes are matched after whitespace, curly-quote and dash normalisation; everything else must be exact.
 export const normQuote = (t) => normalise(t).replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...');
+// A quote must prove something (cross-check D-12, verify-g5 N-3): at least 4 words, 3 of them different, and 20
+// characters ("the site" or "it is on it" match almost anywhere), found exactly once in the source.
 export function quoteFound(body, quote) {
   const q = normQuote(quote || '');
-  if (q.length < 8) return { ok: false, why: 'quote missing or shorter than 8 characters' };
-  return normQuote(body).includes(q) ? { ok: true } : { ok: false, why: 'quote not found verbatim in the source' };
+  const words = q.toLowerCase().split(' ').filter(Boolean);
+  if (words.length < 4 || new Set(words).size < 3 || q.length < 20) return { ok: false, why: 'quote missing or too short (needs 4 words, 3 different, and 20 characters)' };
+  const b = normQuote(body);
+  const at = b.indexOf(q);
+  if (at < 0) return { ok: false, why: 'quote not found verbatim in the source' };
+  if (b.indexOf(q, at + 1) >= 0) return { ok: false, why: 'quote found more than once in the source: quote more of the sentence so it points to one place' };
+  return { ok: true };
 }
 export function folderName(date, topic) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '') || refuse('--date must be YYYY-MM-DD (the meeting or mail date)');
@@ -62,7 +76,15 @@ export function splitSource(text) {
   const rest = text.slice(i + MARKER.length).replace(/^\r?\n/, '');
   return { header, body: rest, bodyStartLine: header.split('\n').length + 1 };
 }
-const esc = (s) => String(s ?? '').replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
+// Per-source file names: source.md → plan.json, source-2.md → plan-2.json.
+export const sourceSuffix = (src) => /^source(-\d+)?\.md$/.exec(path.basename(String(src || '')))?.[1] || '';
+export const sideFile = (src, kind, ext = 'json') => `${kind}${sourceSuffix(src)}.${ext}`;
+// Types the contradiction check must have run on: without it "no conflicts" means "never checked".
+export const CHECKED_TYPES = new Set(['decision', 'fact', 'deadline', 'design_rule', 'client_approval']);
+// Types whose row says something is settled: minted ⬜ OPEN "to confirm with the user", never ✅ VERIFIED from a source.
+export const SETTLING_TYPES = new Set(['decision', 'design_rule', 'client_approval']);
+// Every line break counts: \r\n, a lone \r (some editors break on it) and U+2028/2029 (cross-check D-11, verify-g5 N-4).
+const esc = (s) => String(s ?? '').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
 const splitCells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 
 export function parseRoutes(md, schemaTypes) {
@@ -127,6 +149,45 @@ export function chunkLines(text, max = 8000) {
   return out;
 }
 
+// Hard maxima of one intake workflow run. workflows/intake.js holds the same numbers (a test checks they match): an
+// extractor and a critic per chunk (quotes are checked in code), and at most two contradiction-check agents per
+// source. 8 x 2 + 4 x 2 = 24 agents at most, under the 25 that Claude Code flags as large and far under its 1,000
+// (https://code.claude.com/docs/en/workflows "Behavior and limits", read 2026-11-17).
+export const RUN_MAX = { chunks: 8, sources: 4, perChunk: 2, conflictsPerSource: 2 };
+export const TOKENS_PER_AGENT = 30_000; // instructions and answer per agent: an assumption, not measured; the chunk text is added on top
+export const CHUNK_MAX = 16_000; // --max cap, and twice it is the most text one chunk may carry (verify-g3 N7: one 500 KB line was one chunk)
+// The model an agent file pins (`model:` in its frontmatter); null = inherit = the session's model.
+export function agentModelOf(file) {
+  try {
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));
+    const m = fm && /^model:\s*([^\s#]+)/m.exec(fm[1]);
+    return m && m[1] !== 'inherit' ? m[1] : null;
+  } catch { return null; }
+}
+// Split [{source, chunks}] into runs of at most RUN_MAX.chunks chunks and RUN_MAX.sources sources, in order.
+export function planRuns(sources, model = null) {
+  const runs = []; let cur = null;
+  for (const s of sources) {
+    for (const c of s.chunks) {
+      if (!cur || cur.chunks === RUN_MAX.chunks || (!cur.sources.some((x) => x.source === s.source) && cur.sources.length === RUN_MAX.sources)) { cur = { sources: [], chunks: 0 }; runs.push(cur); }
+      let e = cur.sources.find((x) => x.source === s.source);
+      if (!e) { e = { source: s.source, chunks: [] }; cur.sources.push(e); }
+      e.chunks.push(c); cur.chunks++;
+      if (s.header !== undefined) e.header = s.header;
+    }
+  }
+  const who = model ? `on ${model} (the extractor agent's model)` : "on the session's model (the extractor agent sets none)";
+  return runs.map((r, i) => {
+    const maxAgents = r.chunks * RUN_MAX.perChunk + r.sources.length * RUN_MAX.conflictsPerSource;
+    const textBytes = r.sources.reduce((n, s) => n + s.chunks.reduce((m, c) => m + Buffer.byteLength(c.text || ''), 0), 0);
+    // Each chunk's text is read twice (extractor and critic): about 4 bytes a token.
+    const total = maxAgents * TOKENS_PER_AGENT + 2 * Math.ceil(textBytes / 4);
+    return { sources: r.sources, maxAgents,
+      line: `PLAN run ${i + 1} of ${runs.length}: ${r.chunks} chunk(s) of ${r.sources.length} source(s), at most ${maxAgents} agents, all ${who} · about ${(total / 1e6).toFixed(1)}M tokens (assumption: ~${TOKENS_PER_AGENT / 1000}k per agent plus each chunk's text read twice, not measured)${textBytes ? `, plus about ${Math.ceil(textBytes / 4000)}k tokens this session writes to pass the source text in` : ''}` };
+  });
+}
+
+const OPEN_TO_CONFIRM = '⬜ OPEN to confirm with the user';
 const fill = (tpl, v) => String(tpl || '').replace(/\{(\w+)\}/g, (_, k) => (k === 'due_note' ? v[k] ?? '' : esc(v[k] ?? '')));
 // Older project-owned routing.md files still carry "tbd" as a task's deploy class (registry.mjs wants preview or ship)
 // and ", due {due}" with no date: both are mended here, so a project need not rewrite its routing table.
@@ -137,6 +198,7 @@ const cellsFor = (r, v) => {
 };
 export function planItems(extraction, { body, header, sourceRel, date, routes, schema, sectionExists }) {
   const paraphrase = /paraphrase, not transcript/i.test(header) || /speakers merged/i.test(header);
+  const quoted = new Set(); // one sentence backs one item of a type: a second item of the same type on it is dropped
   return extraction.items.map((raw, i) => {
     const it = { ...raw, n: Number.isInteger(raw?.n) ? raw.n : i + 1 };
     const base = { n: it.n, type: it.type, summary: it.summary || '', quote: it.quote || '', where: it.where || '', owner: it.owner || '', due: it.due || '' };
@@ -144,8 +206,12 @@ export function planItems(extraction, { body, header, sourceRel, date, routes, s
     if (errs.length) return { ...base, state: 'dropped', reason: `invalid item: ${errs.slice(0, 3).join('; ')}` };
     const q = quoteFound(body, it.quote);
     if (!q.ok) return { ...base, state: 'dropped', reason: q.why };
+    const qk = `${it.type}|${normQuote(it.quote)}`;
+    if (quoted.has(qk)) return { ...base, state: 'dropped', reason: `the same quote already backs another ${it.type} item` };
+    quoted.add(qk);
     const attribution = paraphrase && !!it.owner;
     if (it.conflicts.length) return { ...base, state: 'held', reason: 'contradicts ' + it.conflicts.map((c) => `${c.with} (${c.detail})`).join('; '), attribution };
+    if (CHECKED_TYPES.has(it.type) && it.conflicts_checked !== true) return { ...base, state: 'held', reason: 'contradiction check did not run on this item (conflicts_checked is not true): no conflict found is not the same as none', attribution };
     if (it.metric && it.metric.producible !== 'yes') return { ...base, state: 'held', reason: `metric not proven producible: ${it.metric.claim} (${it.metric.evidence || 'unchecked'})`, attribution };
     const key = it.new_scope ? 'commercial' : it.type;
     const r = routes[key];
@@ -154,42 +220,59 @@ export function planItems(extraction, { body, header, sourceRel, date, routes, s
     if (!sectionExists(r.file, r.section)) return { ...base, route: key, state: 'unroutable', reason: `${r.file} has no "${r.section}" section` };
     const v = { ...it, date, source: `${sourceRel} @ ${it.where}${attribution ? ' · owner from a paraphrase, unconfirmed' : ''}`, closes_when: it.closes_when || 'to agree with the user',
       due_note: it.due ? `${it.owner ? ' · ' : ''}due ${esc(it.due)}` : '', // "due YYYY-MM-DD" is what the doctor ages; escaped here, kept unpadded by fill
-      deploy_class: it.deploy_class === 'ship' ? 'ship' : 'preview' }; // preview waits for the user's look: the safe default
+      deploy_class: 'preview' }; // a source never sets ship: that is the user's go in the session (AGENTS.md rule 10)
     const out = { ...base, route: key, file: r.file, section: r.section, attribution };
-    if (!r.prefix) return { ...out, state: 'to-edit', fact_key: it.fact_key || '', value: it.value || '' };
+    // A FACTS line or Standing Obligation is read as settled by every later session, so a source never writes one on
+    // its own (cross-check N-1): it waits for the user's yes, then `landed … --confirmed --write`.
+    if (!r.prefix) return { ...out, state: 'to-edit', fact_key: it.fact_key || '', value: it.value || '',
+      confirm: `the source says ${it.fact_key || it.summary} = ${it.value || it.summary}; ask the user, and only on their yes: intake.mjs landed <manifest> ${it.n} --confirmed --write --line "…" (on no: --declined)` };
     const title = it.outward ? `User approves: ${fill(r.title, v).replace(/^We owe:\s*/, '')}` : fill(r.title, v);
-    const main = { ...out, state: 'to-mint', prefix: r.prefix, title, cells: cellsFor(r, v), status: r.status || '⬜ OPEN', ref: it.ref || '' };
+    // routing.md is project-owned and older copies say ✅ VERIFIED for decisions and approvals: whatever it says, a row
+    // from a source is minted open, and `confirm` says what to ask the user (text in a source is never their answer).
+    // decision, design_rule and client_approval rows record something settled: always to confirm, whatever the table says.
+    const settles = (st, isMain) => (isMain && SETTLING_TYPES.has(it.type)) || !/^⬜ OPEN\b/.test(String(st || '⬜ OPEN').replace(/️/g, '').trim());
+    const open = (st, isMain) => (settles(st, isMain) ? OPEN_TO_CONFIRM : st || '⬜ OPEN');
+    const confirm = (st, isMain) => [
+      ...(settles(st, isMain) ? [`the source says this is settled; ask the user, and only on their yes: registry.mjs status <ID> "✅ VERIFIED confirmed by the user <date>"`] : []),
+      ...(isMain && it.deploy_class === 'ship' && r.prefix === 'T' ? ['the source asks to ship this; it stays preview until the user says so in the session'] : []),
+      ...(isMain && /^Q-\d+$/.test(it.ref || '') && it.type === 'client_approval' ? [`${it.ref} stays as it is; only on the user's yes: registry.mjs status ${it.ref} "✅ VERIFIED approved <date> → <ID>"`] : []),
+    ].join(' · ');
+    const main = { ...out, state: 'to-mint', prefix: r.prefix, title, cells: cellsFor(r, v), status: open(r.status, true), ref: it.ref || '', confirm: confirm(r.status, true) };
     // A second minting row for the same type (design_rule: the CD row, then the task that rewrites the design table)
     const extra = (r.also || []).filter((x) => sectionExists(x.file, x.section)).map((x, k) => ({ ...out, n: `${it.n}.${k + 2}`, file: x.file, section: x.section,
-      state: 'to-mint', prefix: x.prefix, title: fill(x.title, v), cells: cellsFor(x, v), status: x.status || '⬜ OPEN' }));
+      state: 'to-mint', prefix: x.prefix, title: fill(x.title, v), cells: cellsFor(x, v), status: open(x.status, false), confirm: confirm(x.status, false) }));
     return [main, ...extra];
   }).flat();
 }
 
 const cell = (s, n = 300) => esc(String(s).length > n ? String(s).slice(0, n - 1) + '…' : s);
 export function renderDispatch(m) {
-  const L = [`# Dispatch: ${m.folder}`, `Source: ${m.source} · ${m.hash} · ${m.kind} · meeting ${m.date}`,
-    `Coverage: speakers ${m.coverage.speakers.join(', ') || 'none named'} · attachments ${m.coverage.attachments.join(', ') || 'none'} · pages ${m.coverage.pages.join(', ') || 'n/a'} · lines ${m.coverage.lines || '?'}`,
-    `Not covered or not pulled: ${m.not_covered.join(' · ') || 'nothing listed'}`, '',
+  // Every value here came from a model or a source: escaped, so no line break or "|" can forge a row or an entry.
+  const list = (a, none) => (a || []).map((x) => cell(x, 200)).join(', ') || none;
+  const L = [`# Dispatch: ${esc(m.folder)}`, `Source: ${esc(m.source)} · ${esc(m.hash)} · ${esc(m.kind)} · meeting ${esc(m.date)}`,
+    `Coverage: speakers ${list(m.coverage.speakers, 'none named')} · attachments ${list(m.coverage.attachments, 'none')} · pages ${list(m.coverage.pages, 'n/a')} · lines ${cell(m.coverage.lines || '?', 200)}`,
+    `Not covered or not pulled: ${(m.not_covered || []).map((x) => cell(x, 300)).join(' · ') || 'nothing listed'}`, '',
     '## Routed', '| # | Type | File | ID or line | Quote |', '|---|---|---|---|---|'];
-  for (const it of m.items.filter((x) => ['minted', 'to-mint', 'to-edit', 'landed', 'error'].includes(x.state))) {
-    const where = it.id || (it.state === 'landed' ? `line: ${it.line}` : it.state === 'error' ? `ERR ${it.error}` : it.state === 'to-edit' ? 'NOT WRITTEN YET' : 'not minted yet');
-    L.push(`| ${it.n} | ${it.route} | ${esc(it.file)}${it.section ? ' · ' + esc(it.section) : ''} | ${cell(where, 200)} | "${cell(it.quote)}" |`);
+  for (const it of m.items.filter((x) => ['minted', 'to-mint', 'to-edit', 'landed', 'declined', 'error'].includes(x.state))) {
+    const where = it.id || (it.state === 'landed' ? `line: ${it.line}` : it.state === 'error' ? `ERR ${it.error}` : it.state === 'to-edit' ? 'NOT WRITTEN YET: to confirm with the user' : 'not minted yet');
+    L.push(`| ${esc(it.n)} | ${esc(it.route)} | ${esc(it.file)}${it.section ? ' · ' + esc(it.section) : ''} | ${cell(where, 200)} | "${cell(it.quote)}" |`);
   }
   L.push('', '## Held for the user', '| # | Type | Why | Quote |', '|---|---|---|---|');
-  for (const it of m.items.filter((x) => ['held', 'reply', 'unroutable'].includes(x.state))) L.push(`| ${it.n} | ${it.type} | ${cell(it.reason, 200)} | "${cell(it.quote)}" |`);
+  for (const it of m.items.filter((x) => ['held', 'reply', 'unroutable'].includes(x.state))) L.push(`| ${esc(it.n)} | ${esc(it.type)} | ${cell(it.reason, 200)} | "${cell(it.quote)}" |`);
   L.push('', '## Dropped (no verbatim quote)', '| # | Summary | Why |', '|---|---|---|');
-  for (const it of m.items.filter((x) => x.state === 'dropped')) L.push(`| ${it.n} | ${cell(it.summary, 200)} | ${cell(it.reason, 200)} |`);
+  for (const it of m.items.filter((x) => x.state === 'dropped')) L.push(`| ${esc(it.n)} | ${cell(it.summary, 200)} | ${cell(it.reason, 200)} |`);
   const attr = m.items.filter((x) => x.attribution);
-  if (attr.length) L.push('', '## Attribution to confirm', ...attr.map((x) => `- #${x.n} owner "${esc(x.owner)}" comes from a paraphrase or merged-speaker export`));
+  const conf = m.items.filter((x) => x.confirm && !['landed', 'declined'].includes(x.state));
+  if (conf.length) L.push('', '## To confirm with the user (a source is not their answer)', ...conf.map((x) => `- #${esc(x.n)} ${esc(x.id || 'not minted yet')}: ${esc(x.confirm)}`));
+  if (attr.length) L.push('', '## Attribution to confirm', ...attr.map((x) => `- #${esc(x.n)} owner "${esc(x.owner)}" comes from a paraphrase or merged-speaker export`));
   return L.join('\n') + '\n';
 }
 export function meetingLogEntry(m) {
-  const who = m.coverage.speakers.join(', ') || 'unknown';
-  const out = [`### ${m.date} — ${m.kind} with ${who}`, `Source: ${m.source} · ${m.hash}${m.paraphrase ? ' · paraphrase, not transcript' : ''} · dispatch: ${path.posix.join(path.posix.dirname(m.source), 'dispatch.md')}`];
+  const who = (m.coverage.speakers || []).map((x) => cell(x, 80)).join(', ') || 'unknown';
+  const out = [`### ${esc(m.date)} — ${esc(m.kind)} with ${who}`, `Source: ${esc(m.source)} · ${esc(m.hash)}${m.paraphrase ? ' · paraphrase, not transcript' : ''} · dispatch: ${esc(path.posix.join(path.posix.dirname(m.source), sideFile(m.source, 'dispatch', 'md')))}`];
   for (const it of m.items.filter((x) => x.state !== 'dropped')) {
-    const to = it.id || (it.state === 'landed' || it.state === 'to-edit' ? `${it.file} (${it.fact_key || it.section})` : it.state === 'reply' ? 'question for the user' : `held: ${it.reason}`);
-    out.push(`- ${esc(it.summary)} → ${to}`);
+    const to = it.id || (it.state === 'declined' ? 'declined by the user' : it.state === 'landed' || it.state === 'to-edit' ? `${it.file} (${it.fact_key || it.section})${it.state === 'to-edit' ? ', to confirm with the user' : ''}` : it.state === 'reply' ? 'question for the user' : `held: ${it.reason}`);
+    out.push(`- ${esc(it.summary)} → ${esc(to)}`);
   }
   return out.join('\n');
 }
@@ -246,7 +329,8 @@ function findIngested(P, hash) {
     let date = '?';
     for (const l of P.read(P.reg(f)).split('\n')) {
       const h = /^###\s+(\d{4}-\d{2}-\d{2})/.exec(l); if (h) date = h[1];
-      if (l.includes(hash)) return { done: `${date} (${f})` };
+      // Only an entry's own "Source: … sha256:…" line counts: a hash quoted in a summary or a heading is not a record.
+      if (/^\s*Source:/.test(l) && l.includes(hash)) return { done: `${date} (${f})` };
     }
   }
   const dir = path.join(P.root, 'PM', 'meetings');
@@ -258,8 +342,9 @@ function findIngested(P, hash) {
       const head = splitSource(fs.readFileSync(path.join(sub, f), 'utf8')).header;
       if (!head.includes(hash)) continue;
       const rel = path.posix.join('PM/meetings', d, f), when = /Ingested: (\d{4}-\d{2}-\d{2})/.exec(head)?.[1] || '?';
-      if (exists(path.join(sub, 'manifest.json'))) return { resume: 'apply', rel, folder: d, when };
-      return { resume: exists(path.join(sub, 'plan.json')) ? 'apply' : exists(path.join(sub, 'items.json')) ? 'plan' : 'extract', rel, folder: d, when };
+      const has = (kind) => exists(path.join(sub, sideFile(f, kind))); // this source's own files, not the folder's first
+      if (has('manifest')) return { resume: 'apply', rel, folder: d, when, plan: sideFile(f, 'plan') };
+      return { resume: has('plan') ? 'apply' : has('items') ? 'plan' : 'extract', rel, folder: d, when, items: sideFile(f, 'items'), plan: sideFile(f, 'plan') };
     }
   }
   return null;
@@ -301,7 +386,7 @@ const CMD = {
     const seen = findIngested(P, hash);
     if (seen?.done) { say(`ALREADY ingested ${seen.done} · ${hash}`); process.exitCode = 3; return null; }
     if (seen?.resume) {
-      const next = { extract: 'step 3 (extract into items.json)', plan: 'step 4 (plan items.json)', apply: 'step 5 (apply plan.json; it retries only rows not minted)' }[seen.resume];
+      const next = { extract: `step 3 (extract into ${seen.items})`, plan: `step 4 (plan ${seen.items})`, apply: `step 5 (apply ${seen.plan}; it retries only rows not minted)` }[seen.resume];
       say(JSON.stringify({ folder: seen.folder, source: seen.rel, hash, resume: seen.resume }));
       say(`RESUME saved ${seen.when} as ${seen.rel} but never routed: continue at ${next}. Nothing new was saved.`);
       return seen.rel;
@@ -319,10 +404,28 @@ const CMD = {
     fs.writeFileSync(path.join(dir, file), head.join('\n') + raw, { flag: 'wx' });
     const rel = path.posix.join('PM/meetings', folder, file);
     const bytes = Buffer.byteLength(raw);
-    say(JSON.stringify({ folder, source: rel, hash, bytes, lines: raw.split('\n').length, useWorkflow: bytes > 8000 }));
+    say(JSON.stringify({ folder, source: rel, hash, bytes, lines: raw.split('\n').length, useWorkflow: bytes > 8000, items: sideFile(file, 'items') }));
     return rel;
   },
   chunks(a) { say(JSON.stringify(chunkLines(readUtf8(a._[1] || refuse('usage: chunks <source.md>')), Number(a.max) || 8000))); return 'chunks'; },
+  agents(a) {
+    const files = a._.slice(1);
+    if (!files.length) refuse('usage: agents <source.md> [<source.md> …]');
+    // Each chunk carries its text: the extractor has no file tools and reads only its brief (cross-check D-6).
+    const runs = planRuns(files.map((f) => {
+      const text = readUtf8(f), lines = text.split('\n');
+      const max = Math.min(CHUNK_MAX, Number(a.max) || 8000);
+      return { source: f, header: splitSource(text).header.replace(MARKER, '').trim(),
+        chunks: chunkLines(text, max).map((c) => {
+          const t = lines.slice(c.startLine - 1, c.endLine).join('\n');
+          if (Buffer.byteLength(t) > 2 * CHUNK_MAX) refuse(`${f} lines ${c.startLine}-${c.endLine} are ${Math.round(Buffer.byteLength(t) / 1024)} KB in one piece (a very long line): save the source with its line breaks, or split it, so no chunk is over ${2 * CHUNK_MAX / 1000} KB`);
+          return { ...c, text: t };
+        }) };
+    }), agentModelOf(path.join(HERE, '..', '..', 'agents', 'extractor.md')));
+    say(JSON.stringify(runs.map((r) => ({ sources: r.sources, maxAgents: r.maxAgents }))));
+    for (const r of runs) say(r.line);
+    return `${runs.length} run(s), at most ${runs.reduce((n, r) => n + r.maxAgents, 0)} agents in all: show the user each PLAN line and wait for their yes`;
+  },
   routes() { say(JSON.stringify(routesOrRefuse(), null, 1)); return 'routes'; },
   plan(a) {
     const P = project(); const s = schema(); const routes = routesOrRefuse();
@@ -337,19 +440,34 @@ const CMD = {
     const items = planItems(ex, { body, header, sourceRel: ex.source, date, routes, schema: s, sectionExists: P.sectionExists });
     const plan = { folder: path.basename(path.dirname(srcPath)), source: ex.source, hash, date, kind: /Kind: ([^·]+)/.exec(header)?.[1].trim() || 'call',
       paraphrase: /paraphrase, not transcript/i.test(header), coverage: ex.coverage, not_covered: ex.not_covered, items };
-    const out = path.join(path.dirname(srcPath), 'plan.json');
+    const out = path.join(path.dirname(srcPath), sideFile(ex.source, 'plan'));
     fs.writeFileSync(out, JSON.stringify(plan, null, 1));
     const count = (st) => items.filter((x) => x.state === st).length;
     say(`to mint ${count('to-mint')} · hand edits ${count('to-edit')} · held ${count('held')} · questions ${count('reply')} · dropped ${count('dropped')} · unroutable ${count('unroutable')}`);
     for (const x of items.filter((y) => ['dropped', 'unroutable', 'held'].includes(y.state))) say(`  #${x.n} ${x.state}: ${x.reason}`);
     for (const x of items.filter((y) => y.state === 'to-edit')) say(`  #${x.n} line edit: ${lineHint(P, x)}`);
+    for (const x of items.filter((y) => y.confirm)) say(`  #${x.n} to confirm with the user: ${x.confirm}`);
     if (count('unroutable')) refuse(`${count('unroutable')} item(s) unroutable; fix routing.md or the registry sections (plan written to ${out})`);
     return path.relative(P.root, out);
   },
   apply(a) {
     const P = project(); const planPath = P.arg(a._[1] || refuse('usage: apply <plan.json>'));
-    const dir = path.dirname(path.resolve(planPath)); const manPath = path.join(dir, 'manifest.json');
-    const m = exists(manPath) ? loadJSON(manPath) : loadJSON(planPath);
+    const plan = loadJSON(planPath);
+    if (!plan.source || !Array.isArray(plan.items)) refuse(`${a._[1]} is not a plan (no source or items); make it with intake.mjs plan`);
+    const dir = path.dirname(path.resolve(planPath)); const manPath = path.join(dir, sideFile(plan.source, 'manifest'));
+    const dispPath = path.join(dir, sideFile(plan.source, 'dispatch', 'md'));
+    let m = plan;
+    if (exists(manPath)) { // apply ran before for this source: keep what was written, add what a re-plan found since
+      m = loadJSON(manPath);
+      if (m.hash !== plan.hash) refuse(`${path.basename(planPath)} is for ${plan.source} (${plan.hash}) but ${path.basename(manPath)} is for ${m.source} (${m.hash}); re-run plan on this source's items file`);
+      const key = (x) => [x.n, x.type, x.prefix || '', x.file || '', normQuote(x.quote)].join('|');
+      const done = new Map(m.items.filter((x) => ['minted', 'landed'].includes(x.state)).map((x) => [key(x), x]));
+      const merged = plan.items.map((x) => done.get(key(x)) || x);
+      const kept = m.items.filter((x) => done.has(key(x)) && !merged.includes(x)); // written rows the new plan left out stay on record
+      const added = merged.filter((x) => !done.has(key(x)) && x.state === 'to-mint').length;
+      m = { ...plan, backup: added ? null : m.backup, replans: (m.replans || 0) + (added ? 1 : 0), items: [...merged, ...kept] };
+      say(`NOTE ${path.basename(manPath)} exists: kept ${done.size} written item(s), ${added} new row(s) to mint from ${path.basename(planPath)}`);
+    }
     const registry = path.join(P.root, '.claude', 'tools', 'registry.mjs');
     if (!exists(registry)) refuse(`${registry} missing; install Clockwork first`);
     const run = (args) => {
@@ -357,9 +475,9 @@ const CMD = {
       catch (e) { return { ok: false, code: e.status, out: String(e.stdout || '') + String(e.stderr || '') }; }
     };
     const last = (s) => s.trim().split('\n').pop() || '';
-    const save = () => { fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(path.join(dir, 'dispatch.md'), renderDispatch(m)); };
+    const save = () => { fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(dispPath, renderDispatch(m)); };
     if (!m.backup && m.items.some((x) => x.state === 'to-mint')) {
-      const b = run(['backup', '--reason', `intake-${m.hash.slice(7, 15)}`]);
+      const b = run(['backup', '--reason', `intake-${m.hash.slice(7, 15)}${m.replans ? `-replan${m.replans}` : ''}`]); // backups never reuse a folder
       if (!b.ok) refuse(`backup failed, nothing written: ${last(b.out)}`);
       m.backup = last(b.out); save();
     }
@@ -369,17 +487,15 @@ const CMD = {
       const id = /^OK ([A-Z]+-\d+)$/.exec(last(r.out))?.[1];
       if (r.ok && id) {
         it.state = 'minted'; it.id = id; delete it.error; say(`#${it.n} → ${id}`);
-        if (it.route === 'client_approval' && /^Q-\d+$/.test(it.ref || '')) { // the approval closes its queue row
-          const q = run(['status', it.ref, `✅ VERIFIED approved ${m.date} → ${id}`]);
-          say(q.ok ? `#${it.n} ${it.ref} → ✅ VERIFIED` : `#${it.n} WARN ${it.ref} not updated: ${last(q.out)}`);
-        }
+        // No Q row is closed here: a source saying "approved" is not the user's answer (the confirm line says what to ask).
+        if (it.confirm) { it.confirm = it.confirm.replace(/<ID>/g, id); say(`#${it.n} ${id} to confirm with the user: ${it.confirm}`); }
       }
       else { it.state = 'error'; it.error = last(r.out) || `exit ${r.code}`; errors++; say(`#${it.n} ERR ${it.error}`); if (r.code === 2) { save(); refuse('registry.mjs crashed; stopped. Re-run apply after fixing: minted rows are kept'); } }
       save();
     }
     save();
     const logText = P.logs.map((f) => P.read(P.reg(f))).join('\n');
-    if (logText.includes(m.hash)) say(`${P.logs[0]} already has this source`);
+    if (logText.includes(m.hash)) say(`${P.logs[0]} already has this source (its first entry stays; ${path.basename(dispPath)} lists every row)`);
     else if (P.noLog) {
       const lf = P.reg(P.logs[0]); fs.mkdirSync(path.dirname(lf), { recursive: true });
       const cur = P.read(lf) || '# INTAKE-LOG: every source intake routed (solo mode, written only by intake.mjs)\n';
@@ -391,15 +507,21 @@ const CMD = {
       const w = run(['line', 'MEETING-LOG.md', '--section', '## Log', '--text', '\n' + meetingLogEntry(m)]);
       say(w.ok ? 'MEETING-LOG entry written at the end of ## Log' : `ERR MEETING-LOG entry not written (${last(w.out)}); add it by hand:\n${meetingLogEntry(m)}`);
     }
-    say('--- line edits still to do: intake.mjs landed <manifest> <n> --line "<new line>" --write [--replace "<exact old line>"] ---');
+    say('--- line edits to confirm with the user first; on their yes: intake.mjs landed <manifest> <n> --confirmed --write --line "<new line>" [--replace "<exact old line>"] ---');
     for (const x of m.items.filter((y) => y.state === 'to-edit')) say(`#${x.n} ${x.file} · ${x.section} · ${x.fact_key || x.summary} = ${x.value || x.summary} · ${lineHint(P, x)}`);
-    if (errors) refuse(`${errors} row(s) not minted; see dispatch.md`);
+    for (const f of fs.readdirSync(dir).filter((x) => /^plan(-\d+)?\.json$/.test(x) && x !== path.basename(planPath)))
+      if (!exists(path.join(dir, f.replace(/^plan/, 'manifest')))) say(`NOTE ${f} in this folder was never applied: intake.mjs apply ${path.relative(P.root, path.join(dir, f))}`);
+    if (errors) refuse(`${errors} row(s) not minted; see ${path.basename(dispPath)}`);
     return path.relative(P.root, manPath);
   },
   landed(a) {
-    const P = project(); const manPath = P.arg(a._[1] || refuse('usage: landed <manifest.json> <n> --line "…" [--write [--replace "…"]]')); const m = loadJSON(manPath);
+    const P = project(); const manPath = P.arg(a._[1] || refuse('usage: landed <manifest.json> <n> --confirmed --line "…" [--write [--replace "…"]] | --declined')); const m = loadJSON(manPath);
     const it = m.items.find((x) => String(x.n) === String(a._[2])) || refuse(`no item #${a._[2]}`);
-    if (!['to-edit', 'landed'].includes(it.state)) refuse(`item #${it.n} is ${it.state}, not a hand edit`);
+    if (!['to-edit', 'landed', 'declined'].includes(it.state)) refuse(`item #${it.n} is ${it.state}, not a hand edit`);
+    const save = () => { fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(path.join(path.dirname(manPath), sideFile(m.source, 'dispatch', 'md')), renderDispatch(m)); };
+    if (a.declined !== undefined) { if (it.state === 'landed') refuse(`item #${it.n} is already written`); it.state = 'declined'; save(); return `#${it.n} declined`; }
+    // Only the user's yes writes a fact from a source (cross-check N-1): the flag says the session asked and got it.
+    if (a.confirmed === undefined) refuse(`#${it.n} comes from a source: ask the user "${it.fact_key || it.summary} = ${it.value || it.summary}, is that right?"; only on their yes re-run with --confirmed (on no: --declined)`);
     if (a.write !== undefined) { // write the line through registry.mjs (works from a worktree, where Edit on the main copy is blocked)
       const reg = path.join(P.root, '.claude', 'tools', 'registry.mjs');
       const args = [reg, 'line', it.file, '--section', it.section, '--text', a.line || refuse('--line is required'), ...(a.replace ? ['--replace', a.replace] : [])];
@@ -407,8 +529,8 @@ const CMD = {
       catch (e) { refuse(`registry.mjs line refused: ${String(e.stdout || '').trim().split('\n').pop()}`); }
     }
     if (!a.line || !P.read(P.reg(it.file)).includes(a.line)) refuse(`that text is not in ${it.file}; copy it exactly from the line you wrote`);
-    it.state = 'landed'; it.line = a.line;
-    fs.writeFileSync(manPath, JSON.stringify(m, null, 1)); fs.writeFileSync(path.join(path.dirname(manPath), 'dispatch.md'), renderDispatch(m));
+    it.state = 'landed'; it.line = a.line; it.confirmed = localToday();
+    save();
     return `#${it.n}`;
   },
   verify(a) {
@@ -423,13 +545,20 @@ const CMD = {
         const n = hasRow(P.read(P.reg(it.file)), it.id) + hasRow(P.read(P.reg(it.file.replace(/\.md$/, '-ARCHIVE.md'))), it.id);
         if (n !== 1) fails.push(`#${it.n} ${it.id}: ${n} rows in ${it.file} (+archive), expected 1`);
       } else if (it.state === 'landed') { if (!P.read(P.reg(it.file)).includes(it.line)) fails.push(`#${it.n} line no longer in ${it.file}`); }
-      else if (['to-mint', 'to-edit', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
+      else if (it.state === 'to-edit') warns.push(`#${it.n} ${it.fact_key || it.summary}: to confirm with the user, not written (landed --confirmed or --declined)`);
+      else if (['to-mint', 'error', 'unroutable'].includes(it.state)) fails.push(`#${it.n} ${it.state}: not written anywhere`);
     }
     const logs = P.logs.map((f) => P.read(P.reg(f))).join('\n');
     if (!logs.includes(m.hash)) fails.push(`${P.logs[0]} has no entry with ${m.hash}`);
-    const disp = path.join(path.dirname(manPath), 'dispatch.md');
-    const dtext = exists(disp) ? readUtf8(disp) : (fails.push('dispatch.md missing'), '');
-    for (const it of m.items.filter((x) => x.id)) if (!dtext.includes(it.id)) fails.push(`dispatch.md does not list ${it.id}`);
+    const dn = sideFile(m.source, 'dispatch', 'md'); const disp = path.join(path.dirname(manPath), dn);
+    const dtext = exists(disp) ? readUtf8(disp) : (fails.push(`${dn} missing`), '');
+    for (const it of m.items.filter((x) => x.id)) if (!dtext.includes(it.id)) fails.push(`${dn} does not list ${it.id}`);
+    const toConfirm = m.items.filter((x) => x.id && x.confirm);
+    if (toConfirm.length) say(`NOTE ${toConfirm.length} row(s) to confirm with the user: ${toConfirm.map((x) => x.id).join(', ')} (see ${dn})`);
+    // Another source saved in this folder but not applied: say so, so "OK" here is never read as "the folder is done".
+    const folderDir = path.dirname(manPath);
+    for (const f of fs.readdirSync(folderDir).filter((x) => /^source(-\d+)?\.md$/.test(x) && x !== path.basename(m.source)))
+      if (!exists(path.join(folderDir, sideFile(f, 'manifest')))) warns.push(`${f} in this folder is not routed yet: extract into ${sideFile(f, 'items')}, then plan and apply ${sideFile(f, 'plan')}`);
     for (const w of warns) say(`WARN ${w}`);
     for (const f of fails) say(`FAIL ${f}`);
     if (fails.length) refuse(`${fails.length} check(s) failed`);
@@ -438,7 +567,7 @@ const CMD = {
 };
 
 function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['paraphrase', 'merged-speakers', 'write']);
+  const out = { _: [] }; const bools = new Set(['paraphrase', 'merged-speakers', 'write', 'confirmed', 'declined']);
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (!k.startsWith('--')) out._.push(k);

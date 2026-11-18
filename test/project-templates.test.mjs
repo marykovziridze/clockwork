@@ -25,7 +25,7 @@ test('byte and line budgets', () => {
     ['AGENTS.md', 8192, 120], ['CLAUDE.md', 2048, 30],
     ['claude/rules/registries.md', 3072], ['claude/rules/stack-nextjs.md', 5120], ['claude/rules/stack-wordpress.md', 5120], ['claude/rules/engineering.md', 3072],
     ['claude/skills/handover/SKILL.md', 10240], ['claude/skills/pre-send/SKILL.md', 10240],
-    ...['verifier', 'checker', 'builder', 'extractor'].map((a) => [`claude/agents/${a}.md`, 5120]),
+    ...['verifier', 'builder', 'extractor', 'intake-checker'].map((a) => [`claude/agents/${a}.md`, 5120]),
     ...REGISTRIES.map((r) => [`registries/${r}`, 1536]),
   ];
   for (const [rel, maxB, maxL] of limits) {

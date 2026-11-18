@@ -31,6 +31,20 @@ const MANIFEST = '.claude/.clockwork-manifest.json';
 // .worktreeinclude the two env lines those kits added (verify-g2 N2). Used by --remove and to seed the record on upgrade.
 const tplLinesOf = (TPL, rel) => { try { return fs.readFileSync(path.join(TPL, rel), 'utf8').split(/\r?\n/).filter((l) => l.trim()); } catch { return []; } };
 const legacyLines = (TPL) => ({ '.gitignore': ['# Clockwork', ...GITIGNORE], '.worktreeinclude': [...tplLinesOf(TPL, 'worktreeinclude'), ...LEGACY_ENV], '.gitattributes': tplLinesOf(TPL, 'gitattributes') });
+// Kit files an earlier kit wrote and this one no longer ships. An upgrade removes each one the manifest says the kit
+// wrote and nobody changed. An edited one: 'move' = backed up first, then removed (it must go: a project skill named
+// verify is run by Claude Code before every commit, https://code.claude.com/docs/en/skills "Run your checks before
+// each commit", read 2026-11-17); 'keep' = left in place and named. A file the manifest does not list is never touched.
+// Permission rules an earlier kit build added and this one does not ship. An upgrade removes each one the manifest
+// says the kit added (the user's own rules with the same text stay). The Read(.env) denies were on the branch only:
+// they blocked the user's own reads and edits of env files and overrode their hooks (verify-g3 N6); the extractor's
+// protection is its own tool list.
+const RETIRED_PERMS = { '.claude/settings.json': { deny: ['Read(.env)', 'Read(.env.*)', 'Read(!.env.example)', 'Read(!.env.sample)', 'Read(!.env.template)'] } };
+const RETIRED = {
+  '.claude/skills/verify/SKILL.md': { why: 'renamed to .claude/skills/verify-task/ (Claude Code runs a project skill named verify before every commit)', edited: 'move' },
+  '.claude/skills/verify/craft-audit.md': { why: 'moved to .claude/skills/verify-task/', edited: 'move' },
+  '.claude/agents/checker.md': { why: 'removed: no skill, workflow or step ever started it (decision D5, agents by role)', edited: 'keep' },
+};
 const USAGE = 'Usage: node install.mjs <projectDir> [--stack nextjs|wordpress|python|other] [--project "Name"] [--registry-dir <rel>] [--site-dir <rel>] [--mode client|solo] [--agent-model opus|sonnet|haiku|fable] [--apply] [--adopt] [--allow-synced] [--force-managed] [--codex] [--worktree-env] [--allow-downgrade]  ·  node install.mjs <projectDir> --remove [--include-data] [--yes]  ·  node install.mjs --global-skill [--apply]';
 const REG_NAMES = ['TASKS.md', 'CLIENT.md', 'MEETING-LOG.md'];
 const RECORD_FILE = /^(tasks|client|client-requests|facts|meeting-log|open-asks|approval-queue|decisions)\.md$/i;
@@ -441,7 +455,7 @@ function removeKit(o) {
 // records this kit's absolute path as its default KIT ($CLOCKWORK_KIT still wins); clockwork-kit.json is the version
 // stamp. A changed copy is backed up to ~/.claude/clockwork-backups/ first: a backup inside ~/.claude/skills/ would
 // load as a second skill with the same frontmatter name.
-const SKILL_FILES = ['SKILL.md', 'mapping.md', 'plan-template.md', 'workflows'];
+const SKILL_FILES = ['SKILL.md', 'mapping.md', 'plan-template.md', 'slow-path.md', 'workflows'];
 function listFiles(dir, rel = '') {
   const out = [];
   for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -536,7 +550,7 @@ function main() {
   // flip on one run and back on the next upgrade).
   const mode = cfg ? cfg.mode || 'client' : o.mode || 'client';
   if (!MODES.includes(mode)) fail(`mode "${mode}" in clockwork.json is not one of ${MODES.join('|')}; edit it by hand`);
-  if (o.mode && cfg && mode !== o.mode) notices.push(`--mode ${o.mode} ignored: clockwork.json says ${mode} and is project-owned. Switching an existing project is a migration, not a flag: ${o.mode === 'solo' ? 'set "mode": "solo" and "idPrefixes" {T, A, D: "DECISIONS.md"} in clockwork.json, create DECISIONS.md from the kit\'s templates/solo/registries/, move CLIENT/MEETING-LOG/APPROVAL-QUEUE rows where they belong, and reword AGENTS.md and CLAUDE.md (project-owned, never rewritten)' : 'remove "mode" and restore the client idPrefixes in clockwork.json; the client registries are then created on the next run'}. Then re-run`);
+  if (o.mode && cfg && mode !== o.mode) notices.push(`--mode ${o.mode} ignored: clockwork.json says ${mode} and is project-owned. Switching an existing project is a migration, not a flag: ${o.mode === 'solo' ? 'set "mode": "solo" and "idPrefixes" {"T": "TASKS.md", "A": "OPEN-ASKS.md", "D": "DECISIONS.md"} in clockwork.json; move CLIENT, MEETING-LOG and APPROVAL-QUEUE rows where they belong (decisions to D rows, asks to A rows); delete .claude/skills/intake/routing.md and .claude/ROUTING.md (project-owned: the re-run writes the solo tables, after you copy any row of your own); reword AGENTS.md and CLAUDE.md (project-owned, never rewritten). The re-run creates DECISIONS.md, and names the client files solo does not use (pre-send, CLIENT.md …) for you to delete' : 'remove "mode" and restore the client idPrefixes in clockwork.json; the client registries are then created on the next run'}. Then re-run`);
   const agentModel = cfg ? cfg.agentModel || null : o.agentModel || null;
   if (agentModel && !AGENT_MODELS.includes(agentModel)) fail(`agentModel "${agentModel}" in clockwork.json is not one of ${AGENT_MODELS.join('|')}; edit it by hand`);
   if (o.agentModel && cfg && agentModel !== o.agentModel) notices.push(`--agent-model ${o.agentModel} ignored: clockwork.json is project-owned and says ${agentModel || 'nothing (kit pins)'}. Set "agentModel" there by hand, then re-run`);
@@ -643,8 +657,18 @@ function main() {
       try { cur = readJson(d); } catch (e) { plan.push({ action: 'conflict', dest: c.dest, note: `not valid JSON (${e.message}) — fix by hand, then re-run` }); continue; }
       const { out, added, updated, differs, perms } = mergeSettings(cur, JSON.parse(buf.toString('utf8')), hookHistory[c.codex ? 'codex' : 'settings'] || []);
       notices.push(...differs.map((x) => `${path.posix.basename(c.dest)}: ${x}`));
-      const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : ''].filter(Boolean).join('; ');
-      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms });
+      const dropped = [];
+      for (const [pk, rules] of Object.entries(RETIRED_PERMS[c.dest] || {})) {
+        const ours = manifest?.permissions?.[c.dest]?.[pk] || [];
+        if (!Array.isArray(out.permissions?.[pk])) continue;
+        const keep = out.permissions[pk].filter((r) => !(rules.includes(r) && ours.includes(r)));
+        if (keep.length === out.permissions[pk].length) continue;
+        dropped.push(...out.permissions[pk].filter((r) => !keep.includes(r)).map((r) => [pk, r]));
+        if (keep.length) out.permissions[pk] = keep; else delete out.permissions[pk];
+      }
+      if (out.permissions && !Object.keys(out.permissions).length) delete out.permissions;
+      const what = [added.length ? `adds ${added.join(', ')}` : '', updated.length ? `updates ${updated.join(', ')} (an earlier kit default, never changed here)` : '', dropped.length ? `removes the kit's ${dropped.map(([, r]) => r).join(', ')} (no longer shipped)` : ''].filter(Boolean).join('; ');
+      if (what) plan.push({ action: 'merge', dest: c.dest, note: what, write: Buffer.from(JSON.stringify(out, null, 2) + '\n'), perms, droppedPerms: dropped });
       else plan.push({ action: 'keep', dest: c.dest, note: 'all kit hooks already wired' });
     } else if (c.kind === 'lines') {
       if (c.dest !== '.worktreeinclude') { /* only .worktreeinclude has the env opt-in */ } else if (worktreeEnv) buf = Buffer.from(`${buf.toString('utf8').replace(/\n?$/, '\n')}# Env files, by opt-in (--worktree-env, D13)\n${WORKTREE_ENV.join('\n')}\n`);
@@ -687,11 +711,29 @@ function main() {
       else plan.push({ action: 'keep', dest: '.gitignore', note: 'has every kit line' });
     }
   }
-  for (const f of Object.keys(manifest?.files || {})) if (!seen.has(f)) notices.push(`${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`);
+  const soloUnused = (f) => mode === 'solo' && [...SOLO_SKIP].some((s) => f.endsWith(s.replace(/^registries\//, '').replace(/^claude\//, '')));
+  for (const f of Object.keys(manifest?.files || {})) {
+    if (seen.has(f)) continue;
+    const r = RETIRED[f];
+    if (!r) { notices.push(soloUnused(f) ? `${f} is not used in solo mode — left in place; delete it by hand once its content is moved` : `${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`); continue; }
+    if (!exists(P(f))) continue; // already gone: the manifest drops it
+    const edited = textHash(fs.readFileSync(P(f))) !== manifest.files[f];
+    if (!edited) plan.push({ action: 'remove', dest: f, note: `${r.why}; no local edits` });
+    else if (r.edited === 'move') plan.push({ action: 'remove', dest: f, backup: true, note: `${r.why}; edited locally: your copy is backed up first (merge your edits into the new file by hand)` });
+    else { plan.push({ action: 'keep', dest: f, note: `${r.why}; edited locally, so left in place (delete it by hand if nothing uses it)` }); newFiles[f] = manifest.files[f]; }
+  }
 
+  // A skill named verify the manifest does not list (an older kit copy whose manifest entry is gone, or the project's
+  // own): Claude Code runs a project skill named verify before every commit (verify-g3 N9). Named, never touched.
+  if (exists(P('.claude/skills/verify/SKILL.md')) && !plan.some((x) => x.action === 'remove' && x.dest === '.claude/skills/verify/SKILL.md')) {
+    const own = fs.readFileSync(P('.claude/skills/verify/SKILL.md'), 'utf8');
+    const kitLike = /Close a BUILT task with a fresh verifier/.test(own);
+    fixes.push(`.claude/skills/verify/ holds a skill named verify${kitLike ? ' that looks like an older Clockwork copy' : ''}: Claude Code tells Claude to run a project skill named verify right before each commit (https://code.claude.com/docs/en/skills). The kit's skill is now verify-task. ${kitLike ? 'Delete that folder' : 'Rename it or set disable-model-invocation: true'} if that is not what you want. Not edited.`);
+  }
   // Checks that print a fix but edit nothing.
   if (exists(P('CLAUDE.md'))) {
     const first = fs.readFileSync(P('CLAUDE.md'), 'utf8').split(/\r?\n/)[0].trim();
+    if (/`\/verify`/.test(fs.readFileSync(P('CLAUDE.md'), 'utf8'))) fixes.push('CLAUDE.md lists `/verify`: the kit skill is now `/verify-task` (Claude Code runs a project skill named verify before every commit). CLAUDE.md is project-owned: change that word by hand. Not edited.');
     if (first !== '@AGENTS.md') fixes.push('CLAUDE.md: make line 1 exactly "@AGENTS.md" — Claude Code ignores AGENTS.md when a CLAUDE.md exists without that import (https://code.claude.com/docs/en/memory#agents-md). Not edited.');
   }
   for (const d of [...new Set(['.', '.claude', registryDir])]) {
@@ -746,6 +788,8 @@ function main() {
   }
   if (elsewhere.length) console.log(`!!! Registries found in ${elsewhere.join(', ')} but not in ${registryDir}/. --apply refuses until you pass --registry-dir "${elsewhere[0]}", so no second, empty copy is created.`);
   if (preIgnored?.length) console.log(`NOTE  ${ignoredText(preIgnored)}.`);
+  // What a pin costs (cross-check E-4): every kit agent moves to that model, the extractor and the verifier included.
+  if (agentModel) console.log(`NOTE  agentModel ${agentModel}: every kit agent (${['builder', 'extractor', 'intake-checker', 'verifier'].join(', ')}) runs on ${agentModel}. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits. Without a pin, the verifier runs on the session's model and the others on their own lines.`);
   if (liveAdopt) console.log(`!!! This folder already holds a project's own records (${isV1 ? 'Clockwork v1' : [...new Set(ownRecords)].slice(0, 4).join(', ')}). Existing projects move to Clockwork 2 only through onboarding (decision D15): run /clockwork-onboard in a Claude Code session there. It stages a copy, installs and migrates in the copy, and changes the real folder only after you approve. --apply refuses here.`);
   if (downgrade) console.log(`!!! This project runs Clockwork ${manifest.version}, newer than this kit (${version}). Applying would replace its kit files with older ones and roll its hooks back. Update the plugin (claude plugin update clockwork-sessions@clockwork) or use a newer kit. --apply refuses unless you add --allow-downgrade.`);
   if (isV1) console.log(`v1 project detected (.claude/hooks/clockwork-doctor.mjs, no manifest). ${o.adopt ? '--adopt: replaced files are backed up to .claude/.clockwork-backups/ first.' : '--apply needs --adopt.'}`);
@@ -754,7 +798,7 @@ function main() {
   for (const x of plan) console.log(`${x.action.padEnd(9)}${x.dest.padEnd(w + 2)}${x.note || ''}`.trimEnd());
   for (const n of notices) console.log(`NOTE  ${n}`);
   for (const f of fixes) console.log(`FIX   ${f}`);
-  const totals = ['create', 'replace', 'merge', 'keep', 'conflict', 'skip'].map((a) => `${count(a)} ${a}`).join(' · ');
+  const totals = ['create', 'replace', 'merge', 'keep', 'conflict', 'skip'].map((a) => `${count(a)} ${a}`).join(' · ') + (count('remove') ? ` · ${count('remove')} remove` : '');
   console.log(`\n${totals}`);
 
   if (!o.apply) { console.log('OK dry run — nothing written. Re-run with --apply to do this.'); return 0; }
@@ -766,8 +810,9 @@ function main() {
 
   // Apply: backups first, then atomic writes (temp file + rename), then verify by re-reading.
   let backupDir = null;
+  const removes = plan.filter((x) => x.action === 'remove');
   const todo = plan.filter((x) => x.write);
-  for (const x of todo.filter((t) => t.backup)) {
+  for (const x of [...todo, ...removes].filter((t) => t.backup)) {
     if (!backupDir) {
       const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
       backupDir = P(`.claude/.clockwork-backups/${ts}`);
@@ -788,6 +833,10 @@ function main() {
     if (sha(fs.readFileSync(d)) !== sha(buf)) fail(`${dest} did not verify after writing`, 2);
   };
   for (const x of todo) writeAtomic(x.dest, x.write, x.mode);
+  for (const x of removes) { // after the backup above; then the folder, if the kit's file was all it held
+    fs.rmSync(P(x.dest), { force: true });
+    try { fs.rmdirSync(path.dirname(P(x.dest))); } catch { /* not empty: the user's own files stay */ }
+  }
   const sorted = Object.fromEntries(Object.keys(newFiles).sort().map((k) => [k, newFiles[k]]));
   // Every other path the kit wrote, for --remove: project-owned files it created (with their hash then, so a file the
   // user edited since is kept), lines it added to .gitignore / .worktreeinclude, and permission rules it added.
@@ -803,6 +852,7 @@ function main() {
   for (const x of todo) {
     if (x.owned) owned[x.dest] = { hash: textHash(x.write), ...(x.registry ? { registry: true } : {}) };
     if (x.lines?.length) lines[x.dest] = [...new Set([...(lines[x.dest] || []), ...x.lines])];
+    for (const [pk, r] of x.droppedPerms || []) { const l = permissions[x.dest]?.[pk]; if (l) { permissions[x.dest][pk] = l.filter((y) => y !== r); if (!permissions[x.dest][pk].length) delete permissions[x.dest][pk]; if (!Object.keys(permissions[x.dest]).length) delete permissions[x.dest]; } }
     if (x.perms?.length) { permissions[x.dest] ??= {}; for (const [pk, r] of x.perms) permissions[x.dest][pk] = [...new Set([...(permissions[x.dest][pk] || []), r])]; }
   }
   const sortKeys = (obj) => Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
@@ -811,23 +861,24 @@ function main() {
   if (next !== prev) writeAtomic(MANIFEST, Buffer.from(next));
   if (backupDir) console.log(`backups: ${path.relative(dir, backupDir)}/`);
   const conflicts = count('conflict');
-  if (conflicts) { console.log(`ERR applied ${todo.length} change(s), but ${conflicts} conflict(s) left untouched — see table`); return 1; }
+  if (conflicts) { console.log(`ERR applied ${todo.length + removes.length} change(s), but ${conflicts} conflict(s) left untouched — see table`); return 1; }
   // Worktrees hold only committed files, and `claude -w` branches from origin's default branch
   // (docs: worktrees.md, worktree.baseRef "fresh"): an uncommitted or unpushed install is missing from every worktree.
   const ignored = ignoredKit() || [];
   const allWritten = [...new Set([...todo.map((x) => x.dest), ...(next !== prev ? [MANIFEST] : [])])];
   const ignoredSet = new Set((ignoredKit(allWritten) || []).map((x) => x.path)); // registries too: git add refuses any ignored path
-  const written = allWritten.filter((f) => !ignoredSet.has(f));
+  const gitOut = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : null; };
+  // A removed kit file that git tracks: `git add -- <path>` stages its deletion. One git never saw needs nothing.
+  const written = [...allWritten.filter((f) => !ignoredSet.has(f)), ...removes.map((x) => x.dest).filter((f) => gitOut(['ls-files', '--', f]))];
   if (written.length) {
     const q = (a) => `"${a}"`;
-    const gitOut = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : null; };
     const isRepo = gitOut(['rev-parse', '--is-inside-work-tree']) === 'true';
     const remote = isRepo && (gitOut(['remote']) || '').split('\n').includes('origin');
     console.log('NEXT  commit the install before starting any worktree session: a worktree has only committed files' + (remote ? ', and `claude -w` starts from origin\'s default branch, so push too' : '') + '.');
     console.log(`NEXT  ${isRepo ? '' : `git -C ${q(dir)} init && `}git -C ${q(dir)} add -- ${written.map(q).join(' ')} && git -C ${q(dir)} commit -m "Install Clockwork ${version}"${remote ? ` && git -C ${q(dir)} push` : ''}`);
   }
   if (ignored.length) console.log(`NOTE  ${ignoredText(ignored)}.`);
-  console.log(`OK applied ${todo.length} change(s)${next !== prev ? ', manifest updated' : ''}`);
+  console.log(`OK applied ${todo.length + removes.length} change(s)${next !== prev ? ', manifest updated' : ''}`);
   return 0;
 }
 

@@ -1,11 +1,11 @@
 ---
-name: verify
+name: verify-task
 description: Close a BUILT task with a fresh verifier. Pins the preview URL + sha, briefs the `verifier` agent or runs the `verify-change` workflow, reads its PASS / BLOCK / PARTIAL, and writes the result to the task row. Use before any row becomes ✅ VERIFIED, after every fix (a fix is new surface), and when the user asks "is it verified?".
 ---
 
 # Verify a change
 
-Closure needs a fresh verifier's evidence, not the builder's word. This project skill replaces Claude Code's bundled `/verify` (same name: the project skill wins, https://code.claude.com/docs/en/skills "Resolve skills that share a name"). Why each step exists: lessons L37, L39, L45, L46, L49, L60, L66, L76, L77 (kit WHY.md).
+Closure needs a fresh verifier's evidence, not the builder's word. Named `verify-task`, not `verify`: Claude Code tells Claude to run a project skill named `verify` right before each commit, and its bundled `/verify` (build and run the app) stays free (https://code.claude.com/docs/en/skills, "Run your checks before each commit", read 2026-11-17). Why each step exists: lessons L37, L39, L45, L46, L49, L60, L66, L76, L77 (kit WHY.md).
 
 ## 1. Ready to verify?
 - The row is `🔧 BUILT`, the work is committed, and a **preview deployment of that exact sha** exists. Get its URL and the sha (`git rev-parse --short HEAD` in the builder's worktree).
@@ -19,7 +19,8 @@ Closure needs a fresh verifier's evidence, not the builder's word. This project 
 | Several pages, a user flow, or several locales | the `verify-change` workflow |
 | Expensive to be wrong (launch, migration, client data) | `verify-change`, plus a second verifier with a different method; the two never coordinate |
 
-Cost: `verify-change` starts one agent per rule group per page, plus responsive, accessibility, screenshot review and design fidelity per page, plus one refuter per BLOCK; its first log line prints the count. About 150k tokens each: 5 pages with the full table is about 56 agents, about 8M tokens. Pass `groups` for the rows the change touches (overnight: always).
+Cost, before any run: write the args (step 3) without `rows`, then `node "$CLOCKWORK_TOOLS/verify-plan.mjs" '<args>'` from the project or worktree root. It reads the rules table and prints the full args (with `rows` and `maxAgents`) and one `PLAN` line: agents at most, on which model, about how many tokens (2 pages with the full shipped table: at most 38 agents, about 4M tokens for the lens agents). Show the user the PLAN line and wait for their yes (overnight: the plan's "Agent limits" line is that yes; a run over it is not started and the item is FLAGGED); then pass those args. The run refuses without `maxAgents` and never starts more; at most 40 lens agents and 10 refuters per run. Pass `groups` for the rows the change touches (overnight: always).
+No Workflow tool in this session (Pro: `/config` → Dynamic workflows; `disableWorkflows`; https://code.claude.com/docs/en/workflows): the slow path is one `verifier` agent per page, one after another, each briefed as in step 3 with that page's rows; say so to the user.
 
 Never verify in the builder's session, never with a fork (`/subtask` copies the builder's context), never on the builder's screenshots.
 
@@ -28,18 +29,18 @@ The verifier starts with no context. Everything it needs is in the brief:
 ```
 Verify T-<n> on <preview URL> at sha <sha>.
 Closes when: <user action> → <visible result>.
-Changed: <exact files>. Must NOT change: <pages/components/selectors, from the checker>.
+Changed: <exact files>. Must NOT change: <pages/components/selectors that share the changed files>.
 I believe <X>; I may be wrong: measure it, do not trust it.
 Disputed numbers (each is your explicit job): <number, where, who says what>.
 Known instrument hangs: <networkidle0, full-page screenshots, ...>.
 Flows: <steps> · proof = <downstream record> · test data <wf-test-… marker> · cleanup <how>.
 Widths and locales: from .claude/rules/design-system.md (or: <override>).
 Design source per page: <Figma frame URL, or the reference>. Visual work without one can only be PARTIAL.
-Time box: <minutes>. Report: reports/T-<n>-verify-<sha7>.md, written as you go.
+Time box: <minutes>. Report: <registryDir>/reports/T-<n>-verify-<sha7>.md, written as you go, ending with your VERDICT block.
 ```
-Workflow call (args pass as JSON; dates come in args, the script cannot read the clock):
+Workflow call (args pass as JSON, as verify-plan.mjs printed them; dates come in args, the script cannot read the clock):
 ```
-verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/about"],
+verify-change args: {"url": "<preview URL>", "sha": "<sha>", "task": "T-<n>", "pages": ["/", "/about"], "rows": [...], "maxAgents": <n>,
   "rulesPath": ".claude/rules/design-system.md",
   "flows": [{"name": "contact form", "steps": "…", "downstream": "lead in CRM with email wf-test-…", "cleanup": "delete that lead"}],
   "design": {"/about": "<Figma frame URL>"}, "groups": ["SP", "TY"],
@@ -48,8 +49,10 @@ verify-change args: {"url": "<preview URL>", "sha": "<sha>", "pages": ["/", "/ab
 The workflow pins the build, runs one fresh verifier per lens and page (design-system rows by group plus the Baseline floors, a craft review by eye at 390/768/1440, design fidelity against the `design` frame, screenshot review for rows judged by eye, responsive + locales, accessibility, each flow, an adversarial refuter), gives every BLOCK a second independent reader, and computes the verdict in code. A visual change with no `design` entry for a page gets no fidelity check there: report it as PARTIAL, naming the page.
 
 ## 4. Read the verdict
+The ✅ VERIFIED gate accepts only `<registryDir>/reports/T-<n>-verify-<sha7>.md` holding a line `VERDICT: PASS · <url> · <sha> · <date>` for a real commit. The verifier agent writes that file itself. After the workflow, you (the main session) write its `verdict_file.text` to `<registryDir>/reports/<verdict_file.name>`: its VERDICT line says PASS, PARTIAL or BLOCK as computed, and only PASS closes.
 - **Re-derive before acting.** A BLOCK, a cleanup claim or a named cause from a verifier is a claim. The workflow already ran a second reader; for a single verifier's BLOCK, check it against the source of truth (design file, rules row, served HTML) yourself or run a refuter.
 - **Check the not-measured list first.** PASS with anything unmeasured is PARTIAL, whatever the headline says.
+- **A scoped run** (`groups`) returns `PASS (scoped to SP; not measured in this run: TY, CO)` when everything in scope passed: a pass for the rows the change touches. Write that verdict line into the row as it is, so the scope stays visible. No design rule read at all is PARTIAL.
 
 | Verdict | Row update |
 |---|---|

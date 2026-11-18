@@ -6,10 +6,13 @@
 //   node onboard.mjs discover <project> [--json] [--save]               read-only inventory + case/stack guess (--save: JSON to a new temp folder)
 //   node onboard.mjs stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]   without --yes: where, how big, what is left out; copies nothing
 //   node onboard.mjs clean [<staging>] [--yes] [--json]                 list staging copies with their size; --yes removes them
+//   node onboard.mjs estimate <discover.json> [--only <subfolder>] [--agent-model <alias>] [--json]   agents, models, tokens of the workflow run
 //   node onboard.mjs census <dir> [--out f.json] [--json]               IDs + a hash of every doc line
 //   node onboard.mjs migrate <staging> [--dry-run] [--reports-dir <rel>] [--json]   mechanical fixes only
 //   node onboard.mjs compare <before.json> <after.json> [--plan <ONBOARDING-PLAN.md>] [--json]
 //   node onboard.mjs sources <staging> [--json]                         every Source citation resolves to a real line
+//   node onboard.mjs quotes <staging> <items.json> [--json]             each swept item's quote is in its source lines
+//   node onboard.mjs allow <staging> [--json]                           allow rules for the run, so agents do not prompt
 //   node onboard.mjs rebase <staging> <project> [--taken <file,file>] [--json]   take in what changed in the project since stage
 //   node onboard.mjs coverage <staging> [--json]                        every line of the old design file has a destination
 //   node onboard.mjs apply <staging> <project> [--yes] [--allow-live] [--resume] [--json]
@@ -452,9 +455,94 @@ function installedVersions(root) {
   let kitVersion = null;
   try { kitVersion = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'VERSION'), 'utf8').trim() || null; } catch { /* no VERSION beside the kit */ }
   const installedVersion = j('.claude/.clockwork-manifest.json')?.version || j('.claude/clockwork.json')?.clockworkVersion || null;
+  // projectMode (cross-check F-17): an installed project's mode, so a sweep run uses it instead of asking again.
+  const cfg = j('.claude/clockwork.json');
+  const projectMode = cfg ? (cfg.mode === 'solo' ? 'solo' : 'client') : null;
   const c = cmpVersions(installedVersion, kitVersion);
-  return { installedVersion, kitVersion, behind: c === -1, ahead: c === 1 };
+  return { installedVersion, kitVersion, behind: c === -1, ahead: c === 1, projectMode };
 }
+// ── quotes: the sweep's quote check, in code (cross-check F-15: one agent per unit did a text match) ──
+// items.json = [{ id, path, textPath?, from?, to?, quote }]: textPath (or path) relative to the staging copy, lines
+// from..to (the whole file without them). A quote counts when it is in those lines after whitespace, quote-mark and
+// dash normalisation and is at least 8 characters long; `exact` is the source text it matched, so the row cites the
+// source's own words. A PDF cannot be read here: it is listed as not checkable.
+const normQ = (t) => String(t || '').normalize('NFC').replace(/[\u200B-\u200D\u2060]/g, '').replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\s+/gu, ' ').trim();
+export function quotes(stagingArg, items) {
+  const st = real(path.resolve(stagingArg));
+  if (!Array.isArray(items)) refuse('items.json must be a JSON array of { id, path, textPath?, from?, to?, quote }');
+  const found = [], notFound = [], notCheckable = [];
+  const cache = new Map();
+  for (const it of items) {
+    const rel = it.textPath || it.path;
+    const abs = path.resolve(st, String(rel || ''));
+    if (!rel || !within(abs, st)) { notFound.push({ id: it.id, why: `source path outside the staging copy: ${rel}` }); continue; }
+    if (/\.pdf$/i.test(abs)) { notCheckable.push({ id: it.id, why: 'PDF: not readable as text here' }); continue; }
+    let lines = cache.get(abs);
+    if (!lines) { try { lines = readText(abs).split('\n'); } catch (e) { notFound.push({ id: it.id, why: `source not readable: ${e.code || e.message}` }); continue; } cache.set(abs, lines); }
+    const from = Math.max(1, Number(it.from) || 1), to = Math.min(lines.length, Number(it.to) || lines.length);
+    const text = lines.slice(from - 1, to).join('\n'), q = normQ(it.quote);
+    if (q.length < 8) { notFound.push({ id: it.id, why: 'quote missing or shorter than 8 characters' }); continue; }
+    if (!normQ(text).includes(q)) { notFound.push({ id: it.id, why: `quote not found in ${rel} lines ${from}-${to}` }); continue; }
+    found.push({ id: it.id, exact: it.quote });
+  }
+  return { checked: items.length, found, notFound, notCheckable };
+}
+
+// ── allow: the permission rules one onboarding run needs ─────────────────────
+// In the default permission mode every agent action the rules do not allow asks the user, and a run waits at each
+// prompt (https://code.claude.com/docs/en/workflows: "To avoid prompts on a long run, add the tools the agents need
+// to your allow rules before starting"; rule syntax: https://code.claude.com/docs/en/permissions, read 2026-11-17).
+// These allow only edits inside this staging copy and the kit commands the workflow runs on it: never `apply`,
+// `stage`, `clean` or `rebase`, and nothing in the real project.
+const permPath = (abs) => { const x = abs.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`); return `/${x.startsWith('/') ? x : `/${x}`}`; };
+export function allowRules(stagingArg) {
+  const st = real(path.resolve(stagingArg));
+  if (!exists(path.join(st, MANIFEST))) refuse(`${st} has no ${MANIFEST}; not a staging copy made by "onboard.mjs stage"`);
+  const kit = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const ob = `node "${path.join(kit, 'onboard', 'onboard.mjs')}"`;
+  const rules = [
+    [`Edit(${permPath(st)}/**)`, 'create and edit files inside this staging copy only'],
+    [`Bash(${ob} census "${st}" --out "${path.join(st, WORKDIR, 'census-after.json')}")`, 'the after-count, written only to that file'],
+    [`Bash(${ob} compare *)`, 'compare two counts (reads only)'],
+    ...['migrate', 'sources', 'quotes', 'coverage'].map((c) => [`Bash(${ob} ${c} "${st}" *)`, `onboarding's ${c} step on this staging copy`]),
+    [`Bash(node "${path.join(kit, 'install.mjs')}" "${st}" *)`, 'the installer, on this staging copy only'],
+    [`Bash(node "${path.join(st, '.claude', 'hooks', 'clockwork-doctor.mjs')}" *)`, "the staging copy's doctor report"],
+    [`Bash(env -u CLAUDE_PROJECT_DIR CLOCKWORK_ROOT="${st}" node "${path.join(st, '.claude', 'tools', 'registry.mjs')}" *)`, 'registry rows in the staging copy, one at a time'],
+    ...(process.platform === 'darwin' ? [['Bash(textutil -convert txt -stdout *)', 'read .docx/.pages/.rtf as text (macOS)']] : []),
+  ];
+  return { staging: st, rules: rules.map(([rule, why]) => ({ rule, why })) };
+}
+
+// ── estimate: what the onboarding workflow will start, before it starts ─────
+// Mirrors onboard/workflows/onboard.js: fixed stages, then per sweep unit (≤ 400 lines) an extractor (quotes are
+// checked in code by `quotes`, a PDF unit gets a quote-check agent), 1 in 5 units sampled again, a merge and a
+// dispatch per 20 sources. Mechanical stages run on sonnet, judgement
+// stages on the session's model; agentModel moves every one to that alias. The upper bound adds the re-extraction the
+// sample check may start (every unit once more); the workflow never starts more than the number passed as maxAgents,
+// and never more than ONBOARD_HARD_MAX (the runtime allows 1,000 per run: https://code.claude.com/docs/en/workflows
+// "Behavior and limits", read 2026-11-17).
+export const ONBOARD_HARD_MAX = 600;
+const SWEPT_KINDS = new Set(['meeting', 'pm', 'docs', 'notes', 'other-doc']);
+const TOKENS = { sonnet: 50_000, other: 150_000 }; // assumption per agent, not measured
+export const PIN_COST = 'A pin moves every agent to that model. Per token at API list prices fable costs 2x opus, opus 2x sonnet, and haiku a twentieth of sonnet (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-17); on a subscription the same ratio comes out of your usage limits.';
+export function estimate(d, { only = null, agentModel = null } = {}) {
+  const pre = only ? only.replace(/\/+$/, '') + '/' : null;
+  const docs = (d.docs || []).filter((x) => SWEPT_KINDS.has(x.kind) && !x.offloaded && (!pre || x.path.startsWith(pre)));
+  const units = docs.reduce((n, x) => n + (DOC_TEXT.has(path.posix.extname(x.path).toLowerCase()) ? Math.max(1, x.lines !== undefined ? Math.ceil(x.lines / 400) : Math.ceil(x.bytes / 16_000)) : Math.max(1, Math.ceil(x.bytes / 200_000))), 0);
+  const pdfUnits = docs.filter((x) => /\.pdf$/i.test(x.path)).reduce((n, x) => n + Math.max(1, Math.ceil(x.bytes / 200_000)), 0);
+  const unitCap = Math.min(units, 300);
+  const batches = Math.ceil(docs.length / 20);
+  const sweep = d.mode === 'sweep';
+  const sonnet = 1 + 6 + 1 + (sweep ? 0 : 2) + 1 + 1 + 2 + 1 + unitCap + Math.min(pdfUnits, unitCap) + Math.ceil(unitCap / 5) + batches;
+  const other = 1 + (sweep ? 0 : 3 + 2 + 1) + 1 + 1 + 1 + batches;
+  const about = sonnet + other;
+  const max = Math.min(ONBOARD_HARD_MAX, about + unitCap + Math.min(pdfUnits, unitCap) + 2);
+  const who = agentModel ? `all on ${agentModel} (your pin)` : `${sonnet} on sonnet, ${other} on the session's model`;
+  const tokens = agentModel ? about * TOKENS.other : sonnet * TOKENS.sonnet + other * TOKENS.other;
+  return { docs: docs.length, units, unitsSwept: unitCap, about, sonnet, other, max, tokens,
+    line: `PLAN about ${about} agents: ${who} · at most ${max} (the run never starts more) · about ${(tokens / 1e6).toFixed(1)}M tokens (assumption: ~50k per sonnet agent, ~150k per other agent; not measured) · ${docs.length} document(s) to sweep, about ${units} piece(s)${units > unitCap ? `, of which ${unitCap} fit one run` : ''}` };
+}
+
 export function discover(projectArg) {
   const root = real(path.resolve(projectArg));
   if (!exists(root) || !fs.statSync(root).isDirectory()) refuse(`project folder does not exist: ${root}`);
@@ -468,7 +556,10 @@ export function discover(projectArg) {
   const off = new Set(offloaded);
   // documentation
   const docs = [];
-  for (const f of w.files) { const k = docKind(f.rel); if (k) docs.push({ path: f.rel, bytes: f.size, kind: k, ...(f.offloaded ? { offloaded: true } : {}) }); }
+  // A text document's line count too: the sweep cuts pieces of 400 lines, so estimate counts pieces by lines, not
+  // bytes (verify-g3 N11: 100 short-line documents were estimated at 100 pieces and held 500).
+  const lineCount = (f) => { if (f.offloaded || f.size > BIG || !DOC_TEXT.has(path.posix.extname(f.rel).toLowerCase())) return undefined; try { const b = fs.readFileSync(path.join(root, f.rel)); let n = 0; for (const c of b) if (c === 10) n++; return n + (b.length && b[b.length - 1] !== 10 ? 1 : 0); } catch { return undefined; } };
+  for (const f of w.files) { const k = docKind(f.rel); if (k) { const lines = lineCount(f); docs.push({ path: f.rel, bytes: f.size, ...(lines !== undefined ? { lines } : {}), kind: k, ...(f.offloaded ? { offloaded: true } : {}) }); } }
   // registries
   const registries = [];
   const regFiles = docs.filter((d) => d.kind === 'registry');
@@ -981,7 +1072,10 @@ export function compare(before, after, planText = null) {
       const newCopies = aRows.filter((r) => !before.files[r.file]);
       const where = `${b.rows[0].file}:${b.rows[0].line}`;
       if (bLive.length) {
-        if (planIds.has(k)) planned.push({ type: 'id-row', id: k, where, text: `${k}: its only row after is in ${aRows[0]?.file || 'nothing'} (the plan names it under Archived verbatim)` });
+        // The plan names it, but that counts only while a copy still holds its row (F-8: an agent-written plan line is
+        // not proof by itself).
+        if (planIds.has(k) && aRows.length) planned.push({ type: 'id-row', id: k, where, text: `${k}: its only row after is in ${aRows[0].file} (the plan names it under Archived verbatim)` });
+        else if (planIds.has(k)) lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); the plan names it under Archived verbatim, but no copy holds it` });
         else if (newCopies.length || aRows.length) lost.push({ type: 'id-not-live', id: k, where, to: `${aRows[0].file}:${aRows[0].line}`, text: `${k} had a live row (${where}); after, its only row is in ${aRows[0].file}:${aRows[0].line}, which no agent reads — NOT LIVE ANY MORE` });
         else lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); no row after` });
       } else if (!aRows.length) lost.push({ type: 'id-row', id: k, where, text: `${k} had a row before (${where}); no row after` });
@@ -1019,7 +1113,9 @@ export function compare(before, after, planText = null) {
   const archived = (f, ln, h, prev) => {
     const hit = copyOf(f, h);
     if (hit && /(^|\/)migrate-originals\.md$/.test(hit.f)) { migrated.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); return; }
-    if (inPlan(f, ln)) { (hit ? reportOnly : planned).push({ type: 'line', where: `${f}:${ln}`, ...(hit ? { to: `${hit.f}:${hit.ln}` } : {}), text: prev }); return; }
+    // Named by the plan AND held verbatim by a copy made during onboarding: accounted for. Named but held by no copy:
+    // LOST (cross-check F-8: the plan is written by agents, so its word alone proves nothing).
+    if (inPlan(f, ln)) { if (hit) reportOnly.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); else lost.push({ type: 'line-plan-no-copy', where: `${f}:${ln}`, text: `${prev} (the plan names it under Archived verbatim, but no copy holds it)` }); return; }
     if (hit) { lost.push({ type: 'line-archive-only', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); return; }
     lost.push({ type: 'line', where: `${f}:${ln}`, text: prev });
   };
@@ -1052,13 +1148,12 @@ export function compare(before, after, planText = null) {
         const hit = copyOf(f, h);
         if (hit) { backupOnly.push({ type: 'line', where: `${f}:${ln}`, to: `${hit.f}:${hit.ln}`, text: prev }); continue; }
         if (!isCopyIn(before, f) && anyAfter.has(h)) continue; // an old backup or report still has it
-        if (inPlan(f, ln)) { planned.push({ type: 'line', where: `${f}:${ln}`, text: prev }); continue; }
-        lost.push({ type: 'line', where: `${f}:${ln}`, text: prev });
+        lost.push(inPlan(f, ln) ? { type: 'line-plan-no-copy', where: `${f}:${ln}`, text: `${prev} (the plan names it, but no copy holds it)` } : { type: 'line', where: `${f}:${ln}`, text: prev });
       }
     }
     if (x.binary && !after.files[f]) {
       const same = Object.entries(after.files).some(([g, y]) => y.binary && y.bytes === x.bytes && path.posix.basename(g) === path.posix.basename(f));
-      if (!same && !acc.some((a) => a.file === f)) lost.push({ type: 'file', where: f, text: `document ${f} (${kb(x.bytes)}) is gone` });
+      if (!same) lost.push({ type: 'file', where: f, text: `document ${f} (${kb(x.bytes)}) is gone${acc.some((a) => a.file === f) ? ' (the plan names it, but no copy of it exists)' : ''}` });
     }
   }
   const archiveOnlyLines = reportOnly.length + lost.filter((x) => x.type === 'line-archive-only').length;
@@ -1366,7 +1461,26 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
   if (mainOf) refuse(`${proj} is a linked git worktree of ${mainOf}; registry.mjs would refuse to run here. Onboard the main checkout (${mainOf}) instead. Nothing written.`);
   const planPath = path.join(st, PLAN);
   const planText = exists(planPath) ? readText(planPath) : null;
-  if (!yes && !approved(planText)) refuse(`${planText === null ? `no ${PLAN} in the staging folder` : `${PLAN} does not say "approved: true"`}; the user approves the plan first (or pass --yes when they say so in this session). Nothing written.`);
+  if (planText === null) refuse(`no ${PLAN} in the staging folder; apply needs the plan the user read, --yes included. Nothing written.`);
+  if (!yes && !approved(planText)) refuse(`${PLAN} does not say "approved: true"; the user approves the plan first (or pass --yes when they say so in this session). Nothing written.`);
+  // The proof is re-run here, not taken from the session's word (cross-check F-9: apply --yes wrote a project that
+  // compare had just called LOST). census-before.json is the census of the fresh copy (skill step 4).
+  {
+    const cbPath = path.join(st, WORKDIR, 'census-before.json');
+    let before = null;
+    try { before = JSON.parse(readText(cbPath)); } catch { /* checked below */ }
+    if (!before || before.version !== 1 || !before.files) refuse(`${path.relative(st, cbPath)} is missing or not a census: run onboard.mjs census on the fresh staging copy (skill step 4) before anything changes it, or re-stage. Nothing written.`);
+    // The baseline is the read-only before-copy, not a file anyone can rewrite (verify-g3 N4): a census-before.json
+    // that no longer matches pristine/ was taken again after staging changed, and is refused.
+    const pr = path.join(st, PRISTINE);
+    if (!exists(pr)) refuse(`no before-copy (${PRISTINE}) in this staging copy, so nothing proves what it held at stage time; re-stage. Nothing written.`);
+    const base = census(pr);
+    const sig = (c) => Object.keys(c.files).sort().map((f) => `${f}:${(c.files[f].lines || []).map((l) => l[1]).join(',')}`).join('\n');
+    if (sig(base) !== sig(before)) refuse(`${path.relative(st, cbPath)} does not match the before-copy ${PRISTINE}: the baseline was taken again after staging changed. Re-stage, or onboard.mjs rebase, which rebuilds both. Nothing written.`);
+    const cmp = compare(base, census(st), planText);
+    if (cmp.lost.length) refuse(`compare finds ${cmp.lost.length} item(s) LOST (${cmp.lost.slice(0, 3).map((x) => x.where || x.id).join(', ')}${cmp.lost.length > 3 ? ' …' : ''}): run onboard.mjs compare and fix staging first. Nothing written.`);
+    say.push(`compare re-run before writing: nothing lost (${cmp.reportOnly.length} line(s) only in the onboarding archive, named by the plan)`);
+  }
   // Every line of the old design file needs a destination before anything is written (no side-by-side for the user).
   const cov = designCoverage(st);
   if (cov.cannotRun) refuse(`design coverage could not run: ${cov.cannotRun}. Nothing written.`);
@@ -1898,6 +2012,13 @@ function main(argv) {
       if (saved) out(`  saved: ${saved}`);
       return `${saved ? `saved ${saved} · ` : ''}discover case ${d.case}${d.mode === 'sweep' ? ' (sweep mode: Clockwork 2 already installed)' : ''} · stack ${d.stack.guess} · ${d.docs.length} docs · ${d.registries.length} registries · ${d.notChecked.length} not checked`;
     }
+    case 'estimate': {
+      if (!a._[0]) refuse('usage: estimate <discover.json> [--only <subfolder>] [--agent-model <alias>] [--json]');
+      let d; try { d = JSON.parse(readText(path.resolve(a._[0]))); } catch (e) { refuse(`${a._[0]}: not readable JSON (${e.message})`); }
+      const e = estimate(d, { only: a.only || null, agentModel: a['agent-model'] || null });
+      if (a.json) json(e); else { out(e.line); if (a['agent-model']) out(PIN_COST); }
+      return `estimate: pass maxAgents ${e.max} to the workflow after the user's yes`;
+    }
     case 'stage': {
       if (!a._[0]) refuse('usage: stage <project> [--to <dir>] [--discover <file>] [--yes] [--json]');
       const m = stage(a._[0], a.to, { yes: !!a.yes, discoverFile: a.discover || null });
@@ -1940,6 +2061,16 @@ function main(argv) {
     }
     case 'census': {
       if (!a._[0]) refuse('usage: census <dir> [--out f.json] [--json]');
+      // --out is the census JSON and nothing else (verify-g3 N4, N5): for a staging copy it goes only into its
+      // .clockwork-onboard/ folder; census-before.json is written once (the fresh copy's count, skill step 4), so a
+      // second count after staging changed cannot become the baseline; an existing file that is not a census is never
+      // overwritten.
+      if (a.out) {
+        const outAbs = path.resolve(a.out), dirAbs = real(path.resolve(a._[0]));
+        if (exists(path.join(dirAbs, MANIFEST)) && !within(path.resolve(real(path.dirname(outAbs)), path.basename(outAbs)), path.join(dirAbs, WORKDIR))) refuse(`--out for a staging copy must be inside ${path.join(dirAbs, WORKDIR)}; nothing written`);
+        if (path.basename(outAbs) === 'census-before.json' && exists(outAbs)) refuse(`${outAbs} exists: the before-count is taken once, on the fresh staging copy. Re-stage (or onboard.mjs rebase) to take a new one; nothing written`);
+        if (exists(outAbs)) { let old = null; try { old = JSON.parse(readText(outAbs)); } catch { /* not JSON */ } if (!old || old.version !== 1 || !old.files) refuse(`${outAbs} exists and is not a census; nothing written`); }
+      }
       const c = census(a._[0]);
       if (a.out) writeAtomic(path.resolve(a.out), JSON.stringify(c) + '\n');
       if (a.json) json(c);
@@ -1976,6 +2107,19 @@ function main(argv) {
       if (a.json) json(r); else printCompare(r);
       if (r.lost.length) { process.exitCode = 1; return { err: `${r.lost.length} item(s) LOST` }; }
       return `nothing lost (${r.counts.archiveOnlyLines} line(s) only in the onboarding archive, all named by the plan · ${r.backupOnly.length} only in backups · ${r.planned.length} by the plan)`;
+    }
+    case 'allow': {
+      if (!a._[0]) refuse('usage: allow <staging> [--json]');
+      const r = allowRules(a._[0]);
+      if (a.json) json(r); else for (const x of r.rules) out(`ALLOW ${x.rule}    · ${x.why}`);
+      return `allow: ${r.rules.length} rule(s) for this run. Add them with /permissions (Allow, user settings, so the project is not written) before the workflow; remove them after apply. Nothing here allows apply, stage, clean, rebase, a before-count, or a write outside this staging copy`;
+    }
+    case 'quotes': {
+      if (a._.length < 2) refuse('usage: quotes <staging> <items.json> [--json]');
+      let items; try { items = JSON.parse(readText(path.resolve(a._[1]))); } catch (e) { refuse(`${a._[1]}: not readable JSON (${e.message})`); }
+      const r = quotes(a._[0], items);
+      if (a.json) json(r); else for (const x of r.notFound) out(`NOT FOUND ${x.id}: ${x.why}`);
+      return `quotes: ${r.checked} checked, ${r.found.length} found, ${r.notFound.length} not found${r.notCheckable.length ? `, ${r.notCheckable.length} not checkable (PDF)` : ''}`;
     }
     case 'sources': {
       if (!a._[0]) refuse('usage: sources <staging> [--json]');

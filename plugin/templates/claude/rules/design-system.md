@@ -15,7 +15,7 @@ Project-owned rules the user set or measured. A row with an unfilled `{{…}}` i
 
 ## How to use this file
 - **Tokens are the only source of sizes and colours** (`{{token file}}`); a raw hex, px or ms in a component is a finding.
-- **Change a rule by rewriting its row**, Source ending `reversed <YYYY-MM-DD> <CD-n>`; history: CLIENT `## Confirmed Decisions`. Grep the old rule; one task lists pages built on it (L83).
+- **Change a rule by rewriting its row**, Source ending `reversed <YYYY-MM-DD> <CD-n>`; history: the decision rows (CLIENT `## Confirmed Decisions`; solo: DECISIONS.md). Grep the old rule; one task lists pages built on it (L83).
 - Rows state what shipped (L82). Reuse a ruling on the same shape of choice (L87). This project's rule beats a skill's (DS §Import). No source, no row.
 - **Measure**: fresh verifier, live page, `.claude/tools/measure.js`; @W = each RW-1 width, @L = each RW-2 locale. Code is not evidence (L56).
 - Sources: DS kit design standards, V Verification, L kit lesson, P1/P2 live projects.

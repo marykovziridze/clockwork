@@ -269,6 +269,22 @@ export function patchFiles(patch) {
 const CODEX_NOTE = 'Codex cannot pause for the user\'s OK, so Clockwork blocked this. Ask the user in chat; go ahead only on their explicit yes, by the route they choose. ';
 const decide = (reason, overnight) => out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: overnight || CODEX ? 'deny' : 'ask', permissionDecisionReason: CODEX && !overnight ? CODEX_NOTE + reason : reason } });
 
+// A verdict file is known by its NAME (<ID>-verify-<sha>.md), wherever the path points: "./", "//", "x/../" and a
+// symlinked folder all reach the same file (verify-g5 N-6). The real path is checked too, for a symlinked file.
+export const VERDICT_NAME_RE = /^[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md$/i;
+export function isVerdictFile(file, cwd = process.cwd()) {
+  const abs = path.resolve(cwd, String(file));
+  if (VERDICT_NAME_RE.test(path.basename(abs))) return true;
+  try { return VERDICT_NAME_RE.test(path.basename(fs.realpathSync(abs))); } catch { return false; }
+}
+// Only the kit's own verifier: "verifier" (project agent) or "clockwork-sessions:verifier" (plugin), not any
+// plugin's agent that happens to be called verifier (verify-g5 N-8).
+export const isVerifierAgent = (t) => /^(?:clockwork-sessions:)?verifier$/.test(String(t || ''));
+// A subagent is told apart by agent_id: agent_type is ALSO set in a main session started with --agent
+// (https://code.claude.com/docs/en/hooks, common input fields, read 2026-11-17: agent_id is the "Unique identifier for
+// the subagent or in-process teammate the hook fires in"; agent_type is "Present when the session uses --agent or the
+// hook fires inside a subagent"). unsure: the page does not say outright that a --agent main session has no agent_id.
+export const subagentOf = (input) => (input && typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '');
 async function main() {
   if (process.stdin.isTTY) process.exit(0);
   const got = await readStdin();
@@ -286,6 +302,12 @@ async function main() {
     if (typeof file !== 'string' || !file) return warn('the hook input named no file');
     targets = [{ file, added: input.tool_name === 'Write' }];
   }
+  // Hard rule 8 (cross-check B-3, C-12): a verifier's verdict file closes a task (registry.mjs status), so inside a
+  // subagent only the verifier writes one. The main session (no agent_id, with or without --agent) is not checked: it
+  // copies the verifier's returned report, and AGENTS.md rule 8 says that part is text only.
+  const agentType = subagentOf(input);
+  const verdict = agentType && !isVerifierAgent(agentType) && targets.find((t) => isVerdictFile(t.file, input.cwd || process.cwd()));
+  if (verdict) return deny(`Blocked: ${verdict.file} is a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Report what you did and stop; a fresh verifier checks it.`);
   const overnight = process.env.OVERNIGHT === '1';
   // verify-g1 N16: a cwd that is not text is not used (path.join would throw: exit 1, neither allow nor deny).
   const inCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();

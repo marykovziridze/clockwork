@@ -31,9 +31,9 @@ Commits: a main-checkout session or the user commits registry changes and tool-m
 
 ## Keep them honest
 - Append evidence to a status cell; never replace someone else's text in it.
-- A Confirmed Decision is never edited. A reversal is a new CD row; strike nothing silently.
+- A decision row (CD; solo: D) is never edited. A reversal is a new row; strike nothing silently.
 - Before planning from open rows, check a sample against main and the live site: rows drift toward "looks fine".
-- A client correcting a settled fact is a reversal row, not a re-opened question.
+- Correcting a settled fact is a reversal row, not a re-opened question.
 
 ## Rotation and backups
 - `registry.mjs rotate <FILE> --dry-run` first. It backs up, moves only rows whose status opens with `✅`/`✖`, leaves a stub, and refuses if any ID would go missing.

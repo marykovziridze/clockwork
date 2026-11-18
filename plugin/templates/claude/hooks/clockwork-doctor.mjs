@@ -124,7 +124,8 @@ let gitHung = false;
 const HUNG = `git did not answer within ${GIT_MS / 1000} s (iCloud stall or a lock?)`;
 function git(dir, args) {
   if (gitHung) return null;
-  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: GIT_MS });
+  // GIT_OPTIONAL_LOCKS=0: a status on every Stop must not take index.lock from a peer session's git add (B-16).
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: GIT_MS, env: Object.assign({}, process.env, { GIT_OPTIONAL_LOCKS: '0' }) });
   if (r.error?.code === 'ETIMEDOUT' || r.signal) { gitHung = true; return null; }
   return r.status === 0 ? r.stdout.trim() : null;
 }
@@ -374,8 +375,11 @@ function checkIds() {
       notChecked.push(`${p}- counter, counter-only and duplicate checks: no ${p}- counter in ${live.f.rel}.`);
       continue;
     }
+    // Row IDs (live and archive) and header mentions only: an ID quoted inside a row's text ("Footer copy says:
+    // | T-98 | …", from a source) is not a used ID (verify-g5 N-5); registry.mjs check counts the same way.
     let max = 0;
-    for (const t of [live.header, live.body, arch?.f.text]) for (const n of nums(t, p)) if (n > max) max = n;
+    for (const r of [...rowsOf(live, p), ...rowsOf(arch, p)]) for (const x of r.ids) if (x.p === p && x.n > max) max = x.n;
+    for (const n of nums(live.header, p)) if (n > max) max = n;
     if (max >= counter) err('COUNTER', p, `${live.f.rel}: ${p}-${max} is already used, but the counter says the next free ID is ${p}-${counter}. Raise the counter to ${p}-${max + 1} before anyone mints another ${p}- ID.`);
     for (const n of new Set(nums(live.header, p))) if (n < counter && !ids.has(n))
       err('CTRONLY', `${p}-${n}`, `IDs mentioned in the ${live.f.rel} header with no row in it or its archive — add the real row, or a ✖ VOID row for a gap`, `${p}-${n}`);
@@ -608,7 +612,10 @@ function checkDecisions() {
   if (i < 0) { notChecked.push(`Settled-decision checks: no "## ${secName}" section in ${client.f.rel}.`); return; }
   const askFile = solo ? (cfg.idPrefixes.A ? reg(cfg.idPrefixes.A) : null) : client, askPre = solo ? 'A' : 'C';
   const end = client.f.lines.findIndex((l, j) => j > i && l.startsWith('## '));
-  const block = client.f.lines.slice(i + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('|') && !/^\|\s*:?-+/.test(l));
+  // A voided (reversed) row and one still open (intake mints a source's decision "⬜ OPEN to confirm with the user")
+  // settle nothing (cross-check B-15): only the other rows count.
+  const unsettled = (l) => /^[*_~\s]*(?:✖|⬜)/u.test(ROWS.statusOf(l)?.text || '');
+  const block = client.f.lines.slice(i + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('|') && !/^\|\s*:?-+/.test(l) && !unsettled(l));
   for (const ln of block) { // struck text is the cure for an append-only table, so it never counts
     const low = ln.toLowerCase().replace(/~~[^~]*~~/g, ' ');
     const hit = SELF_OPEN.find((p) => new RegExp(`\\b${p}\\b`).test(low));
