@@ -1,6 +1,6 @@
 # Sharing a copy safely
 
-Client names, people and your own paths stay out of the kit. Anything that names them lives in one file on your machine: `~/.claude/clockwork-private.json`, or the file `$CLOCKWORK_PRIVATE` points to.
+`publish.mjs` keeps the client names, people and paths you list out of a shared copy. The list lives in one file on your machine: `~/.claude/clockwork-private.json`, or the file `$CLOCKWORK_PRIVATE` points to.
 
 | Key | What it does |
 |---|---|

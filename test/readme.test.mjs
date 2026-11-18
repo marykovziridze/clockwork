@@ -56,9 +56,9 @@ test('README, docs/ and LICENSE hold no emoji and no em dashes', () => {
   }
 });
 
-test('LICENSE is MIT with a holder and year, and the README says no support is offered', () => {
+test('LICENSE is MIT with a holder and year, and the README says it comes without warranty', () => {
   const lic = read('LICENSE');
   assert.match(lic, /^MIT License\n\nCopyright \(c\) \d{4} \S.+\n/);
   assert.match(lic, /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND/);
-  assert.match(read('README.md'), /without support/);
+  assert.match(read('README.md'), /without warranty/);
 });
