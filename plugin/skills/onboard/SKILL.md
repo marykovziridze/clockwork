@@ -20,7 +20,7 @@ Plain file work plus one workflow. Quote every path.
 - `WD` = `<staging>/.clockwork-onboard` (census, logs, results; never applied).
 
 ## 0. Before anything
-1. `node "<KIT>/onboard/onboard.mjs" version` prints `OK 2.5.0 …`, this skill's version (it refuses Node older than 22). Not found: stop, say so. Another version: CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin (`claude plugin update clockwork-sessions@clockwork`).
+1. `node "<KIT>/onboard/onboard.mjs" version` prints `OK 2.6.0 …`, this skill's version (it refuses Node older than 22). Not found: stop, say so. Another version: CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin (`claude plugin update clockwork-sessions@clockwork`).
 2. `<project>` is not inside `KIT`, and is a real folder.
 3. You have the Workflow tool. If not (Pro: off until turned on in `/config` → Dynamic workflows; `disableWorkflows` or `CLAUDE_CODE_DISABLE_WORKFLOWS=1` turn it off), say so: they turn it on and start again, or take the slow path (${CLAUDE_PLUGIN_ROOT}/onboard/slow-path.md).
 
