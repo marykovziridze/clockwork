@@ -102,6 +102,15 @@ test('Fix 6: the onboarding skill carries its version and finds mapping.md in th
   assert.equal(pluginSkill('KIT="${CLOCKWORK_KIT:-/path/to/clockwork}" 0.0.0-unstamped /clockwork-upgrade', '9.9.9'), 'KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}" 9.9.9 /clockwork-sessions:upgrade');
 });
 
+// The generated plugin skills are what Claude Code loads, and they run longer than their sources (the plugin paths
+// replace /path/to/clockwork): the 10 KB skill budget holds for them too, not only for the source.
+test('generated plugin skills stay within the 10 KB skill budget', () => {
+  for (const rel of ['plugin/skills/onboard/SKILL.md', 'plugin/skills/upgrade/SKILL.md']) {
+    const n = Buffer.byteLength(read(rel));
+    assert.ok(n <= 10240, `${rel} is ${n} bytes (budget 10,240)`);
+  }
+});
+
 // verify-g2 N15: a --global-skill copy from before the move to plugin/ gets the exact command that refreshes it.
 test('N15: the old kit path answers an old /clockwork-onboard copy with the exact refresh command; the plugin skill never says --global-skill', () => {
   const r = spawnSync(process.execPath, [path.join(REPO, 'onboard', 'onboard.mjs'), 'discover', REPO], { encoding: 'utf8' });
