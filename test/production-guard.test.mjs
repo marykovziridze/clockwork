@@ -308,3 +308,27 @@ describe('Fix 10a: a project that still holds the 2.5 default list (38)', () => 
     assert.ok(JSON.parse(d.stdout).warns.some((w) => /productionPatterns still holds the 2\.5 default/.test(w.text)), d.stdout.slice(0, 600));
   });
 });
+
+// Release blocker 5 (final check 6): overnight a script whose name says release, publish, ship or prod, or inline code
+// whose string literals hold a production command or an effect word, is refused. By day neither asks.
+describe('Release blocker 5: interpreter scripts and inline code overnight', () => {
+  const NIGHT_DENY = [
+    'node scripts/release.js', 'node scripts/publish.js', 'python3 scripts/ship.py', 'bun scripts/prod-sync.ts', 'deno run -A scripts/release.ts', 'ruby scripts/publish.rb',
+    `node -e "require('child_process').execSync('vercel --prod')"`,
+    `python3 -c "import subprocess; subprocess.run('vercel --prod', shell=True)"`,
+    `node -e "require('child_process').execSync('npm run release')"`,
+    `node -e "run('deploy')"`,
+  ];
+  test('each is denied overnight and not asked by day', () => {
+    for (const c of NIGHT_DENY) {
+      assert.equal(verdict(c, night({})), 'deny', c);
+      assert.equal(verdict(c, ctx({})), 'allow', c);
+    }
+  });
+  test('names and code that only look alike stay allowed overnight', () => {
+    for (const c of ['node scripts/relationship.js', 'node scripts/product-list.js', 'python3 scripts/shipping_rates.py', 'node scripts/release-preview.js', 'lsb_release -a',
+      `node -e "const a = []; a.push(1); console.log('hello world')"`, `node -e "require('child_process').execSync('git push origin feat/x')"`]) {
+      assert.equal(verdict(c, night({})), 'allow', c);
+    }
+  });
+});

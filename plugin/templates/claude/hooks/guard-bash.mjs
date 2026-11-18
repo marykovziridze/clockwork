@@ -1310,16 +1310,44 @@ const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 // Built-in sub-commands of the package managers: such a word is not a package.json script name.
 const RUNNER_BUILTIN = { pnpm: PNPM_SAFE, yarn: YARN_SAFE, bun: S('install', 'i', 'add', 'a', 'remove', 'rm', 'run', 'test', 'x', 'build', 'init', 'create', 'c', 'pm', 'upgrade', 'link', 'unlink', 'outdated', 'update', 'publish', 'patch', 'audit', 'info', 'exec', 'repl', 'why') };
 // A script named for deploying (deploy-theme-ftp.py, deploy_rooms_guarded.py, ./deploy.sh, npm run deploy:prod).
+const SCRIPT_LANGS = new Set(['node', 'python', 'bun', 'deno', 'ruby', 'tsx', 'ts-node', 'php', 'perl']);
 export function isDeployScript(e) {
   const bn = (w) => path.basename(String(w || ''));
-  const words = [e.prog];
-  if (INTERP.has(bn(e.prog).replace(/[\d.]+$/, ''))) words.push(e.args.find((a) => !a.startsWith('-')));
-  if (words.some((w) => w && /deploy/i.test(bn(w)))) return true;
+  if (/deploy/i.test(bn(e.prog))) return true;
+  const lang = bn(e.prog).replace(/[\d.]+$/, '');
+  if (INTERP.has(lang)) {
+    const pos = e.args.filter((a) => !a.startsWith('-'));
+    if ((lang === 'deno' || lang === 'bun') && pos[0] === 'run') pos.shift();
+    const s = bn(pos[0]);
+    if (/deploy/i.test(s)) return true;
+    // Release blocker 5: the script argument (never the program: lsb_release) of a language interpreter, by whole word
+    if (SCRIPT_LANGS.has(lang) && /(?:^|[^a-z])(?:release|publish|ship|prod)(?![a-z])/i.test(s) && !/preview|staging|dev\b/i.test(s)) return true;
+  }
   if (RUNNERS.has(e.prog)) {
     const name = runnerScript(e);
     if (name && /deploy|release|publish/i.test(name) && !/preview|staging|dev\b/i.test(name)) return true;
   }
   return false;
+}
+// Release blocker 5, overnight only: inline code (node -e, python -c …) cannot be read as a shell command, but the
+// commands it starts are usually string literals. Each literal is judged as a command line by the same rules
+// (the production table, runners, scripts named for deploying); a literal that holds an effect word counts too,
+// except a git or gh command, which has its own rules. Code identifiers (a.push) are not read.
+const INLINE_LANGS = new Set(['node', 'python', 'bun', 'deno', 'ruby']);
+function inlineDeploy(e, ctx, depth = 0) {
+  const lang = path.basename(String(e.prog || '')).replace(/[\d.]+$/, '');
+  if (!INLINE_LANGS.has(lang) || depth > 2) return null;
+  const i = e.args.findIndex((x) => INLINE_FLAG[lang].includes(x));
+  const code = i >= 0 ? e.args[i + 1] || '' : '';
+  for (const m of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) {
+    const lit = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!/^[\w.\/~@-]/.test(lit) || lit.length > 2000) continue;
+    const sub = evaluate(lit, { ...ctx, inlineDepth: depth + 1 });
+    if (sub.findings.some((f) => f.deny)) return `inline ${lang} code that runs "${lit}"`;
+    const words = lit.split(/\s+/);
+    if (!/^(git|gh)$/.test(path.basename(words[0])) && words.some(effectIn)) return `inline ${lang} code with "${lit}" (an effect word)`;
+  }
+  return null;
 }
 // The package.json script a package-manager command runs (npm run x, npm test, pnpm x, yarn x, bun run x), or null.
 function runnerScript(e) {
@@ -2210,7 +2238,7 @@ export function evaluate(command, ctx) {
       if (e.push && e.push.targetsMain && !certain) { certain = e.push.why; rules.push(`git: ${e.push.why}`); }
       if (e.push && e.push.night && !certain && !nightOnly) { nightOnly = e.push.night; rules.push(`git (overnight only): ${e.push.night}`); }
       if (!certain && !nightOnly && ctx.overnight) {
-        const w = (!t && effectWord(e)) || (isDeployScript(e) ? 'a script named for deploying' : null);
+        const w = (!t && effectWord(e)) || (isDeployScript(e) ? 'a script named for deploying' : null) || inlineDeploy(e, ctx, ctx.inlineDepth || 0);
         if (w) { nightOnly = w; rules.push(`effect word (overnight only): ${w}`); }
       }
       if (!certain && !nightOnly && ctx.overnight) {
