@@ -60,7 +60,7 @@ const PRISTINE = `${WORKDIR}/pristine`; // clone of every staged file as it was 
 const PLAN = 'ONBOARDING-PLAN.md';
 const MANIFEST = 'staging-manifest.json';
 const APPLYING = 'APPLYING.json'; // in the apply backup folder while writes are in progress
-// Gitignored Clockwork files a worktree needs (CONTRACT-ONBOARD §1.5). Registries are NOT copied: tools read the
+// Gitignored Clockwork files a worktree needs (kit design: worktrees). Registries are NOT copied: tools read the
 // main copy. https://code.claude.com/docs/en/worktrees.md "Copy gitignored files into worktrees" (read 2026-09-30):
 // .gitignore syntax; a file is copied only if it matches AND is gitignored; name the ignored directory in the pattern.
 const WTI_LINES = ['.claude/clockwork.json', '.claude/settings.json', '.claude/hooks/**', '.claude/tools/**', '.claude/rules/**', '.claude/agents/**', '.claude/skills/**', '.claude/workflows/**'];

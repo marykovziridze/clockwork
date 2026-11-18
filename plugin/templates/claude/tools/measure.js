@@ -533,9 +533,9 @@ var CW = (function () {
       var chars = el.textContent.trim().replace(/\s+/g, ' ').length, lines = Math.max(1, Math.round(ink.h / (lh || fs * 1.2)));
       if (lines < 2) return;
       var ratio = lh ? Math.round(lh / fs * 100) / 100 : 'normal';
-      if (ratio === 'normal' || ratio < 1.5 - 0.005 || ratio > 1.7 + 0.005) lineHeight.push({ el: describe(el), text: txt(el), fontSize: fs, lineHeight: ratio });
+      if (ratio === 'normal' || ratio < 1.5 - 0.005 || (opts.lineHeightMax && ratio > opts.lineHeightMax + 0.005)) lineHeight.push({ el: describe(el), text: txt(el), fontSize: fs, lineHeight: ratio });
       var cpl = charsPerLine(chars, ink.h, lh || fs * 1.2);
-      if (cpl > (opts.measure || 75)) measure.push({ el: describe(el), text: txt(el), charsPerLine: cpl, lines: lines });
+      if (cpl > (opts.measure || 80)) measure.push({ el: describe(el), text: txt(el), charsPerLine: cpl, lines: lines });
     });
     // BL-7: a heading is nearer its own text than the block above (a short label above it, an eyebrow, is skipped).
     var headings = [];

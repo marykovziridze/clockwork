@@ -2,6 +2,8 @@
 
 Needs Claude Code 2.1.295 or later, for two hook settings (Claude Code CHANGELOG.md, read 2026-11-17): `onFailure` (2.1.295; older versions ignore it, so a guard that cannot start or times out lets the command through) and the exec-form `args` every kit hook uses (2.1.139; older versions drop it and no kit hook runs at all). Overnight runs need 2.1.319 (`permissions.denyInsteadOfPrompting`, settings-reference): the preflight refuses older versions. Also git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
+Closing a task (marking it VERIFIED) needs a fresh verifier. For a web project it drives a browser through an MCP server: the kit's instructions name Chrome DevTools MCP's calls (`new_page`, `emulate`, `evaluate_script`), and another browser server works with its equivalent calls; the verifier and builder agents inherit whatever servers your session has. A project with no web page (`--stack python` or `other`, a CLI or library) needs none: the verifier runs the task's closure command, tests and lint on the commit and writes `VERDICT: PASS · checks · <sha> · <date>`.
+
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
 | Goal | Command |

@@ -28,9 +28,9 @@ The handover points at IDs; it does not restate them.
 
 ## 3. Write the file
 Write it in your worktree or scratchpad, then put it next to the registries in the main copy:
-`node .claude/tools/registry.mjs report HANDOVER-<YYYY-MM-DD>-<slug>.md --from <your file>` (slug = "$ARGUMENTS", or the session name if empty; it never overwrites). Keep it short (the good one was under 6 KB); detail belongs in rows and reports.
+`node .claude/tools/registry.mjs report HANDOVER-<YYYY-MM-DD>-<slug>.md --from <your file>` (slug = "$ARGUMENTS", or the session name if empty; it never overwrites). Keep it short (aim for under 6 KB); detail belongs in rows and reports.
 
-The first three sections are what the user's real handovers carry (a went-live list, one-answer questions, a branch @ sha resume table). Add an optional section only when it has content:
+The first three sections are what a useful handover carries (a went-live list, one-answer questions, a branch @ sha resume table). Add an optional section only when it has content:
 
     # Handover <date time> — <session name>
     ## What went live

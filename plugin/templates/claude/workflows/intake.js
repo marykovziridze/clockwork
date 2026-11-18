@@ -15,7 +15,7 @@ export const meta = {
 // untrusted text has nothing to open or send (cross-check D-6). Every quote is re-found in the chunk text here, in
 // code, with intake.mjs's own normalisation (D-15: an agent per chunk did what code does). Only the contradiction
 // check reads files, as the `intake-checker` type. The main session does every write through intake.mjs, which
-// checks each quote against source.md again (lessons L139, L141, L142).
+// checks each quote against source.md again.
 // The item shape must stay identical to .claude/skills/intake/item.schema.json (test/intake.test.mjs checks it).
 
 const A = args || {}
