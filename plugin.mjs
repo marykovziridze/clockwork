@@ -51,7 +51,7 @@ export function pluginReadme(src) {
 
 export const manifest = () => ({
   name: 'clockwork-sessions',
-  displayName: 'Clockwork for Claude Code',
+  displayName: 'Clockwork Sessions',
   version,
   description: 'Run several Claude Code sessions on one project without them overwriting each other\'s work. /clockwork-sessions:onboard installs the hooks, task registry and rules into a project; /clockwork-sessions:upgrade upgrades or removes them.',
   author: { name: 'Mary Kovziridze' },
