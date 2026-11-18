@@ -643,6 +643,7 @@ const R = {
   overnight: (t, why) => `Blocked during an overnight run: "${t}" changes production or main${why ? ` (${why})` : ''}, and the user is not here to approve it. Queue it instead: ${REGTOOL} mint A --title "<exact one-line change, and why it waits for the user>" (OPEN-ASKS, as the overnight skill says), then carry on with other work. A preview is allowed: push your own branch by name (git push -u origin <branch>), or run exactly clockwork.json commands.previewDeploy.`,
   prodAsk: (t, why) => `"${t}" changes production (${why}). Clockwork asks before each production change by day (AGENTS.md hard rule 1): approve only if the user wants it to run now. See why a command counts: node .claude/hooks/guard-bash.mjs --explain "<command>". To stop these prompts for this project, set "productionByDay": false in .claude/clockwork.json (overnight they are still refused).`,
   unreadable: (why) => `Blocked during an overnight run: this command could not be read (${why}), so it cannot be cleared of a production change and nobody is here to ask. Write the command out in full, with the program named.`,
+  cleanup: (t) => `"${t}" deletes finished worktree folders and stops the dev servers running in them. Only the user decides when that happens (AGENTS.md): approve only if the user asked for it in this session. Without --apply it only reports.`,
   stopped: (t) => `Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so "${t}" does not start. Start no new work: save what you have (git add <file> && git commit), update the registry rows with registry.mjs, and run the handover skill. Reading, \`date\`, git status/log/diff/add/commit/fetch, registry.mjs and the doctor still run.`,
   launchCap: (cap, n) => `Blocked during an overnight run: this night's launch cap of ${cap} agent and workflow launches is used up (${n} so far, counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
   stoppedLaunch: () => 'Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so no new agent or workflow starts. Save what you have, update the registry rows, and run the handover skill.',
@@ -1741,6 +1742,10 @@ export function evaluate(command, ctx) {
     } else if (!ctx.overnight && certain && byDay) findings.push({ ask: R.prodAsk(text, certain) });
     const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
     if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
+    // Fix 18 (cross-check B-5): cleanup.mjs --apply removes folders and stops processes: the user's go by day, never overnight
+    if (INTERP.has(e.prog.replace(/[\d.]+$/, '')) && /(^|[\\/])cleanup\.mjs$/.test(e.args.find((a) => !a.startsWith('-')) || '') && e.args.includes('--apply')) {
+      findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text)}` } : { ask: R.cleanup(text) });
+    }
     const gf = ctx.overnight && guardFileWrite(e, ctx.cwd, ctx, k, res, taint);
     if (gf) findings.push({ deny: R.guardFile(gf) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it

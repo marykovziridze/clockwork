@@ -7,7 +7,11 @@
 //   node cleanup.mjs --apply              remove the removable ones (dev servers in them are stopped first)
 //   node cleanup.mjs --path <dir> [--apply]   only that worktree (a session cleaning up its own task folder)
 //   node cleanup.mjs --summary            one line, no sizes (session-start uses this)
-//   Options: --idle-minutes <n> (default 60)
+//   Options: --idle-minutes <n> (default 60), --unused-hours <n> (default 24)
+//
+// Who runs --apply: the user, or an agent with the user's go in that session. guard-bash asks before
+// `cleanup.mjs --apply` by day and refuses it overnight: it deletes folders and stops processes (cross-check B-5).
+// Runs on macOS and Linux with lsof and ps installed; on Windows it refuses to run (B-8).
 //
 // A worktree is removable only when ALL of these hold (each one protects another session's work):
 //   1. no uncommitted or untracked files (git status --porcelain)
@@ -15,7 +19,9 @@
 //      (.env, .vercel/project.json, a gitignored .claude/ kit: .worktreeinclude copies). `git worktree remove` deletes
 //      ignored files without asking, so a worktree-only .env, note or nested repository keeps the folder
 //   3. its HEAD is already on the default branch (origin's, or the local one), so no commit is lost; the branch itself
-//      is kept, so `git worktree add <dir> <branch>` brings the folder back
+//      is kept, so `git worktree add <dir> <branch>` brings the folder back. A worktree that never had a commit of its
+//      own (its HEAD reflog holds no commit) is a task that has not started committing, not a merged one: it is kept
+//      until it is --unused-hours old (B-5: a worktree made two hours ago counted as "merged and idle")
 //   4. nothing in it changed for --idle-minutes: git's HEAD, index and reflog, and every file outside node_modules down
 //      to 4 levels (a session that only builds or serves, and runs no git, still touches .next or its files)
 //   5. no unexpired claim (registry.mjs claim) names it
@@ -36,8 +42,14 @@ const has = (f) => args.includes(f);
 const opt = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
 const APPLY = has('--apply'), SUMMARY = has('--summary');
 const IDLE_MIN = Number(opt('--idle-minutes') ?? 60);
+const UNUSED_H = Number(opt('--unused-hours') ?? 24);
 const fail = (msg) => { process.stderr.write(`cleanup: ${msg}\n`); process.exit(2); };
 if (!Number.isFinite(IDLE_MIN) || IDLE_MIN < 0) fail('--idle-minutes needs a number of minutes');
+if (!Number.isFinite(UNUSED_H) || UNUSED_H < 0) fail('--unused-hours needs a number of hours');
+// The one refusal for a platform this tool cannot work on (B-8), or null.
+export function platformRefusal(platform = process.platform) {
+  return platform === 'win32' ? 'cleanup works on macOS and Linux only (it needs lsof and ps to see which processes work in a folder). On Windows remove a finished worktree yourself, after checking nothing runs in it: git worktree remove <path>' : null;
+}
 
 // Ignored paths that a build or an install recreates. Matched against each path segment, or as a path prefix.
 export const REBUILDABLE = ['node_modules', '.next', 'dist', 'build', 'out', '.turbo', '.cache', '.parcel-cache', 'coverage',
@@ -88,9 +100,13 @@ export function parseLsof(text) {
 }
 // Every process's working folder, its parent, and the ports it listens on. null when this cannot be known for sure:
 // lsof missing, timed out, or a list without this very process in it (then it did not see everything).
+// Why the last processes() call returned null, in words for the KEEP line.
+export let processGap = '';
 export function processes() {
   const cwds = sh('lsof', ['-nP', '-a', '-d', 'cwd', '-Fpcn'], { timeout: 20000 });
-  if (cwds.missing || cwds.timedOut) return null;
+  if (cwds.missing) { processGap = 'lsof is not installed, so it cannot tell whether a session works in it. Install lsof (Debian/Ubuntu: sudo apt install lsof; Fedora: sudo dnf install lsof), then run it again'; return null; }
+  if (cwds.timedOut) { processGap = 'lsof took over 20 s: cannot tell whether a session works in it'; return null; }
+  processGap = 'lsof did not give a full process list: cannot tell whether a session works in it';
   const list = parseLsof(cwds.out).filter((p) => p.name);
   if (!list.some((p) => p.pid === process.pid)) return null;
   const listen = sh('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { timeout: 20000 });
@@ -98,6 +114,7 @@ export function processes() {
   const ports = new Map();
   for (const p of parseLsof(listen.out)) ports.set(p.pid, [...(ports.get(p.pid) || []), (p.name.match(/:(\d+)$/) || [])[1]].filter(Boolean));
   const ps = sh('ps', ['-A', '-o', 'pid=,ppid=,args=']);
+  if (ps.missing || !ps.ok) { processGap = 'ps is not available, so it cannot tell which process started which: install procps (Debian/Ubuntu: sudo apt install procps)'; return null; }
   const info = new Map();
   for (const l of ps.out.split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(l); if (m) info.set(Number(m[1]), { ppid: Number(m[2]), args: m[3] }); }
   return list.map((p) => ({ ...p, cwd: real(p.name), ports: ports.get(p.pid) || null, ppid: info.get(p.pid)?.ppid || 0, args: info.get(p.pid)?.args || '' }));
@@ -184,6 +201,17 @@ function changedSince(wt, minutes) {
   return hit ? { recent: true, file: path.relative(wt, hit) } : { recent: false };
 }
 
+// Did this worktree ever commit (or merge, rebase, cherry-pick) on its own? Its HEAD reflog says. And how old is it
+// (the time git wrote its admin folder's commondir file, at `git worktree add`)?
+function ownHistory(wt) {
+  const r = git(wt, ['reflog', 'show', '--format=%gs', 'HEAD']);
+  const own = r.ok && r.out.split('\n').some((l) => /^(commit|merge|cherry-pick|rebase|revert|pull|am)\b/.test(l));
+  const gd = git(wt, ['rev-parse', '--absolute-git-dir']);
+  let born = null;
+  if (gd.ok) for (const f of ['commondir', 'gitdir', 'HEAD']) { try { born = fs.statSync(path.join(gd.out, f)).mtimeMs; break; } catch { /* next */ } }
+  return { own, ageH: born == null ? null : (Date.now() - born) / 3600000 };
+}
+
 function claimsOn(main, wt) {
   const dir = path.join(main, '.claude', '.state', 'claims');
   let files = []; try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
@@ -194,7 +222,7 @@ function claimsOn(main, wt) {
   return out;
 }
 
-export function judge(w, { main, refs, procs, mine, here, idleMin = IDLE_MIN }) {
+export function judge(w, { main, refs, procs, mine, here, idleMin = IDLE_MIN, unusedH = UNUSED_H }) {
   if (w.prunable) return { why: 'its folder is gone; git still lists it (run `git worktree prune` yourself once you know why)' };
   if (w.locked) return { why: `locked${w.locked === true ? '' : ` (${w.locked})`}` };
   const wt = real(w.path);
@@ -215,11 +243,13 @@ export function judge(w, { main, refs, procs, mine, here, idleMin = IDLE_MIN }) 
     const n = git(main, ['rev-list', '--count', `${refs[0]}..${head.out}`]).out || '?';
     return { why: `${n} commit(s) not on ${refs[0]}${w.branch ? ` (branch ${w.branch}; squash-merged? delete it by hand once you are sure)` : ''}` };
   }
+  const hist = ownHistory(wt);
+  if (!hist.own && (hist.ageH == null || hist.ageH < unusedH)) return { why: `no commit of its own yet${hist.ageH == null ? '' : `, made ${hist.ageH < 1 ? 'under an hour' : `${Math.floor(hist.ageH)} h`} ago`} (a task that has not started committing is not "merged"; kept until it is ${unusedH} h old)` };
   const ch = changedSince(wt, idleMin);
   if (ch.recent) return { why: ch.unknown ? 'could not tell when it last changed' : ch.file ? `${ch.file} changed in the last ${idleMin} min` : `git used it ${Math.round(ch.ago)} min ago (waits ${idleMin} min)` };
   const claims = claimsOn(main, wt);
   if (claims.length) return { why: `claimed by ${claims.join(', ')}` };
-  if (!procs) return { why: 'lsof did not give a full process list: cannot tell whether a session works in it' };
+  if (!procs) return { why: processGap || 'lsof did not give a full process list: cannot tell whether a session works in it' };
   const { servers, wrappers, busy } = classifyProcesses(procs.filter((p) => !mine.has(p.pid) && inside(p.cwd, wt)));
   if (busy.length) return { why: `in use by ${busy.slice(0, 3).map((p) => `${p.cmd} (${p.pid})`).join(', ')}` };
   return { remove: true, servers, wrappers, why: servers.length ? `merged and idle; stops ${servers.map((p) => `${p.cmd} :${p.ports.join(',')}`).join(', ')}` : 'merged and idle' };
@@ -236,6 +266,8 @@ function stop(p, dir, needPort) {
 }
 
 function main() {
+  const refusal = platformRefusal();
+  if (refusal) fail(refusal);
   const here = real(process.cwd());
   const list = git(here, ['worktree', 'list', '--porcelain']);
   if (!list.ok) fail(`not inside a git repository (${here})`);

@@ -33,7 +33,7 @@ Each step in detail: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Install
 
-Needs Claude Code, git and Node.js. Overnight runs need macOS.
+Needs Claude Code, git and Node.js. Overnight runs need macOS; removing finished worktrees needs macOS or Linux with lsof.
 
 As a Claude Code plugin, then run `/clockwork-sessions:onboard` in the project:
 
