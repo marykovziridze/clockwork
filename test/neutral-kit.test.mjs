@@ -21,7 +21,7 @@ const PERSONAL = [
   [/bencium|impeccable|wondelai|ui-ux-pro-max|interface-design-skill|ui-refactor\/|taste\/SKILL/i, 'a personal skill name'],
   [/mcp__claude_ai_|mcp__plugin_|\bclaude_ai_[A-Z]/, 'a claude.ai connector or plugin tool name'],
   [/outlook_email_search|outlook_calendar_search|chat_message_search|search_threads|get_thread\b|read_resource\b/, 'a mail connector tool name'],
-  [/U ?Digital|udigital/i, 'the author\'s employer'],
+  [new RegExp(['U ?Dig', 'ital|ud', 'igital'].join(''), 'i'), 'the author\'s employer'], // built from parts so the name is not written out
   [/\b(DS|P1|P2|V) §|\bENGINEERING §|CONTRACT-ONBOARD §/, 'a private source code'],
   [/\(?\blessons? L\d{2,3}\b|\bL\d{2,3}(?:-L\d{2,3})?, L\d{2,3}\b|kit WHY\.md\)/, 'lessons codes from a file that is not installed'],
   [/\bshow her\b|\bshe says\b|the good one was|the user's real handovers|one project's ruling/i, 'the author\'s own wording'],
