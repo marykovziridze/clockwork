@@ -134,16 +134,17 @@ test('battery power is refused, and only --allow-battery turns it into a warning
 
 // verify-g1 N6, N12: the guards need onFailure (Claude Code 2.1.295) and exec-form args (2.1.139); below 2.1.295 a guard
 // that cannot run lets the command through, so the preflight refuses the night.
-test('claude older than 2.1.295 fails (onFailure, args); 2.1.295 itself passes', opts, () => {
-  for (const v of ['2.1.234', '2.1.294']) {
+// Fix 10c: the minimum is now 2.1.319 (permissions.denyInsteadOfPrompting, settings-reference, read 2026-11-17).
+test('claude older than 2.1.319 fails (denyInsteadOfPrompting, onFailure, args); 2.1.319 itself passes', opts, () => {
+  for (const v of ['2.1.234', '2.1.294', '2.1.318']) {
     const old = run(fixture({ version: v }), ['--dry-run']);
     assert.equal(old.code, 1, old.out);
-    has(old.out, new RegExp(`FAIL {2}claude ${v.replace(/\./g, '\\.')} is older than 2\\.1\\.295`));
-    has(old.out, /onFailure/);
+    has(old.out, new RegExp(`FAIL {2}claude ${v.replace(/\./g, '\\.')} is older than 2\\.1\\.319`));
+    has(old.out, /denyInsteadOfPrompting.*onFailure/);
   }
-  const edge = run(fixture({ version: '2.1.295' }), ['--dry-run']);
+  const edge = run(fixture({ version: '2.1.319' }), ['--dry-run']);
   assert.equal(edge.code, 0, edge.out);
-  has(edge.out, /PASS {2}claude 2\.1\.295 \(>= 2\.1\.295.*onFailure/);
+  has(edge.out, /PASS {2}claude 2\.1\.319 \(>= 2\.1\.319.*denyInsteadOfPrompting.*onFailure/);
 });
 
 // verify-g1 N5: a clockwork.json that does not parse made every command of the night refuse; the preflight said PASS.
@@ -295,7 +296,6 @@ async function waitFor(fn, ms = 20000) {
 
 test('launch with mocks: window command, PID handoff, caffeinate -w, heartbeat, stop time, lock release', opts, async () => {
   const fx = fixture({ claudeSecs: 7 });
-  fs.writeFileSync(path.join(fx.home, '.claude', 'clockwork-overnight-deny.json'), JSON.stringify(['mcp__claude_ai_Client_Wordpress']));
   const stopEpoch = Math.floor(Date.now() / 1000) + 3;
   const r = run(fx, [], { CLOCKWORK_STOP_EPOCH: String(stopEpoch) });
   assert.equal(r.code, 0, r.out);
@@ -319,12 +319,12 @@ test('launch with mocks: window command, PID handoff, caffeinate -w, heartbeat, 
   assert.equal(lines[6], '.claude/.state/overnight-settings.json', 'the merged, gitignored settings file');
   const merged = JSON.parse(fs.readFileSync(path.join(fx.project, '.claude/.state/overnight-settings.json'), 'utf8'));
   assert.deepEqual(merged.permissions.deny.slice(0, 3), JSON.parse(fs.readFileSync(SETTINGS_TEMPLATE, 'utf8')).permissions.deny.slice(0, 3));
-  assert.ok(merged.permissions.deny.includes('mcp__claude_ai_Client_Wordpress'), "this Mac's deny rules are merged in");
-  assert.match(lines[7], /every Bucket 1 item in PM\/overnight\/OVERNIGHT-PLAN\.md/);
-  assert.match(lines[7], /^\/goal all 12 pages pass the mobile check at 390px/);
-  assert.match(lines[7], /node scripts\/check-mobile\.mjs/);
-  assert.match(lines[7], /stop time 06:00/);
-  assert.match(lines[7], /launch cap of 40 agent and workflow launches/);
+  assert.ok(merged.permissions.deny.includes('Bash(git push * main)'), 'a git push pair per production branch is added at launch');
+  assert.match(lines.at(-1), /every Bucket 1 item in PM\/overnight\/OVERNIGHT-PLAN\.md/);
+  assert.match(lines.at(-1), /^\/goal all 12 pages pass the mobile check at 390px/);
+  assert.match(lines.at(-1), /node scripts\/check-mobile\.mjs/);
+  assert.match(lines.at(-1), /stop time 06:00/);
+  assert.match(lines.at(-1), /launch cap of 40 agent and workflow launches/);
   assert.ok(!args.includes('bypassPermissions') && !args.includes('--dangerously-skip-permissions'));
   assert.match(fs.readFileSync(path.join(fx.mocklog, 'osascript-cmd.txt'), 'utf8'), /overnight-launch\.sh/);
 
@@ -411,10 +411,9 @@ test('preflight: Remote Control, unknown MCP servers, deploy scripts the guard m
   fs.writeFileSync(path.join(fx.home, '.claude.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(fx.home, '.claude.json'), 'utf8')), mcpServers: { 'resend-agency': {}, 'mailer-x': {}, 'chrome-devtools': {} } }));
   const r = run(fx, ['--dry-run']);
   has(r.out, /PASS {2}Remote Control off for the night window/);
-  has(r.out, /WARN {2}MCP server\(s\) with no overnight deny rule: resend-agency mailer-x\./);
-  has(r.out, /WARN {2}claude\.ai connectors \(mcp__claude_ai_\*\) and plugin MCP servers \(mcp__plugin_\*\) are in no file this check can read/);
-  assert.doesNotMatch(r.out, /PASS {2}every configured MCP server/, 'never a PASS for servers it cannot see');
-  has(r.out, /WARN {2}no .*clockwork-overnight-deny\.json: each client's own connectors/);
+  // Fix 10c: servers the night does not name are simply not loaded; no per-server WARN, no per-Mac deny file
+  assert.doesNotMatch(r.out, /resend-agency|mailer-x|clockwork-overnight-deny/);
+  has(r.out, /WARN {2}clockwork\.json has no overnight\.mcpServers/);
   has(r.out, /PASS {2}production deploy scripts blocked overnight \(1 found/);
   has(r.out, /PASS {2}\/goal condition is \d+ characters/);
   has(r.out, /WARN {2}auto mode pauses and waits for a person after 3 blocked actions in a row or 20 in total/);
@@ -447,7 +446,7 @@ test('the heartbeat writes a STALLED line when the ledger does not change', opts
   assert.ok(await waitFor(() => /CLAUDE EXITED/.test(fs.readFileSync(logPath, 'utf8')), 30000));
 });
 
-test('--plan elsewhere: the /goal names that file, not a fixed path; a bad per-Mac deny file fails', opts, async () => {
+test('--plan elsewhere: the /goal names that file, not a fixed path', opts, async () => {
   const fx = fixture({ claudeSecs: 3 });
   const other = path.join(fx.dir, 'plans', 'tonight plan.md');
   fs.mkdirSync(path.dirname(other), { recursive: true }); fs.writeFileSync(other, VALID_PLAN);
@@ -456,12 +455,9 @@ test('--plan elsewhere: the /goal names that file, not a fixed path; a bad per-M
   assert.equal(r.status, 0, r.stdout + r.stderr);
   spawned.push(Number(r.stdout.match(/claude_pid=(\d+)/)[1]));
   const args = await waitFor(() => fs.existsSync(path.join(fx.mocklog, 'claude-args.txt')) && fs.readFileSync(path.join(fx.mocklog, 'claude-args.txt'), 'utf8'));
-  const goal = args.trim().split('\n')[7];
+  const goal = args.trim().split('\n').at(-1);
   assert.ok(goal.includes(fs.realpathSync(other)), goal);
   assert.doesNotMatch(goal, /OVERNIGHT-PLAN\.md/, 'no file the preflight never read');
-  const bad = fixture();
-  fs.writeFileSync(path.join(bad.home, '.claude', 'clockwork-overnight-deny.json'), '{"deny": "not a list"}');
-  has(run(bad, ['--dry-run']).out, /FAIL {2}.*clockwork-overnight-deny\.json is not a JSON array of deny rules/);
 });
 
 // verify-g1 N11: a guard that cannot run blocks every call of the night (onFailure "block"); the preflight finds it first,
@@ -535,8 +531,7 @@ test('Fix 10b: at the stop time new work is refused in code, and after the grace
   const logPath = path.join(state, fs.readdirSync(state).find((f) => f.endsWith('.log')));
   assert.ok(await waitFor(() => fs.existsSync(path.join(state, 'overnight-stop')), 20000), 'stop file written at the stop time');
   assert.ok(await waitFor(() => /STOP GRACE OVER: caffeinate ended/.test(fs.readFileSync(logPath, 'utf8')), 20000), fs.readFileSync(logPath, 'utf8'));
-  const caffArgs = fs.readFileSync(path.join(fx.mocklog, 'caffeinate-args.txt'), 'utf8');
-  assert.match(caffArgs, /-w \d+/);
+  assert.match(fs.readFileSync(logPath, 'utf8'), /STOP GRACE OVER: caffeinate ended \(pid=\d+\)/, 'the heartbeat knew the caffeinate pid');
 });
 
 test('Fix 10b: the guard refuses new work after the stop file and launches past the cap (overnight only)', () => {
@@ -559,4 +554,79 @@ test('Fix 10b: the guard refuses new work after the stop file and launches past 
     assert.equal(call('Bash', { command: ok }).status, 0, ok);
   }
   assert.equal(call('Bash', { command: 'npm run build' }, false).status, 0, 'by day the stop file means nothing');
+});
+
+// ---------------------------------------------------------------- Fix 10c (cross-check C-2, C-16; design section 4)
+const withServers = (fx, servers, overnight = {}) => {
+  const j = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude.json'), 'utf8'));
+  fs.writeFileSync(path.join(fx.home, '.claude.json'), JSON.stringify({ ...j, mcpServers: servers }));
+  const c = JSON.parse(fs.readFileSync(path.join(fx.project, '.claude/clockwork.json'), 'utf8'));
+  fs.writeFileSync(path.join(fx.project, '.claude/clockwork.json'), JSON.stringify({ ...c, overnight: { ...c.overnight, ...overnight } }));
+  return fx;
+};
+const SERVERS = { slack: { command: 'npx', args: ['slack-mcp'] }, stripe: { type: 'http', url: 'https://mcp.stripe.example/mcp' }, 'postgres-prod': { command: 'pg-mcp', args: ['--url', 'postgres://prod'] },
+  'chrome-devtools': { command: 'npx', args: ['chrome-devtools-mcp@latest'] } };
+
+test('Fix 10c: the kit settings file is an allow-list with no connector names (C-2, C-16; design 45)', () => {
+  const j = JSON.parse(fs.readFileSync(SETTINGS_TEMPLATE, 'utf8'));
+  const text = JSON.stringify(j);
+  assert.doesNotMatch(text, /mcp__claude_ai_|mcp__plugin_/);
+  assert.equal(j.crossSessionInbound, undefined, 'no "accept" for messages from other sessions');
+  assert.equal(j.disableClaudeAiConnectors, true);
+  assert.deepEqual(j.allowedMcpServers, []);
+  assert.equal(j.permissions.denyInsteadOfPrompting, true);
+  assert.equal(j.remoteControlAtStartup, false);
+  assert.doesNotMatch(text, /vercel/i);
+  // no author-specific names in the shipped overnight files
+  const shipped = [SETTINGS_TEMPLATE, SCRIPT, path.join(SKILL_DIR, 'SKILL.md'), path.join(SKILL_DIR, 'plan-template.md'), path.join(ROOT, '..', 'docs', 'install.md')];
+  for (const f of shipped) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /obsidian|ads-competitor|clockwork-overnight-deny|Higgsfield|SE_Ranking|Magento|claude_ai_/i, f);
+});
+
+test('Fix 10c: preflight: a named server that is not configured, a non-browser server without --allow-servers, old claude (design 48)', opts, () => {
+  const miss = withServers(fixture(), { 'chrome-devtools': SERVERS['chrome-devtools'] }, { mcpServers: ['chrome-devtools', 'playwright'] });
+  has(run(miss, ['--dry-run']).out, /FAIL {2}overnight\.mcpServers names server\(s\) configured in neither ~\/\.claude\.json nor \.mcp\.json: playwright/);
+  const extra = withServers(fixture(), SERVERS, { mcpServers: ['chrome-devtools', 'stripe'] });
+  const r = run(extra, ['--dry-run']);
+  assert.equal(r.code, 1, r.out);
+  has(r.out, /FAIL {2}overnight\.mcpServers holds server\(s\) that are not a browser: stripe/);
+  const allowed = run(extra, ['--dry-run', '--allow-servers', 'stripe']);
+  assert.equal(allowed.code, 0, allowed.out);
+  has(allowed.out, /PASS {2}MCP servers for the night, and only these: chrome-devtools, stripe \(trusted whole by --allow-servers: stripe\)/);
+  has(run(fixture({ version: '2.1.318' }), ['--dry-run']).out, /FAIL {2}claude 2\.1\.318 is older than 2\.1\.319/);
+  has(run(fixture(), ['--dry-run']).out, /WARN {2}clockwork\.json has no overnight\.mcpServers/);
+  has(run(fixture(), ['--dry-run']).out, /PASS {2}claude\.ai connectors off and no prompts for the night/);
+});
+
+test('Fix 10c: launch writes only the named servers and the allow-list settings; the launch line has the MCP flags (design 46, 47, 51)', opts, async () => {
+  const fx = withServers(fixture({ claudeSecs: 3 }), SERVERS, { mcpServers: ['chrome-devtools'], deny: ['mcp__chrome-devtools__evaluate_script'] });
+  const r = run(fx, [], { CLOCKWORK_STOP_EPOCH: String(Math.floor(Date.now() / 1000) + 600) });
+  assert.equal(r.code, 0, r.out);
+  spawned.push(Number(r.out.match(/claude_pid=(\d+)/)[1]));
+  const state = path.join(fx.project, '.claude/.state');
+  const mcp = JSON.parse(fs.readFileSync(path.join(state, 'overnight-mcp.json'), 'utf8'));
+  assert.deepEqual(Object.keys(mcp.mcpServers), ['chrome-devtools'], 'slack, stripe and postgres-prod stay out');
+  const s = JSON.parse(fs.readFileSync(path.join(state, 'overnight-settings.json'), 'utf8'));
+  assert.equal(s.disableClaudeAiConnectors, true);
+  assert.equal(s.permissions.denyInsteadOfPrompting, true);
+  assert.deepEqual(s.allowedMcpServers, [{ serverName: 'chrome-devtools' }]);
+  for (const rule of ['mcp__chrome-devtools__evaluate_script', 'Bash(git push * main)', 'Bash(git push *:master)']) assert.ok(s.permissions.deny.includes(rule), rule);
+  const args = await waitFor(() => fs.existsSync(path.join(fx.mocklog, 'claude-args.txt')) && fs.readFileSync(path.join(fx.mocklog, 'claude-args.txt'), 'utf8'));
+  const lines = args.trim().split('\n');
+  const i = lines.indexOf('--strict-mcp-config');
+  assert.ok(i > 0, args);
+  assert.equal(lines[i + 1], '--mcp-config'); assert.equal(lines[i + 2], '.claude/.state/overnight-mcp.json');
+  assert.match(fs.readFileSync(path.join(state, 'overnight-launch.sh'), 'utf8'), /export ENABLE_CLAUDEAI_MCP_SERVERS=false/);
+});
+
+test('Fix 10c: under a managed MCP file the launch line has no MCP flags; the settings keys stay (design 50)', opts, async () => {
+  const fx = withServers(fixture({ claudeSecs: 3 }), SERVERS, { mcpServers: ['chrome-devtools'] });
+  const managed = path.join(fx.dir, 'managed-mcp.json'); fs.writeFileSync(managed, '{"mcpServers":{}}');
+  const r = run(fx, [], { CLOCKWORK_STOP_EPOCH: String(Math.floor(Date.now() / 1000) + 600), CLOCKWORK_MANAGED_MCP: managed });
+  assert.equal(r.code, 0, r.out);
+  has(r.out, /WARN {2}a managed MCP file is deployed/);
+  spawned.push(Number(r.out.match(/claude_pid=(\d+)/)[1]));
+  const args = await waitFor(() => fs.existsSync(path.join(fx.mocklog, 'claude-args.txt')) && fs.readFileSync(path.join(fx.mocklog, 'claude-args.txt'), 'utf8'));
+  assert.doesNotMatch(args, /--strict-mcp-config|--mcp-config/);
+  const s = JSON.parse(fs.readFileSync(path.join(fx.project, '.claude/.state/overnight-settings.json'), 'utf8'));
+  assert.equal(s.disableClaudeAiConnectors, true); assert.deepEqual(s.allowedMcpServers, [{ serverName: 'chrome-devtools' }]);
 });

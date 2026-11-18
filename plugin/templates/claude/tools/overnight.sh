@@ -6,7 +6,7 @@
 # uses `claude -p`/--bg: auto-continue after a usage-limit reset exists only in interactive
 # claude.ai sessions (https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset).
 #
-# Usage: overnight.sh --project <dir> --plan <file> [--until HH:MM] [--name <n>] [--dry-run] [--allow-battery]
+# Usage: overnight.sh --project <dir> --plan <file> [--until HH:MM] [--name <n>] [--dry-run] [--allow-battery] [--allow-servers a,b]
 # Exit: 0 = ok (dry-run: all preflight passed / launched), 1 = preflight or launch failed, 2 = usage/crash.
 # Env (tests): CLOCKWORK_OSASCRIPT (default osascript), CLOCKWORK_HEARTBEAT_SECS (300),
 #              CLOCKWORK_TICK_SECS (10), CLOCKWORK_STOP_EPOCH (override computed stop time),
@@ -30,21 +30,30 @@
 #  - A Remote Control session does not start the usage-limit wait on its own (interactive-mode.md);
 #    remoteControlAtStartup false is honoured from any settings file (settings-reference.md).
 #  - /goal condition: at most 4,000 characters (goal.md).
-#  - --settings takes one file (cli-reference.md), so the kit deny list and this Mac's own list are merged into
-#    .claude/.state/overnight-settings.json (gitignored) at launch. Deny rules accept a server name, mcp__<server>,
-#    and glob tool names (permissions.md "Tool name wildcards").
+#  - Tools: an allow-list, not a deny-list of names (cross-check C-2; read 2026-11-17 at code.claude.com/docs/en/...):
+#    the night gets only the MCP servers clockwork.json overnight.mcpServers names. At launch this script writes
+#    .claude/.state/overnight-mcp.json (those servers' definitions, copied from ~/.claude.json or .mcp.json) and
+#    .claude/.state/overnight-settings.json (the kit file plus allowedMcpServers for those names, overnight.deny, and a
+#    git push deny pair per production branch), and starts claude with --strict-mcp-config --mcp-config <that file>
+#    (cli-reference: "Skip the MCP servers configured in places such as .mcp.json, ~/.claude.json, or a plugin") and
+#    ENABLE_CLAUDEAI_MCP_SERVERS=false (mcp#disable-claude-ai-connectors). The settings file also sets
+#    disableClaudeAiConnectors (settings-reference: "Any file") and permissions.denyInsteadOfPrompting
+#    (settings-reference: v2.1.319, honoured from --settings). Under a managed-mcp.json --strict-mcp-config makes
+#    Claude Code exit at startup (managed-mcp "Servers passed with --mcp-config or --strict-mcp-config"), so there the
+#    two MCP flags are left out and the settings keys carry it.
 #  - The plan, ledger and verify scratch live under PM/, not .claude/: writes into .claude/ are "protected paths",
 #    never auto-approved and routed to the auto-mode classifier (permission-modes.md "Protected paths").
 set -euo pipefail
 
-# 2.1.295: hook onFailure ("block": a guard that cannot start or times out blocks the call instead of letting it
-# through); exec-form hook args came in 2.1.139, auto-continue after a usage-limit reset in 2.1.234 (Claude Code
-# CHANGELOG.md, read 2026-11-17). Below it the guards fail OPEN, so the night is refused (verify-g1 N6, N12).
-MIN_CLAUDE="2.1.295"
+# 2.1.319: permissions.denyInsteadOfPrompting (settings-reference, read 2026-11-17: "Requires Claude Code v2.1.319 or
+# later"), which keeps the unattended window from waiting at a prompt. It includes 2.1.295 (hook onFailure "block":
+# a guard that cannot start or times out blocks the call), 2.1.139 (exec-form hook args) and 2.1.234 (auto-continue
+# after a usage-limit reset). Below 2.1.295 the guards fail OPEN, so the night is refused (verify-g1 N6, N12).
+MIN_CLAUDE="2.1.319"
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 
-PROJECT=""; PLAN=""; UNTIL=""; NAME=""; DRY=0; ALLOW_BATTERY=0
+PROJECT=""; PLAN=""; UNTIL=""; NAME=""; DRY=0; ALLOW_BATTERY=0; ALLOW_SERVERS=""
 HB_MODE=0; HB_PID=""; HB_STOP=""; HB_LOG=""; HB_LEDGER=""; HB_LOCK=""; HB_CAFF=""
 
 usage() {
@@ -57,6 +66,8 @@ Usage: overnight.sh --project <dir> --plan <file> [--until HH:MM] [--name <n>] [
   --name <n>       session name (default: clockwork.json overnight.sessionName, else <folder>-overnight)
   --dry-run        run every preflight check, print PASS/WARN/FAIL, launch nothing, write nothing
   --allow-battery  allow a run on battery (WARN instead of FAIL; the Mac will sleep when the battery dies)
+  --allow-servers  comma-separated MCP server names from overnight.mcpServers that are not a browser and that you
+                   trust whole for this night (a server on the night's list can use every tool it has)
 EOF
 }
 
@@ -68,6 +79,7 @@ while [ $# -gt 0 ]; do
     --name) NAME="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --allow-battery) ALLOW_BATTERY=1; shift ;;
+    --allow-servers) ALLOW_SERVERS="${2:-}"; shift 2 ;;
     --_heartbeat) HB_MODE=1; shift ;;
     --_pid) HB_PID="${2:-}"; shift 2 ;;
     --_stop) HB_STOP="${2:-}"; shift 2 ;;
@@ -191,7 +203,9 @@ STATE="$PROJECT/.claude/.state"
 LOCK="$STATE/overnight.lock"
 SETTINGS_REL=".claude/overnight-settings.json"
 MERGED_REL=".claude/.state/overnight-settings.json"
-MACHINE_DENY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/clockwork-overnight-deny.json"
+MCP_REL=".claude/.state/overnight-mcp.json"
+MANAGED_MCP="${CLOCKWORK_MANAGED_MCP:-/Library/Application Support/ClaudeCode/managed-mcp.json}"
+USE_MCP_FLAGS=1
 # the plan as the night session will read it: relative to the project when it is inside it
 case "$PLAN" in "$PROJECT"/*) PLAN_REL="${PLAN#"$PROJECT"/}" ;; *) PLAN_REL="$PLAN" ;; esac
 
@@ -230,9 +244,9 @@ else
   if [ -z "$CLAUDE_VER" ]; then
     fail "could not read the claude version (claude --version printed nothing usable)"
   elif [ "$(printf '%s\n%s\n' "$MIN_CLAUDE" "$CLAUDE_VER" | sort -V | head -n1)" = "$MIN_CLAUDE" ]; then
-    pass "claude $CLAUDE_VER (>= $MIN_CLAUDE: hook onFailure, so a guard that cannot run blocks; exec-form hook args; auto-continue after a usage-limit reset)"
+    pass "claude $CLAUDE_VER (>= $MIN_CLAUDE: denyInsteadOfPrompting, so nothing waits at a prompt; hook onFailure, so a guard that cannot run blocks; auto-continue after a usage-limit reset)"
   else
-    fail "claude $CLAUDE_VER is older than $MIN_CLAUDE: older versions ignore the hooks' onFailure, so a guard that cannot start or times out lets the command through overnight (below 2.1.139 no kit hook runs at all). Run: claude update"
+    fail "claude $CLAUDE_VER is older than $MIN_CLAUDE: older versions ignore permissions.denyInsteadOfPrompting (the window would wait at the first prompt), and below 2.1.295 the hooks' onFailure, so a guard that cannot start lets the command through (below 2.1.139 no kit hook runs at all). Run: claude update"
   fi
 fi
 
@@ -262,29 +276,12 @@ fi
 # 4. overnight settings file (deny rules + OVERNIGHT=1)
 if [ -f "$PROJECT/$SETTINGS_REL" ]; then
   if node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$PROJECT/$SETTINGS_REL" 2>/dev/null; then
-    pass "$SETTINGS_REL exists and is valid JSON (deny rules for outward actions)"
+    pass "$SETTINGS_REL exists and is valid JSON (no claude.ai connectors, no prompts, deny rules for outward actions)"
   else
     fail "$SETTINGS_REL is not valid JSON"
   fi
 else
-  fail "$SETTINGS_REL is missing: without it nothing blocks deploys or client mail overnight. Re-run install.mjs"
-fi
-
-# 4a. this Mac's own deny rules (client connectors, private servers): kept out of the kit file, which is committed
-#     into every client repository
-MACHINE_RULES=0
-if [ -f "$MACHINE_DENY" ]; then
-  if MACHINE_RULES=$(node -e '
-    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const d = Array.isArray(j) ? j : (j.permissions && j.permissions.deny) || j.deny;
-    if (!Array.isArray(d) || !d.every((x) => typeof x === "string")) throw new Error("need a JSON array of rule strings, or {\"deny\": [...]}");
-    console.log(d.length);' "$MACHINE_DENY" 2>/dev/null); then
-    pass "$MACHINE_RULES deny rule(s) for this Mac from $MACHINE_DENY (merged into $MERGED_REL at launch)"
-  else
-    fail "$MACHINE_DENY is not a JSON array of deny rules (or {\"deny\": [...]}): fix it or move it away"; MACHINE_RULES=0
-  fi
-else
-  warn "no $MACHINE_DENY: each client's own connectors (a WordPress or shop connector per client) are denied only if listed there, as a JSON array such as [\"mcp__claude_ai_<Client>_Wordpress\"]"
+  fail "$SETTINGS_REL is missing: without it the night has every tool you have by day. Re-run install.mjs"
 fi
 
 # 4b. Remote Control: a Remote Control session never starts the usage-limit wait by itself
@@ -298,26 +295,49 @@ else
   warn "$SETTINGS_REL does not set remoteControlAtStartup false; if Remote Control connects, the night will not wait for a usage-limit reset"
 fi
 
-# 4c. MCP servers the deny list does not know (they may send, publish or write production)
-if [ -f "$PROJECT/$SETTINGS_REL" ]; then
-  MCP_UNKNOWN=$(node -e '
-    const fs=require("fs"), path=require("path");
-    const deny=[...((JSON.parse(fs.readFileSync(process.argv[1],"utf8")).permissions||{}).deny||[])];
-    try { const j=JSON.parse(fs.readFileSync(process.argv[3],"utf8")); deny.push(...(Array.isArray(j)?j:(j.permissions&&j.permissions.deny)||j.deny||[])); } catch {}
-    const names=new Set();
-    for (const f of [path.join(process.env.HOME||"",".claude.json"), path.join(process.argv[2],".mcp.json")]) {
-      try { Object.keys(JSON.parse(fs.readFileSync(f,"utf8")).mcpServers||{}).forEach((n)=>names.add(n)); } catch {}
-    }
-    const readOnly=new Set(["chrome-devtools","obsidian","ads-competitor-research"]); // local or read-only
-    console.log([...names].filter((n)=>!readOnly.has(n) && !deny.some((r)=>r===`mcp__${n}` || r.startsWith(`mcp__${n}__`))).join(" "));
-  ' "$PROJECT/$SETTINGS_REL" "$PROJECT" "$MACHINE_DENY" 2>/dev/null || true)
-  if [ -n "$MCP_UNKNOWN" ]; then
-    warn "MCP server(s) with no overnight deny rule: $MCP_UNKNOWN. If one can send mail, publish or write production, add \"mcp__<name>\" to $MACHINE_DENY"
-  else
-    pass "every MCP server in ~/.claude.json and .mcp.json is denied or known read-only (those two files only)"
-  fi
-  warn "claude.ai connectors (mcp__claude_ai_*) and plugin MCP servers (mcp__plugin_*) are in no file this check can read: only the deny rules in $SETTINGS_REL and $MACHINE_DENY cover them. A connector you authenticate later is writable overnight until you list it"
-fi
+# 4c. the night's tools: an allow-list (cross-check C-2). Only the servers clockwork.json overnight.mcpServers names
+#     load; claude.ai connectors are switched off as a group. A server on the list is trusted whole (an allow rule cannot
+#     limit a server to some of its tools), so anything but a browser server needs --allow-servers on this launch.
+MCP_CHECK=$(node -e '
+  const fs = require("fs"), path = require("path");
+  const [project, home, allowArg, managed, kitSettings] = process.argv.slice(1);
+  const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+  const cfg = read(path.join(project, ".claude/clockwork.json")) || {};
+  const o = cfg.overnight && typeof cfg.overnight === "object" ? cfg.overnight : {};
+  const names = Array.isArray(o.mcpServers) ? o.mcpServers.filter((x) => typeof x === "string") : null;
+  const uj = read(path.join(home, ".claude.json")) || {};
+  const defs = { ...(uj.mcpServers || {}), ...(((uj.projects || {})[project] || {}).mcpServers || {}), ...((read(path.join(project, ".mcp.json")) || {}).mcpServers || {}) };
+  const allow = new Set(String(allowArg || "").split(",").map((x) => x.trim()).filter(Boolean));
+  const isBrowser = (n) => /chrome|playwright|puppeteer|browser/i.test(`${n} ${JSON.stringify(defs[n] || {})}`);
+  const k = read(kitSettings) || {};
+  const userSet = read(path.join(home, ".claude/settings.json")) || {};
+  console.log(JSON.stringify({ set: names !== null, names: names || [], missing: (names || []).filter((n) => !defs[n]), extra: (names || []).filter((n) => defs[n] && !isBrowser(n) && !allow.has(n)),
+    allowed: (names || []).filter((n) => allow.has(n)), managed: fs.existsSync(managed),
+    kitOk: k.disableClaudeAiConnectors === true && !!(k.permissions && k.permissions.denyInsteadOfPrompting === true),
+    userAllow: Array.isArray(userSet.allowedMcpServers) ? userSet.allowedMcpServers.length : -1 }));
+' "$PROJECT" "$HOME" "$ALLOW_SERVERS" "$MANAGED_MCP" "$PROJECT/$SETTINGS_REL" 2>/dev/null || echo '{"error":true}')
+mcp_get() { printf '%s' "$MCP_CHECK" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");const v=j[process.argv[1]];console.log(Array.isArray(v)?v.join(", "):String(v))})' "$1" 2>/dev/null || true; }
+case "$MCP_CHECK" in
+  *'"error"'*) fail "could not read the MCP server lists (~/.claude.json, .mcp.json, clockwork.json)" ;;
+  *)
+    if [ "$(mcp_get kitOk)" = "true" ]; then pass "claude.ai connectors off and no prompts for the night ($SETTINGS_REL: disableClaudeAiConnectors, permissions.denyInsteadOfPrompting)"
+    else fail "$SETTINGS_REL does not set disableClaudeAiConnectors true and permissions.denyInsteadOfPrompting true: every connector you use by day would reach the night. Re-run install.mjs"; fi
+    if [ "$(mcp_get set)" != "true" ]; then
+      warn "clockwork.json has no overnight.mcpServers: the night gets no MCP server at all (no browser, so a verifier cannot look at pages). Add the browser server's name, e.g. \"overnight\": { \"mcpServers\": [\"chrome-devtools\"] }"
+    elif [ -z "$(mcp_get names)" ]; then
+      pass "MCP servers for the night: none (overnight.mcpServers is empty)"
+    fi
+    MISSING=$(mcp_get missing); EXTRA=$(mcp_get extra)
+    [ -z "$MISSING" ] || fail "overnight.mcpServers names server(s) configured in neither ~/.claude.json nor .mcp.json: $MISSING. Add them (claude mcp add …) or take them off the list"
+    [ -z "$EXTRA" ] || fail "overnight.mcpServers holds server(s) that are not a browser: $EXTRA. The night can use every tool such a server has (send, publish, write). Take it off the list, or pass --allow-servers $EXTRA on this launch if you trust it whole for the night"
+    if [ -n "$(mcp_get names)" ] && [ -z "$MISSING" ] && [ -z "$EXTRA" ]; then pass "MCP servers for the night, and only these: $(mcp_get names)$( [ -n "$(mcp_get allowed)" ] && printf ' (trusted whole by --allow-servers: %s)' "$(mcp_get allowed)")"; fi
+    if [ "$(mcp_get managed)" = "true" ]; then
+      USE_MCP_FLAGS=0
+      warn "a managed MCP file is deployed ($MANAGED_MCP): --strict-mcp-config would make Claude Code exit at startup, so the night starts without it; disableClaudeAiConnectors and allowedMcpServers still limit the servers, and the servers your organization delivers stay on"
+    fi
+    if [ "$(mcp_get userAllow)" != "-1" ] && [ "$(mcp_get userAllow)" != "0" ] && [ "$(mcp_get managed)" = "true" ]; then warn "your user settings have their own allowedMcpServers; allowlists from every settings file merge, so those servers are allowed at night too"; fi
+    ;;
+esac
 
 # 4d. production deploy paths: every deploy script and commands.productionDeploy must be blocked by guard-bash overnight
 GUARD="$PROJECT/.claude/hooks/guard-bash.mjs"
@@ -617,15 +637,31 @@ printf '{"launchCap": %s, "stopEpoch": %s}\n' "$LAUNCHCAP" "$STOP_EPOCH" > "$STA
 # initial prompt: /goal is processed as a command when it is the initial prompt (tested on 2.1.285)
 printf '/goal %s' "$GOAL_TEXT" > "$PROMPTFILE"
 
-# the one settings file the window gets: the kit file with this Mac's deny rules added (gitignored, never committed)
+# the window's settings and MCP servers (gitignored, never committed): the kit file plus allowedMcpServers for the
+# night's servers, overnight.deny, and a git push deny pair for each production branch; the servers' definitions only
 if ! node -e '
-  const fs = require("fs"); const [kitF, machineF, out] = process.argv.slice(1);
+  const fs = require("fs"), path = require("path"), { execFileSync } = require("child_process");
+  const [kitF, project, home, outS, outM] = process.argv.slice(1);
+  const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
   const s = JSON.parse(fs.readFileSync(kitF, "utf8")); s.permissions = s.permissions || {};
-  let extra = []; if (fs.existsSync(machineF)) { const j = JSON.parse(fs.readFileSync(machineF, "utf8")); extra = Array.isArray(j) ? j : (j.permissions && j.permissions.deny) || j.deny || []; }
-  s.permissions.deny = [...new Set([...(s.permissions.deny || []), ...extra])];
-  fs.writeFileSync(out + ".tmp", JSON.stringify(s, null, 2) + "\n"); fs.renameSync(out + ".tmp", out);' "$PROJECT/$SETTINGS_REL" "$MACHINE_DENY" "$PROJECT/$MERGED_REL"; then
-  echo "FAIL  could not write $MERGED_REL"; release_lock; exit 1
+  const cfg = read(path.join(project, ".claude/clockwork.json")) || {};
+  const o = cfg.overnight && typeof cfg.overnight === "object" ? cfg.overnight : {};
+  const names = Array.isArray(o.mcpServers) ? o.mcpServers : [];
+  const uj = read(path.join(home, ".claude.json")) || {};
+  const defs = { ...(uj.mcpServers || {}), ...(((uj.projects || {})[project] || {}).mcpServers || {}), ...((read(path.join(project, ".mcp.json")) || {}).mcpServers || {}) };
+  const servers = {}; for (const n of names) if (defs[n]) servers[n] = defs[n];
+  s.allowedMcpServers = Object.keys(servers).map((serverName) => ({ serverName }));
+  const branches = new Set(["main", "master", ...(Array.isArray(cfg.productionBranches) ? cfg.productionBranches : [])]);
+  try { const h = execFileSync("git", ["-C", project, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); if (h) branches.add(h.replace(/^origin\//, "")); } catch {}
+  const deny = [...(s.permissions.deny || []), ...(Array.isArray(o.deny) ? o.deny : [])];
+  for (const b of branches) deny.push(`Bash(git push * ${b})`, `Bash(git push *:${b})`);
+  s.permissions.deny = [...new Set(deny)];
+  const w = (f, j) => { fs.writeFileSync(f + ".tmp", JSON.stringify(j, null, 2) + "\n"); fs.renameSync(f + ".tmp", f); };
+  w(outS, s); w(outM, { mcpServers: servers });' "$PROJECT/$SETTINGS_REL" "$PROJECT" "$HOME" "$PROJECT/$MERGED_REL" "$PROJECT/$MCP_REL"; then
+  echo "FAIL  could not write $MERGED_REL and $MCP_REL"; release_lock; exit 1
 fi
+MCP_FLAGS=""
+[ "$USE_MCP_FLAGS" -eq 1 ] && MCP_FLAGS=$(printf ' --strict-mcp-config --mcp-config %q' "$MCP_REL")
 
 rm -f "$PIDFILE"
 {
@@ -633,7 +669,8 @@ rm -f "$PIDFILE"
   printf 'cd %q || exit 1\n' "$PROJECT"
   printf 'echo $$ > %q\n' "$PIDFILE"
   echo 'export CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1'
-  printf 'exec %q -n %q --permission-mode auto --settings %q "$(cat %q)"\n' "$CLAUDE_BIN" "$NAME" "$MERGED_REL" "$PROMPTFILE"
+  echo 'export ENABLE_CLAUDEAI_MCP_SERVERS=false'
+  printf 'exec %q -n %q --permission-mode auto --settings %q%s "$(cat %q)"\n' "$CLAUDE_BIN" "$NAME" "$MERGED_REL" "$MCP_FLAGS" "$PROMPTFILE"
 } > "$LAUNCHER"
 chmod +x "$LAUNCHER"
 

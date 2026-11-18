@@ -777,17 +777,20 @@ describe('settings templates', () => {
     const s = JSON.stringify(settings);
     assert.doesNotMatch(s, /autoContinueAtUsageLimit/); assert.doesNotMatch(s, /crossSessionInbound/);
   });
-  test('overnight-settings: env.OVERNIGHT "1", crossSessionInbound "accept", Remote Control off, deny list + saved-workflow allows only', () => {
+  test('overnight-settings: env.OVERNIGHT "1", connectors off, no prompts, no messages from other sessions, Remote Control off, an empty MCP allow-list (Fix 10c)', () => {
     assert.deepEqual(night.env, { OVERNIGHT: '1' });
-    assert.equal(night.crossSessionInbound, 'accept');
-    assert.ok(['accept', 'hold', 'refuse'].includes(night.crossSessionInbound));
-    assert.deepEqual(Object.keys(night).sort(), ['crossSessionInbound', 'env', 'hooks', 'permissions', 'remoteControlAtStartup']);
+    // C-16: "accept" made a message from another session a turn in the unattended window; the default applies now
+    assert.equal(night.crossSessionInbound, undefined);
+    assert.deepEqual(Object.keys(night).sort(), ['allowedMcpServers', 'disableClaudeAiConnectors', 'env', 'hooks', 'permissions', 'remoteControlAtStartup']);
+    assert.equal(night.disableClaudeAiConnectors, true);
+    assert.deepEqual(night.allowedMcpServers, [], 'filled at launch from clockwork.json overnight.mcpServers');
     // Fix 10b: the launch cap and the stop time, for the night session only
     assert.deepEqual(night.hooks.PreToolUse.map((h) => h.matcher), ['Agent|Task|Workflow']);
     assert.deepEqual(night.hooks.PreToolUse[0].hooks[0].args, ['${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-bash.mjs']);
     // A Remote Control session never starts the usage-limit wait on its own (interactive-mode.md); false is honoured from any file.
     assert.equal(night.remoteControlAtStartup, false);
-    assert.deepEqual(Object.keys(night.permissions).sort(), ['allow', 'deny']);
+    assert.deepEqual(Object.keys(night.permissions).sort(), ['allow', 'deny', 'denyInsteadOfPrompting']);
+    assert.equal(night.permissions.denyInsteadOfPrompting, true);
     assert.deepEqual(night.permissions.allow, ['Workflow(verify-change)', 'Workflow(build-slices)'], 'Workflow(<name>) approves one saved workflow (workflows.md)');
     assert.doesNotMatch(JSON.stringify(night), /autoContinueAtUsageLimit|bypassPermissions|defaultMode/);
   });
@@ -799,20 +802,8 @@ describe('settings templates', () => {
       else assert.match(r, /^Bash\([^()]+\)$/, r);
     }
   });
-  test('overnight deny list covers every outward/irreversible tool the user named', () => {
-    const must = [
-      'mcp__claude_ai_Gmail__send_message', 'mcp__claude_ai_Gmail__reply', 'mcp__claude_ai_Gmail__forward',
-      'mcp__claude_ai_Microsoft_365__outlook_send_mail', 'mcp__claude_ai_Microsoft_365__outlook_send_draft', 'mcp__claude_ai_Microsoft_365__outlook_forward_mail',
-      'mcp__claude_ai_Microsoft_365__teams_send_chat_message', 'mcp__claude_ai_Microsoft_365__teams_send_channel_message', 'mcp__claude_ai_Microsoft_365__teams_reply_channel_message',
-      'mcp__claude_ai_Microsoft_365__sharepoint_delete_item', 'mcp__claude_ai_Google_Tag_Manager__gtm_publish', 'mcp__claude_ai_Google_Tag_Manager__gtm_remove',
-      'mcp__claude_ai_Google_Drive__share_file', 'mcp__claude_ai_Google_Drive__trash_file', 'mcp__claude_ai_Magento__catalog_update_product_attribute',
-      'mcp__claude_ai_Higgsfield', 'mcp__plugin_supabase_supabase', 'mcp__claude_ai_Atlassian_Rovo', 'mcp__claude_ai_Intuit_Mailchimp',
-      'mcp__claude_ai_Google_Drive__create_file', 'mcp__claude_ai_Google_Drive__update_file', 'mcp__claude_ai_Figma__use_figma',
-      'mcp__claude_ai_Microsoft_365__outlook_create_event', 'mcp__claude_ai_Microsoft_365__outlook_update_event',
-      'mcp__claude_ai_Microsoft_365__outlook_respond_to_event', 'mcp__claude_ai_Microsoft_365__outlook_set_vacation', 'mcp__claude_ai_Microsoft_365__teams_create_chat',
-      'mcp__claude_ai_Microsoft_365__sharepoint_upload_file', 'mcp__claude_ai_Microsoft_365__sharepoint_update_file', 'mcp__claude_ai_Microsoft_365__sharepoint_move_item',
-    ];
-    for (const m of must) assert.ok(night.permissions.deny.includes(m), m);
+  test('overnight settings name no connector: the night gets only the servers clockwork.json names (Fix 10c, C-2)', () => {
+    assert.doesNotMatch(JSON.stringify(night), /mcp__claude_ai_|mcp__plugin_/);
   });
   // The names to look for are the machine's privateTerms (test/private.mjs), so the kit itself names no client.
   const privateTerms = loadPrivate()?.privateTerms || [];
@@ -824,7 +815,9 @@ describe('settings templates', () => {
     const bashRules = night.permissions.deny.filter((r) => r.startsWith('Bash('));
     assert.ok(bashRules.length >= 5);
     const toRe = (r) => new RegExp('^' + r.slice(5, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
-    const samples = ['vercel --prod', 'vercel deploy --prod', 'vercel promote dpl_1', 'gh pr merge 3', 'git push origin main', 'git push origin HEAD:main',
+    // Fix 10c: the vercel and main/master rules are gone from the kit file (the hook covers vercel; the launcher writes
+    // one git push pair per production branch)
+    const samples = ['gh pr merge 3',
       'scp theme.zip user@host:/var/www/', 'curl -T theme.zip ftp://ftp.example.com/', 'wp post update 12 --ssh=prod',
       "ssh user@casalumen.example 'cd /var/www && git pull'", 'wget --post-file=x.json https://casalumen.example/wp-json/wp/v2/pages/12', 'http POST https://casalumen.example/wp-json/wp/v2/pages/12 content=x'];
     for (const s of samples) {

@@ -32,7 +32,7 @@ Each part below exists because something went wrong in a real project. Lesson ID
 
 **Stack profiles.** v1 assumed Next.js + Supabase + Vercel; a live project was WordPress. Traps now live per stack. L112.
 
-**Overnight skill and overnight.sh.** The old launcher was a one-night script that could not run again. The kit launcher checks power, auto mode and a preview route, keeps the Mac awake, holds a lock, writes a heartbeat log, and starts a plan with a measurable end state and a stop time. Client connectors are denied from `~/.claude/clockwork-overnight-deny.json`, not from the kit file every client repo carries. Plan, ledger and scratch live in `PM/`: `.claude/` is a protected path (docs: permission-modes), prompted by day, classifier-judged at night. L24, L25, L27, L28, L31, L32.
+**Overnight skill and overnight.sh.** The old launcher was a one-night script that could not run again. The kit launcher checks power, auto mode and a preview route, keeps the Mac awake, holds a lock, writes a heartbeat log, and starts a plan with a measurable end state and a stop time. The night loads only the MCP servers `clockwork.json` names; claude.ai connectors are off (an allow-list). Plan, ledger and scratch live in `PM/`: `.claude/` is a protected path (docs: permission-modes), prompted by day, classifier-judged at night. L24, L25, L27, L28, L31, L32.
 
 **Handover and pre-send skills.** Work in flight needs a resume table others can act on. Anything to a client is first checked against its source and against what was already sent. L146, L147, L148. (L33's fixed section list did not hold.)
 
