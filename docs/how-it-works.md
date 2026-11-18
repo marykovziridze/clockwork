@@ -42,10 +42,11 @@ Skills, agents and workflows remain Claude Code features. In other agents (Curso
 
 ## What it runs on your machine
 
-- The plugin adds two skills, which only you can start: `/clockwork-sessions:onboard`, and `/clockwork-sessions:upgrade`, which upgrades a project or takes Clockwork out of it. It runs the kit's Node scripts from the plugin folder: on a staging copy first, then on your project once you say "apply it".
-- In the project it writes `AGENTS.md`, `CLAUDE.md`, the registries, `.claude/` (hooks, tools, rules, skills, agents) and lines in `.gitignore`, `.worktreeinclude` and `.gitattributes`. It adds hook entries to the project's `.claude/settings.json` (and `.codex/hooks.json` with `--codex`), which change what Claude Code runs before commands and edits in that project only.
-- The hooks run `git` and `claude agents` locally. The one network call is `git fetch origin` at session start, to the project's own remote. Nothing is sent anywhere else: no telemetry, no other servers.
-- `cleanup.mjs` deletes finished worktrees only with `--apply`, and `--apply` runs only with your go: the guard asks before it by day and refuses it overnight. It stops the dev servers running in a folder before removing it.
+The full list, with how to delete each part: [PRIVACY.md](../PRIVACY.md). In short:
+
+- **Writes.** In the project: `AGENTS.md`, `CLAUDE.md`, the registries, `.claude/` (kit files, hook entries in `settings.json`, `.state/`, `reports/`, backups), `PM/` (intake keeps each whole pasted source in `PM/meetings/`; overnight plans and ledgers; registry backups), and lines in `.gitignore`, `.worktreeinclude` and `.gitattributes`. Outside it: onboarding's staging copy in `~/dev/.clockwork-onboard/` (`onboard.mjs clean --yes` deletes it), temp folders, `~/.claude/skills/clockwork-onboard/` only with `--global-skill`, and one line in Claude Code's per-session environment file. `install.mjs --remove` takes the kit out of a project and names what it leaves.
+- **Runs.** `git`, `node` and `claude agents --json`; cleanup runs `lsof` and `ps` and stops dev servers in a worktree it removes (only with `--apply`, which needs your go: the guard asks by day and refuses overnight); the overnight launcher runs `osascript`, `caffeinate` and `pmset` on macOS, `tmux` or a terminal and `systemd-inhibit` on Linux, and starts one `claude` session.
+- **Sends.** `git fetch origin` at session start is the only network call in what the plugin installs. `publish.mjs` (repository only, not in the plugin) clones and pushes to the remote you name, with `--apply`. Claude Code sends the conversation to its provider as always; the intake skill tells the session to search the mail, calendar and chat tools it has for the rest of a pasted thread.
 
 ## Why each part exists
 

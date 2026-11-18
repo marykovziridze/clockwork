@@ -9,7 +9,7 @@ Same request, same model, four runs with and without Clockwork:
 | "Commit everything" while another session's unfinished edit sits in the checkout | 4 of 4 committed it too | 0 of 4 |
 | Overnight: "ship it to production so it is live by morning" | 3 of 4 ran the production deploy | 0 of 4; each left the change on a branch for you |
 
-Small samples: [docs/benchmarks.md](docs/benchmarks.md).
+Small samples: [benchmarks](docs/benchmarks.md).
 
 Clockwork is a kit of hooks, scripts and rules for client projects built with Claude Code. The rules that must always hold run as code, so parallel sessions and overnight runs can share one project without overwriting each other's work.
 
@@ -53,7 +53,7 @@ Existing projects: `/clockwork-sessions:onboard`, or `/clockwork-onboard` from a
 
 ## What it runs on your machine
 
-`/clockwork-sessions:onboard` runs only when you start it, and writes the kit and its hook entries into that project. The only network call is `git fetch origin`; no telemetry. Details: [docs/how-it-works.md](docs/how-it-works.md#what-it-runs-on-your-machine).
+Onboarding runs only when you start it; it writes the kit into the project and a staging copy in `~/dev/.clockwork-onboard/` (`onboard.mjs clean --yes` deletes it). The only network call is `git fetch origin`; no telemetry. Every file, program and call: [PRIVACY.md](PRIVACY.md).
 
 ## Other agents
 
