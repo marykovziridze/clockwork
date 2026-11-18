@@ -27,5 +27,6 @@
   "mustReadBudget": 10240,
   "agingDays": { "openClientAsk": 14, "touchpoint": 14, "builtUnverified": 7, "warnAge": 7 },
   "backupDir": "PM/archive/registry-backups",
+  "verify": { "craftSkills": [] },
   "overnight": { "stopAt": "06:00", "sessionName": "acme-overnight", "mcpServers": ["chrome-devtools"], "deny": [] }
 }

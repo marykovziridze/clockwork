@@ -5,11 +5,12 @@ description: Close a BUILT task with a fresh verifier. Pins the preview URL + sh
 
 # Verify a change
 
-Closure needs a fresh verifier's evidence, not the builder's word. Named `verify-task`, not `verify`: Claude Code tells Claude to run a project skill named `verify` right before each commit, and its bundled `/verify` (build and run the app) stays free (https://code.claude.com/docs/en/skills, "Run your checks before each commit", read 2026-11-17). Why each step exists: lessons L37, L39, L45, L46, L49, L60, L66, L76, L77 (kit WHY.md).
+Closure needs a fresh verifier's evidence, not the builder's word. Named `verify-task`, not `verify`: Claude Code tells Claude to run a project skill named `verify` right before each commit, and its bundled `/verify` (build and run the app) stays free (https://code.claude.com/docs/en/skills, "Run your checks before each commit", read 2026-11-17).
 
 ## 1. Ready to verify?
 - The row is `🔧 BUILT`, the work is committed, and a **preview deployment of that exact sha** exists. Get its URL and the sha (`git rev-parse --short HEAD` in the builder's worktree).
-- No preview? Localhost cannot close a task. "I could not test it" is a problem to solve (deploy a preview, run locally against the real database with a minted test session), not a status. Until then the row stays BUILT, with the reason appended.
+- No web surface (a CLI, library, API or script project; stack `python` or `other`): no preview needed. Brief the `verifier` agent with `checks` in place of the URL; it runs the closure command, test and lint on the sha in a clean checkout and writes the same verdict file.
+- No preview for a web project? Localhost cannot close a task. "I could not test it" is a problem to solve (deploy a preview, run locally against the real database with a minted test session), not a status. Until then the row stays BUILT, with the reason appended.
 - Mark it: `node .claude/tools/registry.mjs status T-<n> "🔎 VERIFYING"`.
 
 ## 2. Pick the shape

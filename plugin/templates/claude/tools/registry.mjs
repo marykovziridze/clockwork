@@ -4,7 +4,7 @@
 // destroyed peers' notes; unguarded rotations lost rows. Every write here: lock, re-read, assert,
 // temp file + rename, re-read to verify, release.
 // Usage (run from anywhere inside the project, including a worktree):
-//   node "$CLOCKWORK_TOOLS/registry.mjs" mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
+//   node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
 //        [--section "## Open"] [--file TASKS.md] [--opened today|YYYY-MM-DD|none] [--claim-branch <b>]
 //   … next T · append T-12 --text "…" (or append T-12 "…") · status T-12 "✅ VERIFIED …" · backup --reason <slug>
 //   … rotate TASKS.md [--dry-run] [--keep-recent 20] · check
