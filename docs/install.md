@@ -1,6 +1,6 @@
 # Install and upgrade
 
-Needs Claude Code 2.1.295 or later, for two hook settings (Claude Code CHANGELOG.md, read 2026-11-17): `onFailure` (2.1.295; older versions ignore it, so a guard that cannot start or times out lets the command through) and the exec-form `args` every kit hook uses (2.1.139; older versions drop it and no kit hook runs at all). The overnight preflight refuses older versions. Also git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
+Needs Claude Code 2.1.295 or later, for two hook settings (Claude Code CHANGELOG.md, read 2026-11-17): `onFailure` (2.1.295; older versions ignore it, so a guard that cannot start or times out lets the command through) and the exec-form `args` every kit hook uses (2.1.139; older versions drop it and no kit hook runs at all). Overnight runs need 2.1.319 (`permissions.denyInsteadOfPrompting`, settings-reference): the preflight refuses older versions. Also git and Node.js (tested on 24.14). Overnight runs need macOS. Clone the kit outside iCloud, for example to `~/dev/clockwork`: git hangs on files iCloud has offloaded.
 
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
@@ -36,7 +36,7 @@ All work happens on a staging copy and ends in `ONBOARDING-PLAN.md` with questio
 - **Project-owned** (created once, never overwritten): `AGENTS.md`, `CLAUDE.md` (line 1 `@AGENTS.md`), `.claude/clockwork.json`, the registries (TASKS, CLIENT, FACTS, MEETING-LOG, OPEN-ASKS, APPROVAL-QUEUE, DOC-MAP, ROUTING), `.claude/rules/design-system.md`, `.claude/skills/intake/routing.md`.
 - **Kit-managed** (replaced on upgrade, listed in `.claude/.clockwork-manifest.json`, which also records the project-owned files the kit created and the lines and permission rules it added, for `--remove`): `.claude/hooks/` (5), `tools/` (4), `agents/` (4), `skills/` (5), `workflows/` (3), `rules/` (registries, engineering, `stack-nextjs` or `stack-wordpress`), `overnight-settings.json`.
 - **Merged** (lines only added): `.worktreeinclude`, `.gitignore`, `.gitattributes` (the kit's own files stay LF on Windows checkouts). `.claude/settings.json` and `.codex/hooks.json` (with `--codex`): missing kit hooks are added; a kit hook entry still equal to an earlier kit default (listed in `hook-history.json`) is brought to the current one; an entry you changed is kept and named in a `NOTE` line with what the kit uses. Nothing else in the file is touched.
-- **Per Mac, in no repo**: `~/.claude/clockwork-overnight-deny.json`, deny rules for each client's own connectors.
+- **Overnight tools**: an allow-list in `.claude/clockwork.json` `overnight.mcpServers` (default `["chrome-devtools"]`). The night loads only those servers, copied from `~/.claude.json` or `.mcp.json`, with claude.ai connectors off; write tools to keep off go in `overnight.deny`. Needs Claude Code 2.1.319 or later.
 
 ## Every command is blocked
 
