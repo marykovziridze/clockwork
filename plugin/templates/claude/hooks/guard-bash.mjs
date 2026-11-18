@@ -366,14 +366,78 @@ function unwrap(prog, words, assigns) {
       return rest;
     }
     case 'wsl': case 'wsl.exe': return skipFlags(words, new Set(['-d', '--distribution', '-u', '--user', '--cd']));
-    case 'npx': case 'bunx': case 'pnpx': return skipFlags(words, new Set(['-p', '--package']));
-    case 'pnpm': case 'npm': case 'yarn': case 'bun':
-      if (words[0] && ['exec', 'dlx', 'x'].includes(words[0].s)) return skipFlags(words.slice(1));
+    case 'npx': case 'bunx': case 'pnpx': return pkgBin(skipFlags(words, new Set(['-p', '--package'])));
+    case 'uvx': return skipFlags(words, new Set(['--from', '--with', '-w', '--python', '-p', '--index', '--with-requirements']));
+    case 'uv': { // uv run <cmd>, uv tool run <cmd> (https://docs.astral.sh/uv/reference/cli/)
+      const k = words.findIndex((w) => !w.s.startsWith('-'));
+      if (k >= 0 && words[k].s === 'run') return skipFlags(words.slice(k + 1), new Set(['--with', '-w', '--python', '-p', '--package', '--directory', '--project', '--group', '--extra', '--env-file', '--index']));
+      if (k >= 0 && words[k].s === 'tool' && words[k + 1] && words[k + 1].s === 'run') return skipFlags(words.slice(k + 2), new Set(['--from', '--with', '-w', '--python', '-p']));
+      return undefined;
+    }
+    case 'poetry': case 'pipenv': case 'pdm': case 'pipx': case 'hatch':
+      return words[0] && words[0].s === 'run' ? skipFlags(words.slice(1)) : undefined;
+    case 'bundle': case 'bundler':
+      return words[0] && ['exec', 'ex'].includes(words[0].s) ? skipFlags(words.slice(1)) : undefined;
+    case 'cross-env': case 'dotenv': case 'dotenvx': {
+      let rest = words; if (prog === 'dotenvx' && rest[0] && rest[0].s === 'run') rest = rest.slice(1);
+      rest = skipFlags(rest, new Set(['-e', '-f', '--env-file', '-c', '-v']));
+      while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
+      return rest;
+    }
+    case 'pnpm': case 'npm': case 'yarn': case 'bun': {
+      // the package manager's own options come first (npm --prefix a exec …, pnpm -r --filter x exec …)
+      const vf = new Set(['--prefix', '-C', '--dir', '--cwd', '-w', '--workspace', '--filter', '-F', '--workspace-dir', '--loglevel']);
+      let k = 0; while (k < words.length && words[k].s.startsWith('-')) { if (vf.has(words[k].s)) k++; k++; }
+      const w0 = words[k];
+      if (w0 && ['exec', 'dlx', 'x'].includes(w0.s)) return pkgBin(skipFlags(words.slice(k + 1), new Set(['-p', '--package', '-c', '--call', '--shell-mode'])));
+      // yarn workspace <name> <command…>, yarn workspaces foreach [options] <command…> (yarnpkg.com/cli/workspace,
+      // /cli/workspaces/foreach, read 2026-11-18): the command is a yarn command run in that workspace
+      if (prog === 'yarn' && w0 && w0.s === 'workspace' && words[k + 2]) return [{ s: 'yarn', dyn: false, quoted: false }, ...words.slice(k + 2)];
+      if (prog === 'yarn' && w0 && w0.s === 'workspaces' && words[k + 1] && words[k + 1].s === 'foreach') {
+        const rest = skipFlags(words.slice(k + 2), new Set(['--from', '-j', '--jobs', '--include', '--exclude']));
+        return rest.length ? [{ s: 'yarn', dyn: false, quoted: false }, ...rest] : null;
+      }
       // `pnpm wrangler deploy`, `yarn netlify deploy`: a table program run through a package manager's bin folder
-      if (prog !== 'npm' && words[0] && !words[0].dyn && !RUNNERS.has(progName(words[0].s)) && TABLE_PROGS.has(progName(words[0].s))) return words;
+      if (prog !== 'npm' && w0 && !w0.dyn && !RUNNERS.has(progName(w0.s)) && TABLE_PROGS.has(progName(w0.s)) && !RUNNER_BUILTIN[prog]?.has(w0.s)) return words.slice(k);
       return undefined; // not a wrapper
+    }
     default: return undefined;
   }
+}
+// npx and friends run a PACKAGE's binary: the package name is not always the program (https://docs.npmjs.com/cli/v11/
+// commands/npx, read 2026-11-18: a single bin entry is used, else the one matching "the unscoped portion of the name").
+// The packages of the table's tools, by name; another scoped package @x/cli runs x.
+const PKG_BIN = { 'netlify-cli': 'netlify', 'firebase-tools': 'firebase', 'aws-cdk': 'cdk', '@railway/cli': 'railway', '@azure/static-web-apps-cli': 'swa', '@aws-amplify/backend-cli': 'ampx',
+  '@changesets/cli': 'changeset', 'eas-cli': 'eas', '@expo/eas-cli': 'eas', 'azure-functions-core-tools': 'func', '@render/cli': 'render', 'heroku-cli': 'heroku', '@pulumi/pulumi': 'pulumi' };
+function pkgBin(words) {
+  if (!words || !words.length || words[0].dyn) return words;
+  const raw = words[0].s, m = /^(@[^/@\s]+\/[^/@\s]+|[^@\s]+)(@.*)?$/.exec(raw);
+  if (!m) return words;
+  const name = m[1].toLowerCase();
+  const bin = PKG_BIN[name] || (/^@([^/]+)\/cli$/.exec(name) || [])[1];
+  return bin ? [{ ...words[0], s: bin }, ...words.slice(1)] : words;
+}
+
+const DOCKER_RUN_VF = new Set(['-v', '--volume', '-w', '--workdir', '-e', '--env', '-p', '--publish', '--name', '--network', '--net', '--entrypoint', '-u', '--user', '--env-file', '--mount', '--platform', '-l', '--label',
+  '--add-host', '--cpus', '-m', '--memory', '--restart', '-h', '--hostname', '--device', '--gpus', '--pull', '--cap-add', '--cap-drop', '--security-opt', '--tmpfs', '--ulimit', '--log-driver', '--log-opt', '--shm-size',
+  '--ipc', '--pid', '--dns', '--link', '--volumes-from', '--cidfile', '--stop-signal', '--stop-timeout', '--expose', '--group-add', '--runtime', '-a', '--attach', '--detach-keys', '-c', '--cpu-shares', '--memory-swap']);
+function innerCommand(prog, args) {
+  if (prog === 'find') {
+    const k = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a.s));
+    if (k < 0) return null;
+    const end = args.findIndex((a, j) => j > k && (a.s === ';' || a.s === '+' || a.s === '\\;'));
+    return args.slice(k + 1, end < 0 ? undefined : end).filter((a) => a.s !== '{}');
+  }
+  if (prog !== 'docker' && prog !== 'podman') return null;
+  let k = 0;
+  while (k < args.length && args[k].s.startsWith('-')) { if (['-H', '--host', '-c', '--context', '--config', '-l', '--log-level'].includes(args[k].s)) k++; k++; }
+  let sub = args[k] && args[k].s;
+  if (sub === 'container') sub = args[++k] && args[k].s;
+  if (sub === 'compose') { k++; while (k < args.length && args[k].s.startsWith('-')) { if (['-f', '--file', '-p', '--project-name', '--profile', '--env-file'].includes(args[k].s)) k++; k++; } sub = args[k] && args[k].s; if (!['run', 'exec'].includes(sub)) return null; }
+  if (sub !== 'run' && sub !== 'exec') return null;
+  k++;
+  while (k < args.length && args[k].s.startsWith('-')) { if (DOCKER_RUN_VF.has(args[k].s)) k++; k++; }
+  return args.slice(k + 1); // after the image (run) or the container (exec)
 }
 
 function findDashC(args) {
@@ -472,6 +536,26 @@ function psFlatten(prog, args, c, ctx, res, state, depth) {
     if (!rest.length || rest.length > 1 || rest.some((a) => a.dyn)) mark(prog); else sub(rest.map((a) => a.s).join(' '));
     return true;
   }
+  // Start-Process <file> [-ArgumentList a,b]: readable when both are written out (verify-g4: `Start-Process notepad`
+  // was refused). The file and its arguments are judged as the command they start.
+  if (['start-process', 'saps', 'start'].includes(prog)) {
+    const VALUE = /^-(filepath|f|argumentlist|args|a|workingdirectory|wd|verb|windowstyle|redirectstandard\w+|credential|environment)$/i;
+    let file = null, list = null; const pos = [];
+    for (let k = 0; k < args.length; k++) {
+      const x = args[k];
+      if (/^-(filepath|f)$/i.test(x.s)) { file = args[++k]; continue; }
+      if (/^-(argumentlist|args|a)$/i.test(x.s)) { list = args[++k]; continue; }
+      if (VALUE.test(x.s)) { k++; continue; }
+      if (x.s.startsWith('-')) continue;
+      pos.push(x);
+    }
+    file = file || pos[0]; list = list || pos[1];
+    const fp = file && !file.dyn ? progName(file.s) : '';
+    if (!fp || (list && list.dyn) || SHELLS.has(fp) || PS_SHELLS.has(fp) || ['cmd', 'wsl', 'iex', 'invoke-expression'].includes(fp)) { mark(prog); return true; }
+    const words = list ? list.s.split(/[,\s]+/).filter(Boolean) : [];
+    res.push({ prog: fp, args: words, argw: words.map((w) => ({ s: w, dyn: false, quoted: false })), sep: c.sep, assigns: [], vdir: state.vdir, redirs: [], ps: true });
+    return true;
+  }
   if (PS_OPAQUE.has(prog)) { mark(prog); return true; }
   return false;
 }
@@ -491,20 +575,28 @@ const unreadable = (why, c, state) => ({ prog: '', args: [], argw: [], sep: c ? 
 function flatten(cmds, ctx, res, state, depth) {
   if (depth > MAX_DEPTH) { res.push(unreadable(`it is nested more than ${MAX_DEPTH} levels deep`, cmds[0], state)); return; }
   for (const c of cmds) {
-    let words = c.words.slice();
+    // "$HOME/.bun/bin/vercel", "$env:APPDATA/npm/vercel.cmd": a program under a known folder is still that program
+    let words = c.words.map((w, i) => (i === 0 && w.dyn && /^(\$\{?(HOME|PWD|CLAUDE_PROJECT_DIR|USERPROFILE)\}?|\$env:\w+|~)[\\/][^$`]*$/.test(w.s) ? { ...w, dyn: false } : w));
     const assigns = c.assigns.slice();
     if (state.values) for (const a of assigns) state.values.push(a.slice(a.indexOf('=') + 1));
     while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
-    let ok = true;
+    let ok = true, viaXargs = false, nested = null;
     for (let guard = 0; guard < 12 && words.length; guard++) {
       if (words[0].dyn) break;
       const p = base(words[0].s);
+      // npx -c '<cmd>', npm exec -c '<cmd>': the text is a command line (docs.npmjs.com/cli/v11/commands/npx)
+      if (p === 'npx' || ((p === 'npm' || p === 'pnpm') && words.some((w) => w.s === 'exec'))) {
+        const ci = words.findIndex((w) => w.s === '-c' || w.s === '--call');
+        if (ci > 0 && words[ci + 1]) { nested = words[ci + 1]; break; }
+      }
+      if (p === 'xargs') viaXargs = true;
       const rest = unwrap(p, words.slice(1), assigns);
       if (rest === undefined) break;
       if (rest === null) { ok = false; break; }
       words = rest;
       while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     }
+    if (nested) { if (nested.dyn) res.push(unreadable(`npx -c runs text held in a variable (${nested.s})`, c, state)); else { keepRedirs(c, ctx, res, state); flatten(parseShell(nested.s, c.sep, depth + 1), ctx, res, state, depth + 1); } continue; }
     if (!ok || !words.length) continue;
     if (words[0].dyn) { res.push(unreadable(`its program is held in a variable (${words[0].s})`, c, state)); continue; }
     let prog = base(words[0].s);
@@ -514,10 +606,19 @@ function flatten(cmds, ctx, res, state, depth) {
       const m = /(?:^|[\\/])node_modules[\\/](?:@[^\\/]+[\\/])?([^\\/]+)[\\/]/.exec(args[0].s);
       if (m && TABLE_PROGS.has(progName(m[1]))) { prog = progName(m[1]); args = args.slice(1); }
     }
+    // `python -m twine upload`: -m runs the module as the program (https://docs.python.org/3/using/cmdline.html#cmdoption-m)
+    if (/^python[\d.]*$|^py$/.test(prog)) {
+      let k = 0; while (k < args.length && args[k].s.startsWith('-') && args[k].s !== '-m' && args[k].s !== '-c') { if (['-W', '-X'].includes(args[k].s)) k++; k++; }
+      if (args[k] && args[k].s === '-m' && args[k + 1] && !args[k + 1].dyn) { prog = progName(args[k + 1].s.split('.')[0]); args = args.slice(k + 2); }
+    }
     if (ctx.powershell) {
       if (PS_CD.has(prog)) prog = 'cd';
       if (psFlatten(prog, args, c, ctx, res, state, depth)) continue;
-    }
+    } else if ((prog === 'cmd' || PS_SHELLS.has(prog)) && psFlatten(prog, args, c, { ...ctx, powershell: true }, res, state, depth)) continue; // Git Bash on Windows: cmd.exe /c, powershell.exe -Command (verify-g4 N7)
+    // A command run inside another: docker run <image> <cmd…>, docker exec <container> <cmd…>, find … -exec <cmd> ;
+    // The inner command is judged too (verify-g4: docker run … npx vercel --prod passed).
+    const inner = innerCommand(prog, args);
+    if (inner && inner.length) { const t = inner.map((w) => w.s).join(' '); if (inner.some((w) => w.dyn)) res.push(unreadable(`${prog} runs a command held in a variable`, c, state)); else flatten(parseShell(t, c.sep, depth + 1), ctx, res, state, depth + 1); }
     if (SHELLS.has(prog)) {
       const script = findDashC(args);
       if (script !== undefined) { keepRedirs(c, ctx, res, state); flatten(parseShell(script, c.sep, depth + 1), ctx, res, state, depth + 1); continue; }
@@ -534,7 +635,7 @@ function flatten(cmds, ctx, res, state, depth) {
       flatten(parseShell(args.map((a) => a.s).join(' '), c.sep, depth + 1), ctx, res, state, depth + 1);
       continue;
     }
-    res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns, vdir: state.vdir, redirs: c.redirs, ps: !!ctx.powershell });
+    res.push({ prog, args: args.map((a) => a.s), argw: args, sep: c.sep, assigns, vdir: state.vdir, redirs: c.redirs, ps: !!ctx.powershell, viaXargs, raw: words[0].s });
     if (prog === 'cd' || prog === 'pushd') {
       const t = args.find((a) => !a.s.startsWith('-'));
       if (!t || t.dyn || t.s === '-') state.vdir = null;
@@ -645,7 +746,10 @@ const R = {
   unreadable: (why) => `Blocked during an overnight run: this command could not be read (${why}), so it cannot be cleared of a production change and nobody is here to ask. Write the command out in full, with the program named.`,
   cleanup: (t) => `"${t}" deletes finished worktree folders and stops the dev servers running in them. Only the user decides when that happens (AGENTS.md): approve only if the user asked for it in this session. Without --apply it only reports.`,
   stopped: (t) => `Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so "${t}" does not start. Start no new work: save what you have (git add <file> && git commit), update the registry rows with registry.mjs, and run the handover skill. Reading, \`date\`, git status/log/diff/add/commit/fetch, registry.mjs and the doctor still run.`,
-  launchCap: (cap, n) => `Blocked during an overnight run: this night's launch cap of ${cap} agent and workflow launches is used up (${n} so far, counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
+  launchCap: (cap, n, cost = 1) => `Blocked during an overnight run: this night's launch cap of ${cap} agents is used up or this launch would pass it (${n} counted so far${cost > 1 ? `; this workflow starts up to ${cost}, its maxAgents` : ''}; counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
+  selfKill: (why) => `Blocked during an overnight run: this command would end ${why}, which the overnight launcher runs to enforce the stop time and keep the machine awake. The night's own helpers are not the night's to stop. If something is wrong with them, queue it for the user: ${REGTOOL} mint A --title "…".`,
+  worktreeForce: (t) => `"${t}" deletes a worktree folder with its uncommitted work, without any of cleanup.mjs's checks (merged, idle, no live process). Only the user decides when a worktree goes (AGENTS.md): approve only if the user asked for it in this session. Otherwise run node "$CLOCKWORK_TOOLS/cleanup.mjs" (it only reports) and show the user its lines.`,
+  viaScript: (label, inner) => `${label} runs ${inner}`,
   stoppedLaunch: () => 'Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so no new agent or workflow starts. Save what you have, update the registry rows, and run the handover skill.',
   guardFile: (f) => `Blocked during an overnight run: "${f}" is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: ${REGTOOL} mint A --title "<exact change to ${f}, and why>", then carry on with other work.`,
   brokenConfig: (f, why, shape) => `Blocked during an overnight run: ${f} ${shape ? 'holds a wrong value' : 'is not valid JSON'} (${why}), so this project's own production rules cannot be read and no command can be cleared. Overnight nobody can fix it, so every command is blocked. Stop the run; the user fixes the file (one stray comma is enough) and starts the night again.`,
@@ -696,68 +800,158 @@ function posOf(a, valueFlags = []) {
   return out;
 }
 const lead = (a) => { const out = []; for (const x of a) { if (x.startsWith('-')) break; out.push(x); } return out; };
-const VERCEL_VF = ['--scope', '-S', '--token', '-t', '--cwd', '-A', '--local-config', '-Q', '--global-config', '--team', '--environment', '--target', '-e', '--env', '-b', '--build-env', '-m', '--meta', '--regions', '--archive'];
-const VERCEL_READS = new Set(['list', 'ls', 'inspect', 'logs', 'pull', 'link', 'login', 'logout', 'whoami', 'dns', 'domains', 'certs', 'secrets', 'bisect', 'build', 'dev',
-  'project', 'projects', 'teams', 'switch', 'help', 'curl', 'open', 'install', 'integration', 'init', 'git', 'telemetry', 'target', 'cache', 'blob', 'api', 'mcp', 'httpstat']);
-const KUBE_VF = ['-n', '--namespace', '--context', '-f', '--filename', '-l', '--selector', '-o', '--output', '--kubeconfig', '-c', '--container', '--cluster', '--user', '-k', '--kustomize'];
+// Fix 10 follow-up (verify-g4 N1): a row answers SAFE only for a sub-command it positively knows as a read, a preview
+// or a dry run. Anything else it returns null for, "not known": overnight that is refused like a production change,
+// by day it asks only when the words hold an effect word (deploy, publish, …). A tool's own global options are skipped
+// before its sub-command is read (N2: gcloud --project=x app deploy, npm --prefix a publish, kubectl --as x apply).
+const READ2 = '2026-11-18';
+const known = (s, set) => s !== undefined && set.has(s);
+const S = (...xs) => new Set(xs);
+const VERCEL_VF = ['--scope', '-S', '--token', '-t', '--cwd', '-A', '--local-config', '-Q', '--global-config', '--team', '-T', '--environment', '--target', '-e', '--env', '-b', '--build-env', '-m', '--meta', '--regions', '--archive', '-X', '--method', '-F', '-f', '--field', '--raw-field', '-H', '--header', '--input', '--deployment', '--dpl'];
+const VERCEL_SAFE = S('list', 'ls', 'inspect', 'logs', 'pull', 'link', 'login', 'logout', 'whoami', 'bisect', 'build', 'dev', 'teams', 'switch', 'help', 'curl', 'open', 'init', 'git', 'telemetry', 'mcp', 'httpstat', 'target', 'guidance', 'upgrade',
+  'activity', 'changelog', 'docs', 'doctor', 'health', 'kb', 'metrics', 'pricing', 'traces');
+// Every top-level command on https://vercel.com/docs/cli (read 2026-11-18). A word that is none of these is a path to
+// deploy (`vercel ./dist`); one of these without a verdict below is not known (refused overnight).
+const VERCEL_CMDS = S('activity', 'agent', 'agent-runs', 'ai-gateway', 'alerts', 'alias', 'api', 'billing', 'bisect', 'blob', 'build', 'buy', 'cache', 'certs', 'changelog', 'ci', 'comments', 'connect', 'crons', 'curl', 'daemons',
+  'deploy', 'deploy-hooks', 'dev', 'dns', 'docs', 'doctor', 'domains', 'drains', 'env', 'environments', 'feedback', 'firewall', 'flags', 'git', 'global-config', 'guidance', 'health', 'help', 'httpstat', 'init', 'inspect',
+  'install', 'integration', 'kb', 'kms', 'link', 'list', 'ls', 'login', 'logout', 'logs', 'mcp', 'metrics', 'microfrontends', 'monitors', 'open', 'organizations', 'pricing', 'project', 'projects', 'promote', 'pull', 'redeploy',
+  'redirects', 'remove', 'rm', 'rollback', 'rolling-release', 'routes', 'sandbox', 'schedules', 'security', 'setup', 'signup', 'skills', 'storage', 'switch', 'teams', 'telemetry', 'token-pass', 'templates', 'tokens', 'traces',
+  'upgrade', 'vcr', 'webhooks', 'whoami', 'target', 'certs', 'domain', 'cert', 'rr', 'integration-resource');
+const VERCEL_LIST = S('ls', 'list', 'inspect');
+const vercelPath = (s) => !VERCEL_CMDS.has(s);
+const KUBE_VF = ['-n', '--namespace', '--context', '-f', '--filename', '-l', '--selector', '-o', '--output', '--kubeconfig', '-c', '--container', '--cluster', '--user', '-k', '--kustomize',
+  '--as', '--as-group', '--as-uid', '-s', '--server', '--token', '--request-timeout', '--cache-dir', '--certificate-authority', '--client-certificate', '--client-key', '--tls-server-name', '-v', '--v', '--profile', '--profile-output', '--field-selector', '--image', '--type', '-p', '--patch', '--replicas'];
 const remoteFlag = (a) => hasF(a, '--remote', '--linked', '--db-url');
+// The package.json scripts in the command's folder (for `pnpm build`, `yarn ship`: a word that is a script, not a
+// built-in). null when there is no readable package.json.
+function scriptsAt(dir) {
+  const t = readSmall(path.join(dir || process.cwd(), 'package.json'));
+  if (!t) return null;
+  try { const j = JSON.parse(t); return j && j.scripts && typeof j.scripts === 'object' ? j.scripts : {}; } catch { return null; }
+}
+const NPM_SAFE = S('test', 't', 'tst', 'run', 'run-script', 'rum', 'urn', 'install', 'i', 'in', 'ins', 'add', 'ci', 'clean-install', 'ic', 'install-clean', 'isntall', 'uninstall', 'un', 'rm', 'r', 'remove', 'unlink', 'update', 'up', 'upgrade', 'udpate',
+  'exec', 'x', 'init', 'create', 'innit', 'start', 'stop', 'restart', 'ls', 'list', 'll', 'la', 'outdated', 'audit', 'link', 'ln', 'pack', 'version', 'verison', 'view', 'info', 'show', 'v', 'config', 'c', 'get', 'set', 'cache',
+  'help', 'why', 'explain', 'prefix', 'root', 'bin', 'doctor', 'fund', 'dedupe', 'ddp', 'prune', 'rebuild', 'rb', 'search', 's', 'find', 'se', 'whoami', 'ping', 'query', 'sbom', 'pkg', 'diff', 'repo', 'docs', 'home', 'bugs',
+  'completion', 'edit', 'explore', 'shrinkwrap', 'install-test', 'it', 'install-ci-test', 'cit', 'login', 'logout', 'adduser', 'add-user', 'stars', 'help-search', 'issues');
+const PNPM_SAFE = S('install', 'i', 'add', 'remove', 'rm', 'uninstall', 'un', 'update', 'up', 'upgrade', 'run', 'run-script', 'test', 't', 'tst', 'exec', 'dlx', 'create', 'init', 'list', 'ls', 'll', 'why', 'outdated', 'audit',
+  'store', 'prune', 'rebuild', 'rb', 'import', 'link', 'ln', 'unlink', 'fetch', 'patch', 'patch-commit', 'patch-remove', 'start', 'licenses', 'env', 'setup', 'config', 'c', 'get', 'set', 'root', 'bin', 'pack', 'install-test',
+  'it', 'dedupe', 'deploy', 'help', 'doctor', 'self-update', 'approve-builds', 'ignored-builds', 'cat-file', 'cat-index', 'find-hash', 'server', 'catalog', 'view', 'info', 'whoami', 'login', 'logout', 'version', 'cache', 'sbom');
+const YARN_SAFE = S('install', 'add', 'remove', 'up', 'upgrade', 'upgrade-interactive', 'run', 'test', 'exec', 'dlx', 'info', 'why', 'init', 'config', 'cache', 'constraints', 'dedupe', 'explain', 'node', 'pack', 'patch',
+  'patch-commit', 'rebuild', 'set', 'plugin', 'version', 'bin', 'link', 'unlink', 'unplug', 'search', 'start', 'build', 'help', 'list', 'outdated', 'audit', 'check', 'licenses', 'global', 'create', 'import', 'autoclean', 'login', 'logout');
+const CARGO_SAFE = S('build', 'b', 'check', 'c', 'test', 't', 'run', 'r', 'fmt', 'clippy', 'doc', 'd', 'bench', 'new', 'init', 'add', 'remove', 'rm', 'update', 'tree', 'metadata', 'clean', 'fetch', 'install', 'uninstall',
+  'package', 'search', 'vendor', 'generate-lockfile', 'locate-project', 'pkgid', 'verify-project', 'version', 'help', 'fix', 'rustc', 'rustdoc', 'report', 'info', 'login', 'logout', 'config', 'nextest', 'watch', 'expand',
+  'llvm-cov', 'audit', 'deny', 'machete', 'outdated', 'udeps', 'hack', 'miri', 'bloat', 'insta', 'tarpaulin', 'mutants', 'zigbuild', 'binstall');
+const DOCKER_SAFE = S('build', 'run', 'exec', 'ps', 'images', 'pull', 'tag', 'inspect', 'logs', 'rm', 'rmi', 'stop', 'start', 'restart', 'kill', 'cp', 'network', 'volume', 'system', 'version', 'info', 'login', 'logout',
+  'container', 'top', 'stats', 'port', 'diff', 'events', 'history', 'save', 'load', 'export', 'import', 'attach', 'wait', 'pause', 'unpause', 'rename', 'create', 'init', 'scout', 'sbom', 'search', 'builder', 'debug', 'help');
+const COMPOSE_SAFE = S('up', 'down', 'build', 'logs', 'ps', 'exec', 'run', 'start', 'stop', 'restart', 'pull', 'config', 'convert', 'ls', 'images', 'top', 'kill', 'rm', 'create', 'cp', 'port', 'version', 'events', 'pause', 'unpause', 'wait', 'watch', 'attach', 'stats', 'scale', 'alpha', 'help');
+// docker -H / --host / --context, DOCKER_HOST / DOCKER_CONTEXT: the command runs on that daemon. A local socket is this machine.
+const LOCAL_DOCKER = /^(unix:\/\/|npipe:\/\/|tcp:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$)|fd:\/\/|default$|desktop-linux$|colima$|orbstack$|rancher-desktop$)/i;
+const GH_SAFE = { pr: S('view', 'list', 'checks', 'diff', 'create', 'comment', 'status', 'checkout', 'edit', 'ready', 'review', 'close', 'reopen', 'lock', 'unlock', 'update-branch'), issue: S('view', 'list', 'create', 'comment', 'status', 'edit', 'close', 'reopen', 'develop', 'pin', 'unpin', 'lock', 'unlock', 'transfer'),
+  run: S('view', 'list', 'watch', 'download', 'rerun', 'cancel'), release: S('view', 'list', 'download'), repo: S('view', 'clone', 'list', 'fork', 'sync', 'set-default', 'gitignore', 'license'), workflow: S('view', 'list'),
+  cache: S('list'), label: S('list', 'create', 'edit', 'clone'), search: null, browse: null, status: null, auth: null, help: null, config: null, alias: null, extension: null, gist: S('view', 'list', 'clone'),
+  ruleset: S('view', 'list', 'check'), attestation: S('verify', 'download'), codespace: S('list', 'view', 'logs', 'ssh', 'code', 'jupyter', 'ports'), project: S('view', 'list', 'field-list', 'item-list'), completion: null, copilot: null, agent: null };
+const AWS_READ = /^(describe|list|get|help|wait|tail|scan|query|batch-get|lookup|filter|search|select|head|estimate|validate|simulate|test-|preview|detect|start-query|ls$|presign$)/;
+// AWS s3 high-level options that take no value (https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html and
+// /sync.html, read 2026-11-18); every other --option takes one, so the two paths are the words left over.
+const S3_BOOL = S('--dryrun', '--quiet', '--recursive', '--delete', '--follow-symlinks', '--no-follow-symlinks', '--no-guess-mime-type', '--only-show-errors', '--no-progress', '--exact-timestamps', '--size-only',
+  '--ignore-glacier-warnings', '--force-glacier-transfer', '--no-paginate', '--debug', '--no-verify-ssl', '--no-sign-request', '--no-overwrite', '--progress-multiline', '--no-cli-pager', '--cli-auto-prompt', '--no-cli-auto-prompt');
+function s3Paths(a) {
+  const out = [];
+  for (let k = 0; k < a.length; k++) {
+    const x = a[k];
+    if (x.startsWith('--')) { if (!x.includes('=') && !S3_BOOL.has(x)) k++; continue; }
+    out.push(x);
+  }
+  return out;
+}
+// gcloud wide flags that take a value (https://cloud.google.com/sdk/gcloud/reference, "GCLOUD WIDE FLAGS", read
+// 2026-11-18), plus the common per-command ones; the rest are true/false.
+const GCLOUD_VF = ['--account', '--billing-project', '--configuration', '--flags-file', '--flatten', '--format', '--project', '--verbosity', '--impersonate-service-account', '--access-token-file', '--trace-token',
+  '--region', '--zone', '--source', '--runtime', '--entry-point', '--trigger-http', '--config', '--image', '--service-account', '--memory', '--timeout', '--tag', '--platform', '--gen2', '--env-vars-file', '--set-env-vars'];
+const GCLOUD_READ = S('list', 'describe', 'get-iam-policy', 'read', 'ls', 'cat', 'help', 'info', 'version', 'get-value', 'print-access-token', 'print-identity-token', 'logs', 'tail', 'browse', 'docs');
+const AZ_VF = ['--subscription', '--output', '-o', '--query', '-g', '--resource-group', '-n', '--name', '--slot', '-s', '--src-path', '--src-url', '--type', '--location', '-l', '--plan', '--runtime', '--sku', '--source', '--image', '--environment', '--target-path'];
+const AZ_READ = S('list', 'show', 'login', 'logout', 'version', 'find', 'help', 'account', 'list-locations', 'get', 'browse', 'tail', 'log', 'list-runtimes', 'wait', 'interactive', 'upgrade', 'extension', 'config', 'configure', 'feedback', 'bicep');
 export const PRODUCTION_TABLE = [
-  { tool: 'Vercel', progs: ['vercel'], src: 'https://vercel.com/docs/cli/deploy (and /promote, /rollback, /redeploy, /alias, /remove, /env)', read: READ,
+  { tool: 'Vercel', progs: ['vercel', 'vc'], src: 'https://vercel.com/docs/cli/deploy (and /promote, /rollback, /redeploy, /alias, /remove, /env, /domains, /dns, /project, /api, /blob, /cache, /certs, /rolling-release; page dates 2026-04-07 to 2026-11-14). `vc`: the deploy page writes "a previous `vc build` execution"; no page lists it as a name', read: READ2,
     // "--target production" is not on the current deploy page (a legacy spelling, kept); which environment redeploy
     // targets was not confirmed (treated as production). A project's first deployment is always production even
-    // without --prod: the command cannot show that.
+    // without --prod: the command cannot show that. A word the CLI does not know as a command is a path to deploy.
     check(a) {
       if (hasF(a, '--dry')) return SAFE;
-      const p = posOf(a, VERCEL_VF), sub = p[0];
+      const p = posOf(a, VERCEL_VF), sub = p[0], s1 = p[1];
       const envName = valF(a, '--environment') ?? valF(a, '--target');
       const prodFlag = hasF(a, '--prod', '--production') || envName === 'production';
-      if (sub === 'promote' || sub === 'rollback') return p[1] === 'status' ? SAFE : prod(`vercel ${sub} changes which deployment serves production`);
+      if (sub === 'promote' || sub === 'rollback') return s1 === 'status' ? SAFE : prod(`vercel ${sub} changes which deployment serves production`);
       if (sub === 'redeploy') return prod('vercel redeploy deploys again to the environment of the original deployment');
-      if (sub === 'alias') return ['ls', 'list'].includes(p[1]) ? SAFE : prod('vercel alias points a domain at a deployment');
+      if (sub === 'alias') return ['ls', 'list'].includes(s1) ? SAFE : prod('vercel alias points a domain at a deployment');
       if (sub === 'remove' || sub === 'rm') return prod('vercel remove deletes deployments or a project');
-      if (sub === 'env') return ['add', 'rm', 'remove', 'update'].includes(p[1]) ? prod("vercel env changes the project's environment variables") : SAFE;
-      if (sub === undefined || sub === 'deploy' || !VERCEL_READS.has(sub)) return prodFlag ? prod('a Vercel production deploy') : SAFE;
-      return SAFE;
+      if (sub === 'env') return ['add', 'rm', 'remove', 'update'].includes(s1) ? prod("vercel env changes the project's environment variables") : ['ls', 'list', 'pull', 'run'].includes(s1) || s1 === undefined ? SAFE : null;
+      if (sub === 'domains' || sub === 'domain') return s1 === undefined || ['ls', 'list', 'inspect', 'search', 'price', 'check', 'verify'].includes(s1) ? SAFE : ['add', 'rm', 'remove', 'move', 'transfer-in', 'buy', 'renew', 'auto-renew'].includes(s1) ? prod(`vercel domains ${s1} changes a live domain`) : null;
+      if (sub === 'dns') return s1 === undefined || VERCEL_LIST.has(s1) ? SAFE : ['add', 'update', 'rm', 'remove', 'import'].includes(s1) ? prod(`vercel dns ${s1} changes live DNS records`) : null;
+      if (sub === 'project' || sub === 'projects') return s1 === undefined || VERCEL_LIST.has(s1) ? SAFE : ['add', 'create', 'rm', 'remove', 'delete', 'rename', 'update', 'pause', 'resume', 'dangerously-delete-immutable-static-asset'].includes(s1) ? prod(`vercel project ${s1} changes a live project`) : null;
+      if (sub === 'certs' || sub === 'cert') return s1 === undefined || VERCEL_LIST.has(s1) ? SAFE : ['add', 'issue', 'rm', 'remove', 'delete'].includes(s1) ? prod(`vercel certs ${s1} changes a live certificate`) : null;
+      if (sub === 'api') {
+        const m = valF(a, '-X', '--method');
+        if (m !== undefined) return /^(GET|HEAD|OPTIONS)$/i.test(m) ? SAFE : prod(`vercel api ${m.toUpperCase()} writes through the Vercel API`);
+        return hasF(a, '-F', '-f', '--field', '--raw-field', '--input') ? prod('vercel api with fields sends a POST') : SAFE;
+      }
+      if (sub === 'blob') return ['list', 'ls', 'get', 'get-store', 'list-stores'].includes(s1) || s1 === undefined ? SAFE : ['put', 'put-image', 'del', 'delete', 'rm', 'copy', 'cp', 'create-store', 'delete-store', 'empty-store'].includes(s1) ? prod(`vercel blob ${s1} changes the live blob store`) : null;
+      if (sub === 'cache') return ['purge', 'invalidate', 'dangerously-delete'].includes(s1) ? prod(`vercel cache ${s1} clears the live cache`) : null;
+      if (sub === 'rolling-release' || sub === 'rr') return ['inspect', 'fetch', 'ls', 'list'].includes(s1) ? SAFE : prod(`vercel rolling-release ${s1 || ''} changes how production traffic moves`.replace('  ', ' '));
+      if (sub === undefined || sub === 'deploy') return prodFlag ? prod('a Vercel production deploy') : SAFE;
+      if (VERCEL_SAFE.has(sub)) return SAFE;
+      if (vercelPath(sub)) return prodFlag ? prod('a Vercel production deploy') : SAFE;
+      return null;
     } },
-  { tool: 'Netlify', progs: ['netlify', 'ntl'], src: 'https://cli.netlify.com/commands/deploy/', read: READ,
+  { tool: 'Netlify', progs: ['netlify', 'ntl'], src: 'https://cli.netlify.com/commands/deploy/ ; https://cli.netlify.com/ (--filter, env:set, sites:delete)', read: READ2,
     // `-p` (short for --prod) was not confirmed on the page
     check(a) {
-      if (posOf(a, ['--dir', '-d', '--site', '-s', '--auth', '--context', '--alias', '--message', '-m', '--functions', '-f'])[0] !== 'deploy') return null;
-      return hasF(a, '--prod', '-p', '--prod-if-unlocked') ? prod('a Netlify production deploy (netlify deploy without --prod makes a draft)') : SAFE;
+      const s = posOf(a, ['--dir', '-d', '--site', '-s', '--auth', '--context', '--alias', '--message', '-m', '--functions', '-f', '--filter', '--scope', '--port', '--command', '-c', '--target-port', '--name', '--account-slug'])[0];
+      if (s === 'deploy') return hasF(a, '--prod', '-p', '--prod-if-unlocked') ? prod('a Netlify production deploy (netlify deploy without --prod makes a draft)') : SAFE;
+      if (['env:set', 'env:unset', 'env:import', 'env:clone', 'sites:delete', 'sites:create', 'blobs:set', 'blobs:delete'].includes(s)) return prod(`netlify ${s} changes the live site`);
+      if (s === undefined || ['dev', 'build', 'status', 'status:hooks', 'login', 'logout', 'link', 'unlink', 'open', 'open:site', 'open:admin', 'serve', 'watch', 'logs', 'logs:function', 'logs:deploy', 'functions:list', 'functions:serve', 'functions:invoke', 'functions:create', 'functions:build',
+        'env:list', 'env:get', 'sites:list', 'switch', 'help', 'completion', 'recipes', 'recipes:list', 'blobs:get', 'blobs:list', 'lm:info', 'whoami'].includes(s)) return SAFE;
+      return null;
     } },
-  { tool: 'Cloudflare Wrangler', progs: ['wrangler'], src: 'https://developers.cloudflare.com/workers/wrangler/commands/ (workers/, pages/, d1/)', read: READ,
+  { tool: 'Cloudflare Wrangler', progs: ['wrangler'], src: 'https://developers.cloudflare.com/workers/wrangler/commands/ (workers/, pages/, d1/; triggers deploy)', read: READ2,
     check(a, env) {
       if (hasF(a, '--dry-run')) return SAFE;
-      const p = posOf(a, ['--env', '-e', '--config', '-c', '--name', '--branch', '--commit-hash', '--commit-message', '--project-name', '--database', '--command', '--file', '--message', '--tag', '--outdir', '--compatibility-date']);
+      const p = posOf(a, ['--env', '-e', '--config', '-c', '--name', '--branch', '--commit-hash', '--commit-message', '--project-name', '--database', '--command', '--file', '--message', '--tag', '--outdir', '--compatibility-date', '--binding', '--namespace-id', '--port', '--ip']);
       const [s0, s1] = p;
-      if (s0 === 'deploy') return prod('wrangler deploy publishes the Worker (an --env name cannot be told from production: add a notProduction pattern for a staging one)');
-      if (s0 === 'versions') return s1 === 'deploy' ? prod('wrangler versions deploy sends traffic to a version') : s1 === 'upload' ? SAFE : null;
+      if (s0 === 'deploy' || s0 === 'publish') return prod(`wrangler ${s0} publishes the Worker (an --env name cannot be told from production: add a notProduction pattern for a staging one)`);
+      if (s0 === 'triggers' && s1 === 'deploy') return prod('wrangler triggers deploy applies routes, domains and cron triggers');
+      if (s0 === 'versions') return s1 === 'deploy' ? prod('wrangler versions deploy sends traffic to a version') : ['upload', 'list', 'view'].includes(s1) ? SAFE : null;
+      if (s0 === 'deployments') return ['list', 'status', 'view'].includes(s1) ? SAFE : null;
       if (s0 === 'rollback' || s0 === 'delete') return prod(`wrangler ${s0} changes the live Worker`);
-      if (s0 === 'secret' && ['put', 'delete', 'bulk'].includes(s1)) return prod('wrangler secret creates a new version and deploys it at once');
-      if (s0 === 'd1' && (s1 === 'execute' || (s1 === 'migrations' && p[2] === 'apply'))) return hasF(a, '--remote') ? prod('a D1 command with --remote runs on the live database') : SAFE;
-      if (s0 === 'pages' && s1 === 'deploy') {
+      if (s0 === 'secret') return ['put', 'delete', 'bulk'].includes(s1) ? prod('wrangler secret creates a new version and deploys it at once') : s1 === 'list' ? SAFE : null;
+      if (s0 === 'd1') { if (s1 === 'execute' || (s1 === 'migrations' && p[2] === 'apply')) return hasF(a, '--remote') ? prod('a D1 command with --remote runs on the live database') : SAFE; return ['list', 'info', 'export'].includes(s1) || (s1 === 'migrations' && p[2] === 'list') ? SAFE : null; }
+      if (s0 === 'pages' && (s1 === 'deploy' || s1 === 'publish')) {
         const br = valF(a, '--branch');
-        return br && !env.isProdBranch(br) ? SAFE : prod('wrangler pages deploy goes to production unless --branch names a non-production branch');
+        return br && !env.isProdBranch(br) ? SAFE : prod(`wrangler pages ${s1} goes to production unless --branch names a non-production branch`);
       }
-      if (['preview', 'dev', 'tail', 'whoami', 'login', 'types'].includes(s0)) return SAFE;
+      if (s0 === 'pages') return ['dev', 'functions'].includes(s1) || (['project', 'deployment'].includes(s1) && ['list', 'tail'].includes(p[2])) ? SAFE : null;
+      if ((s0 === 'kv' || s0 === 'r2') && ['list', 'get'].includes(p[2] || p[1])) return SAFE;
+      if (['preview', 'dev', 'tail', 'whoami', 'login', 'logout', 'types', 'init', 'generate', 'docs', 'telemetry', 'check', 'help', 'complete'].includes(s0) || s0 === undefined) return SAFE;
       return null;
     } },
   { tool: 'Fly.io', progs: ['fly', 'flyctl'], src: 'https://fly.io/docs/flyctl/deploy/', read: READ,
     check(a) {
-      const p = posOf(a, ['-a', '--app', '-c', '--config', '--image', '-i', '-r', '--region']);
+      const p = posOf(a, ['-a', '--app', '-c', '--config', '--image', '-i', '-r', '--region', '-t', '--access-token']);
       if (p[0] === 'deploy') return hasF(a, '--build-only') ? SAFE : prod('fly deploy releases the app named in fly.toml or -a');
       // only the deploy page was read
-      if ((p[0] === 'secrets' && ['set', 'unset', 'import'].includes(p[1])) || p[0] === 'scale' || (p[0] === 'machine' && ['update', 'run', 'destroy', 'restart'].includes(p[1])) || p[0] === 'postgres') return unv(`fly ${p.slice(0, 2).join(' ')} changes the running app`);
+      if ((p[0] === 'secrets' && ['set', 'unset', 'import'].includes(p[1])) || p[0] === 'scale' && p[1] !== 'show' || (p[0] === 'machine' && ['update', 'run', 'destroy', 'restart'].includes(p[1])) || p[0] === 'postgres') return unv(`fly ${p.slice(0, 2).join(' ')} changes the running app`);
+      if (p[0] === undefined || ['status', 'logs', 'version', 'auth', 'doctor', 'platform', 'releases', 'dashboard', 'open', 'help', 'info', 'docs'].includes(p[0])) return SAFE;
+      if (['apps', 'regions', 'machine', 'machines', 'ips', 'certs', 'volumes', 'secrets', 'image', 'scale', 'config'].includes(p[0]) && ['list', 'ls', 'status', 'show', 'validate', 'env'].includes(p[1])) return SAFE;
       return null;
     } },
-  { tool: 'Firebase', progs: ['firebase'], src: 'https://firebase.google.com/docs/cli ; https://firebase.google.com/docs/hosting/test-preview-deploy', read: READ,
+  { tool: 'Firebase', progs: ['firebase'], src: 'https://firebase.google.com/docs/cli ; https://firebase.google.com/docs/hosting/test-preview-deploy', read: READ2,
     check(a) {
-      const p = posOf(a, ['--project', '-P', '--only', '--except', '--message', '-m', '--config', '-c', '--token']);
+      const p = posOf(a, ['--project', '-P', '--only', '--except', '--message', '-m', '--config', '-c', '--token', '--account', '--expires', '-e', '--port', '-p', '--import', '--export-on-exit']);
       if (p[0] === 'deploy') return prod('firebase deploy publishes to the project');
       if (p[0] === 'hosting:channel:deploy') return SAFE;
       if (p[0] === 'hosting:clone') return /:live$/.test(p[2] || '') ? prod('hosting:clone onto the live channel') : SAFE;
-      if (p[0] === 'functions:delete') return prod('firebase functions:delete removes live functions');
-      if (['serve', 'emulators:start', 'emulators:exec'].includes(p[0])) return SAFE;
+      if (p[0] === 'functions:delete' || p[0] === 'hosting:disable') return prod(`firebase ${p[0]} changes the live project`);
+      if (p[0] === undefined || /^(emulators:|setup:emulators:|login|logout$|projects:list$|use$|open$|help$|hosting:channel:(list|open)$|apps:list$|functions:(log|shell|config:get)$|serve$|target$|ext:(list|info)$|init$|database:get$|firestore:indexes$)/.test(p[0])) return SAFE;
       return null;
     } },
   { tool: 'Heroku CLI', progs: ['heroku'], src: 'https://devcenter.heroku.com/articles/heroku-cli-commands', read: READ,
@@ -765,14 +959,17 @@ export const PRODUCTION_TABLE = [
     check(a) {
       const p = posOf(a, ['-a', '--app', '-r', '--remote']);
       if (['container:release', 'pipelines:promote', 'releases:rollback', 'config:set', 'config:unset', 'ps:scale', 'pg:reset', 'pg:push', 'apps:destroy', 'run'].includes(p[0])) return prod(`heroku ${p[0]} changes the live app`);
-      return p[0] ? SAFE : null;
+      if (p[0] === undefined || ['logs', 'config', 'config:get', 'apps', 'apps:info', 'info', 'ps', 'releases', 'releases:info', 'status', 'login', 'logout', 'auth:whoami', 'auth:token', 'addons', 'addons:info', 'domains',
+        'buildpacks', 'git:remote', 'git:clone', 'local', 'local:start', 'local:run', 'help', 'version', 'plugins', 'pipelines', 'pipelines:info', 'regions', 'stack', 'features', 'labs', 'access', 'certs', 'webhooks', 'sessions', 'keys', 'open', 'pg:info', 'whoami'].includes(p[0])) return SAFE;
+      return null;
     } },
   { tool: 'Render', progs: ['render'], src: 'https://render.com/docs/cli', read: READ,
     check(a) {
       const p = posOf(a, ['-o', '--output']);
       if (p[0] === 'deploys' && p[1] === 'create') return prod('render deploys create deploys the service');
       if (['psql', 'ssh', 'restart'].includes(p[0])) return unv(`render ${p[0]} reaches the live service`);
-      return p[0] ? SAFE : null;
+      if (p[0] === undefined || ['services', 'logs', 'whoami', 'login', 'workspaces', 'jobs', 'blueprints', 'help', 'version'].includes(p[0]) || (p[0] === 'deploys' && ['list', undefined].includes(p[1]))) return SAFE;
+      return null;
     } },
   { tool: 'Railway', progs: ['railway'], src: 'https://docs.railway.com/cli', read: READ,
     // the target environment is linked state or -e; how the linked environment is resolved was not read
@@ -783,75 +980,96 @@ export const PRODUCTION_TABLE = [
       if (p[0] === 'environment' && p[1] === 'delete') return prod('railway environment delete');
       if (p[0] === 'domain') return !p[1] || ['list', 'status'].includes(p[1]) ? SAFE : prod('railway domain changes a live domain');
       if (p[0] === 'run') return unv('railway run starts a local command with the linked environment\'s variables');
-      return p[0] ? SAFE : null;
+      if (p[0] === 'variables' || p[0] === 'vars') return hasF(a, '--set') ? null : SAFE;
+      if (p[0] === undefined || ['logs', 'status', 'whoami', 'login', 'logout', 'link', 'unlink', 'list', 'open', 'docs', 'help', 'version', 'completion', 'environment', 'service', 'shell'].includes(p[0])) return SAFE;
+      return null;
     } },
   { tool: 'AWS CDK', progs: ['cdk'], src: 'https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html', read: READ,
     check(a) {
       const p = posOf(a, ['--method', '--profile', '-c', '--context', '--app', '-a', '--require-approval', '--parameters', '--outputs-file']);
       if (p[0] === 'deploy') return valF(a, '--method') === 'prepare-change-set' ? SAFE : prod('cdk deploy changes the stack');
       if (p[0] === 'destroy') return prod('cdk destroy deletes the stack');
-      return ['diff', 'synth', 'synthesize', 'ls', 'list', 'doctor', 'bootstrap'].includes(p[0]) ? SAFE : null;
+      if (p[0] === 'watch') return unv('cdk watch deploys on every change');
+      return p[0] === undefined || ['diff', 'synth', 'synthesize', 'ls', 'list', 'doctor', 'bootstrap', 'docs', 'init', 'context', 'acknowledge', 'ack', 'notices', 'metadata', 'migrate', 'drift'].includes(p[0]) ? SAFE : null;
     } },
   { tool: 'AWS SAM', progs: ['sam'], src: 'https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-cli-command-reference-sam-deploy.html', read: READ,
     check(a) {
-      if (a[0] !== 'deploy') return a[0] ? SAFE : null;
-      return hasF(a, '--no-execute-changeset') ? SAFE : prod('sam deploy changes the stack');
+      const s = posOf(a, ['--stack-name', '--profile', '--region', '-t', '--template', '--config-env', '--config-file'])[0];
+      if (s === 'deploy') return hasF(a, '--no-execute-changeset') ? SAFE : prod('sam deploy changes the stack');
+      return s === undefined || ['build', 'local', 'validate', 'init', 'logs', 'list', 'traces', 'docs', 'pipeline', 'remote'].includes(s) && s !== 'remote' ? SAFE : null;
     } },
   { tool: 'AWS Amplify', progs: ['ampx', 'amplify'], src: 'https://docs.amplify.aws/react/reference/cli-commands/ ; https://docs.amplify.aws/gen1/react/tools/cli/commands/', read: READ,
     check(a, env) {
       const p = posOf(a, ['--branch', '--app-id', '--profile']);
-      if (env.prog === 'ampx') return p[0] === 'pipeline-deploy' ? prod('ampx pipeline-deploy deploys the branch') : p[0] ? SAFE : null;
-      return ['push', 'publish', 'delete'].includes(p[0]) ? prod(`amplify ${p[0]} changes the cloud backend`) : p[0] ? SAFE : null;
+      if (env.prog === 'ampx') return p[0] === 'pipeline-deploy' ? prod('ampx pipeline-deploy deploys the branch') : p[0] === undefined || ['sandbox', 'generate', 'info', 'configure', 'notices'].includes(p[0]) ? SAFE : null;
+      if (['push', 'publish', 'delete'].includes(p[0])) return prod(`amplify ${p[0]} changes the cloud backend`);
+      return p[0] === undefined || ['status', 'mock', 'codegen', 'console', 'env', 'configure', 'pull', 'help', 'version', 'diagnose'].includes(p[0]) ? SAFE : null;
     } },
-  { tool: 'AWS CLI', progs: ['aws'], src: 'https://docs.aws.amazon.com/cli/latest/reference/s3/sync.html ; https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html', read: READ,
-    // Only s3 sync and cloudformation deploy were read. Every other verb that is not describe/list/get/help/wait is
-    // treated as a change overnight: a convention, not a documented guarantee.
+  { tool: 'AWS CLI', progs: ['aws'], src: 'https://docs.aws.amazon.com/cli/latest/reference/s3/sync.html ; https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html ; https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html', read: READ2,
+    // s3 sync/cp/mv: `aws s3 <verb> <source> <destination> [options]`; the destination decides (local -> s3:// is a
+    // write, s3:// -> local is a download). Every other verb that is not a read (describe, list, get, tail, scan, …)
+    // is treated as a change overnight: a convention, not a documented guarantee.
     check(a) {
-      const p = posOf(a, ['--profile', '--region', '--output', '--endpoint-url', '--query', '--cli-input-json', '--color', '--exclude', '--include', '--acl', '--storage-class', '--cache-control', '--content-type', '--stack-name', '--template-file', '--parameter-overrides', '--capabilities', '--s3-bucket', '--function-name', '--zip-file']);
+      const p = posOf(a, ['--profile', '--region', '--output', '--endpoint-url', '--query', '--cli-input-json', '--color', '--ca-bundle', '--cli-read-timeout', '--cli-connect-timeout', '--cli-binary-format']);
       const [svc, verb] = p;
       if (!svc || ['configure', 'sso', 'help', 'sts'].includes(svc)) return SAFE;
       if (svc === 's3') {
-        if (['sync', 'cp', 'mv'].includes(verb)) return hasF(a, '--dryrun') ? SAFE : /^s3:\/\//.test(p[p.length - 1] || '') ? prod(`aws s3 ${verb} writes to an S3 bucket`) : SAFE;
+        if (['sync', 'cp', 'mv'].includes(verb)) {
+          if (hasF(a, '--dryrun')) return SAFE;
+          const paths = s3Paths(a.slice(a.indexOf(verb) + 1));
+          if (paths.length !== 2) return null;
+          return /^s3:\/\//i.test(paths[1]) ? prod(`aws s3 ${verb} writes to an S3 bucket`) : SAFE;
+        }
         if (verb === 'rm') return hasF(a, '--dryrun') ? SAFE : prod('aws s3 rm deletes from a bucket');
-        if (verb === 'mb' || verb === 'rb') return unv(`aws s3 ${verb} changes buckets`);
-        return SAFE;
+        if (verb === 'mb' || verb === 'rb' || verb === 'website') return unv(`aws s3 ${verb} changes buckets`);
+        return ['ls', 'presign'].includes(verb) ? SAFE : null;
       }
       if (svc === 'cloudformation' && verb === 'deploy') return hasF(a, '--no-execute-changeset') ? SAFE : prod('aws cloudformation deploy changes the stack');
-      if (!verb || /^(describe|list|get|help|wait)/.test(verb)) return SAFE;
+      if (!verb || AWS_READ.test(verb)) return SAFE;
       return unv(`aws ${svc} ${verb} changes an AWS resource`);
     } },
-  { tool: 'Google Cloud gcloud', progs: ['gcloud'], src: 'https://cloud.google.com/sdk/gcloud/reference/app/deploy ; https://cloud.google.com/sdk/gcloud/reference/run/deploy', read: READ,
+  { tool: 'Google Cloud gcloud', progs: ['gcloud'], src: 'https://cloud.google.com/sdk/gcloud/reference (GCLOUD WIDE FLAGS) ; /app/deploy ; /run/deploy ; /functions/deploy ; /builds/submit ; /storage/cp ; /storage/rsync', read: READ2,
     check(a) {
-      const l = lead(a);
-      if (l[0] === 'app' && l[1] === 'deploy') return hasF(a, '--no-promote') ? night('gcloud app deploy --no-promote still uploads a version to the project') : prod('gcloud app deploy sends all traffic to the new version');
-      if (l[0] === 'run' && l[1] === 'deploy') return hasF(a, '--no-traffic') ? night('gcloud run deploy --no-traffic still deploys a revision to the project') : prod('gcloud run deploy');
+      const p = posOf(a, GCLOUD_VF);
+      const g = p.join(' ');
+      if (/^(beta |alpha )?app deploy\b/.test(g)) return hasF(a, '--no-promote') ? night('gcloud app deploy --no-promote still uploads a version to the project') : prod('gcloud app deploy sends all traffic to the new version');
+      if (/^(beta |alpha )?run deploy\b/.test(g)) return hasF(a, '--no-traffic') ? night('gcloud run deploy --no-traffic still deploys a revision to the project') : prod('gcloud run deploy');
+      if (/^(beta |alpha )?functions deploy\b/.test(g)) return prod('gcloud functions deploy creates or updates a live function');
+      if (/^(beta |alpha )?builds submit\b/.test(g)) return prod('gcloud builds submit runs a Cloud Build, which can deploy');
+      if (/^storage (cp|rsync|mv)\b/.test(g)) return /^gs:\/\//.test(p[p.length - 1] || '') ? prod(`gcloud storage ${p[1]} writes to a bucket`) : SAFE;
+      if (p[0] === undefined || ['config', 'auth', 'info', 'version', 'help', 'components', 'init', 'topic', 'cheat-sheet', 'feedback'].includes(p[0]) || p.some((w) => GCLOUD_READ.has(w))) return SAFE;
       return null;
     } },
-  { tool: 'Azure CLI', progs: ['az'], src: 'https://learn.microsoft.com/en-us/cli/azure/webapp', read: READ,
-    // az containerapp, az staticwebapp and az functionapp beyond config-zip were not read
+  { tool: 'Azure CLI', progs: ['az'], src: 'https://learn.microsoft.com/en-us/cli/azure/webapp#az-webapp-deploy ; https://learn.microsoft.com/en-us/cli/azure/functionapp#az-functionapp-deploy', read: READ2,
     check(a) {
-      const l = lead(a).join(' ');
-      if (l === 'webapp deploy') return valF(a, '--slot', '-s') !== undefined ? night('az webapp deploy to a slot (a slot name does not prove it is not live)') : prod('az webapp deploy');
-      if (['webapp up', 'webapp delete', 'webapp deployment slot swap', 'functionapp deployment source config-zip'].includes(l)) return prod(`az ${l}`);
+      const p = posOf(a, AZ_VF);
+      const l = p.join(' ');
+      if (/^(webapp|functionapp) deploy\b/.test(l)) return valF(a, '--slot', '-s') !== undefined ? night(`az ${p[0]} deploy to a slot (a slot name does not prove it is not live)`) : prod(`az ${p[0]} deploy`);
+      if (/^(webapp up|webapp delete|functionapp delete|webapp deployment slot swap|functionapp deployment slot swap|functionapp deployment source config-zip|webapp deployment source config-zip|containerapp up|containerapp update|staticwebapp create|staticwebapp delete)\b/.test(l)) return prod(`az ${p.slice(0, 3).join(' ')}`);
+      if (p[0] === undefined || p.some((w) => AZ_READ.has(w))) return SAFE;
       return null;
     } },
   { tool: 'Azure Developer CLI', progs: ['azd'], src: 'https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/reference', read: READ,
     check(a) {
-      const s = lead(a)[0];
-      if (!['up', 'deploy', 'provision', 'down'].includes(s)) return s ? SAFE : null;
-      return hasF(a, '--preview') ? SAFE : prod(`azd ${s} changes the Azure environment`);
+      const s = posOf(a, ['--cwd', '-C', '-e', '--environment', '--output', '-o'])[0];
+      if (['up', 'deploy', 'provision', 'down'].includes(s)) return hasF(a, '--preview') ? SAFE : prod(`azd ${s} changes the Azure environment`);
+      return s === undefined || ['init', 'env', 'show', 'config', 'auth', 'version', 'template', 'monitor', 'package', 'restore', 'completion', 'infra', 'help', 'build'].includes(s) ? SAFE : null;
     } },
   { tool: 'Azure Functions Core Tools', progs: ['func'], src: 'https://learn.microsoft.com/en-us/azure/azure-functions/functions-core-tools-reference', read: READ,
     check(a) {
-      if (lead(a).slice(0, 3).join(' ') !== 'azure functionapp publish') return null;
-      return valF(a, '--slot') !== undefined ? night('func publish to a slot') : prod('func azure functionapp publish');
+      const p = posOf(a, ['--slot', '--language', '--worker-runtime', '--template', '--name', '-n', '--port', '-p']);
+      if (p.slice(0, 3).join(' ') === 'azure functionapp publish') return valF(a, '--slot') !== undefined ? night('func publish to a slot') : prod('func azure functionapp publish');
+      if (p[0] === undefined || ['start', 'new', 'init', 'templates', 'extensions', 'pack', 'settings', 'host', 'help', 'kubernetes'].includes(p[0]) && p[0] !== 'kubernetes') return SAFE;
+      if (p[0] === 'azure' && p[1] === 'functionapp' && ['logstream', 'list-functions', 'fetch-app-settings', 'fetch'].includes(p[2])) return SAFE;
+      return null;
     } },
   { tool: 'Azure Static Web Apps CLI', progs: ['swa'], src: 'https://azure.github.io/static-web-apps-cli/docs/cli/swa-deploy/', read: READ,
     check(a) {
-      if (a[0] !== 'deploy') return null;
-      return valF(a, '--env') === 'production' ? prod('swa deploy --env production') : SAFE;
+      const s = posOf(a, ['--env', '--app-location', '--output-location', '--api-location', '-d', '--deployment-token', '--app-name', '-n'])[0];
+      if (s === 'deploy') return valF(a, '--env') === 'production' ? prod('swa deploy --env production') : SAFE;
+      return s === undefined || ['start', 'init', 'login', 'build', 'db', 'help'].includes(s) ? SAFE : null;
     } },
-  { tool: 'kubectl', progs: ['kubectl'], src: 'https://kubernetes.io/docs/reference/kubectl/generated/kubectl_apply/', read: READ,
+  { tool: 'kubectl', progs: ['kubectl'], src: 'https://kubernetes.io/docs/reference/kubectl/generated/kubectl_apply/ ; https://kubernetes.io/docs/reference/kubectl/kubectl/ (global flags)', read: READ2,
     // only apply was read; the other changing verbs come from general knowledge. The cluster is the current context,
     // not in the command.
     check(a) {
@@ -859,17 +1077,20 @@ export const PRODUCTION_TABLE = [
       if (dry !== undefined && dry !== 'none') return SAFE;
       const p = posOf(a, KUBE_VF);
       if (p[0] === 'apply') return prod('kubectl apply changes the cluster of the current context');
-      if (['delete', 'patch', 'replace', 'scale', 'create', 'edit', 'drain', 'cordon', 'set', 'label', 'annotate', 'taint', 'autoscale', 'expose'].includes(p[0]) || (p[0] === 'rollout' && ['restart', 'undo'].includes(p[1]))) return unv(`kubectl ${p[0]} changes the cluster`);
-      return p[0] ? SAFE : null;
+      if (['delete', 'patch', 'replace', 'scale', 'create', 'edit', 'drain', 'cordon', 'uncordon', 'set', 'label', 'annotate', 'taint', 'autoscale', 'expose', 'run'].includes(p[0]) || (p[0] === 'rollout' && ['restart', 'undo', 'pause', 'resume'].includes(p[1]))) return unv(`kubectl ${p[0]} changes the cluster`);
+      if (p[0] === undefined || ['get', 'describe', 'logs', 'top', 'explain', 'api-resources', 'api-versions', 'cluster-info', 'config', 'version', 'diff', 'port-forward', 'auth', 'wait', 'events', 'proxy', 'kustomize', 'completion', 'plugin', 'help', 'options'].includes(p[0]) || (p[0] === 'rollout' && ['status', 'history'].includes(p[1]))) return SAFE;
+      return null;
     } },
-  { tool: 'Helm', progs: ['helm'], src: 'https://helm.sh/docs/helm/helm_upgrade/ (and helm_install, helm_rollback)', read: READ,
+  { tool: 'Helm', progs: ['helm'], src: 'https://helm.sh/docs/helm/helm_upgrade/ (and helm_install, helm_rollback) ; https://helm.sh/docs/helm/helm/ (global flags)', read: READ2,
     check(a) {
-      const s = posOf(a, ['-f', '--values', '--set', '--set-string', '-n', '--namespace', '--version', '--kube-context', '--timeout', '--repo'])[0];
-      if (!['upgrade', 'install', 'rollback', 'uninstall', 'delete'].includes(s)) return s ? SAFE : null;
-      const dry = valF(a, '--dry-run');
-      if (dry !== undefined && dry !== 'none') return SAFE;
-      if (s === 'uninstall' || s === 'delete') return unv(`helm ${s} removes a release`);
-      return prod(`helm ${s} changes a release`);
+      const s = posOf(a, ['-f', '--values', '--set', '--set-string', '--set-file', '-n', '--namespace', '--version', '--kube-context', '--kubeconfig', '--timeout', '--repo', '--registry-config', '--repository-config', '--repository-cache', '--kube-apiserver', '--kube-token', '--kube-as-user', '--burst-limit'])[0];
+      if (['upgrade', 'install', 'rollback', 'uninstall', 'delete'].includes(s)) {
+        const dry = valF(a, '--dry-run');
+        if (dry !== undefined && dry !== 'none') return SAFE;
+        if (s === 'uninstall' || s === 'delete') return unv(`helm ${s} removes a release`);
+        return prod(`helm ${s} changes a release`);
+      }
+      return s === undefined || ['template', 'lint', 'list', 'ls', 'status', 'history', 'get', 'show', 'inspect', 'search', 'repo', 'dependency', 'dep', 'package', 'pull', 'fetch', 'version', 'env', 'plugin', 'completion', 'create', 'verify', 'registry', 'help'].includes(s) ? SAFE : null;
     } },
   { tool: 'Terraform', progs: ['terraform', 'tofu'], src: 'https://developer.hashicorp.com/terraform/cli/commands/apply (and /destroy)', read: READ,
     // import, state rm|mv|push, taint and workspace were not read
@@ -877,98 +1098,130 @@ export const PRODUCTION_TABLE = [
       const p = posOf(a.filter((x) => !x.startsWith('-chdir')), ['-var', '-var-file', '-target', '-out', '-state', '-parallelism']);
       if (p[0] === 'apply' || p[0] === 'destroy') return prod(`terraform ${p[0]} changes the infrastructure it is pointed at`);
       if (p[0] === 'import' || p[0] === 'taint' || p[0] === 'untaint' || (p[0] === 'state' && ['rm', 'mv', 'push', 'replace-provider'].includes(p[1])) || (p[0] === 'workspace' && p[1] === 'delete')) return unv(`terraform ${p.slice(0, 2).join(' ')} changes state`);
-      return p[0] ? SAFE : null;
+      if (p[0] === undefined || ['plan', 'init', 'validate', 'fmt', 'show', 'output', 'providers', 'version', 'graph', 'console', 'get', 'login', 'logout', 'metadata', 'modules', 'help'].includes(p[0]) || (p[0] === 'state' && ['list', 'show', 'pull'].includes(p[1])) || (p[0] === 'workspace' && ['list', 'show', 'select', 'new'].includes(p[1]))) return SAFE;
+      return null;
     } },
   { tool: 'Pulumi', progs: ['pulumi'], src: 'https://www.pulumi.com/docs/iac/cli/commands/pulumi_up/', read: READ,
     check(a) {
-      const s = posOf(a, ['-s', '--stack', '-C', '--cwd', '-m', '--message', '-t', '--target'])[0];
+      const p = posOf(a, ['-s', '--stack', '-C', '--cwd', '-m', '--message', '-t', '--target']);
+      const s = p[0];
       if (s === 'up' || s === 'update') return prod('pulumi up changes the stack');
-      if (['destroy', 'refresh', 'import', 'cancel'].includes(s)) return unv(`pulumi ${s} changes the stack`);
-      return s ? SAFE : null;
+      if (['destroy', 'refresh', 'import', 'cancel', 'watch'].includes(s)) return unv(`pulumi ${s} changes the stack`);
+      if (s === undefined || ['preview', 'pre', 'config', 'login', 'logout', 'whoami', 'version', 'about', 'plugin', 'logs', 'new', 'convert', 'help', 'install', 'gen-completion'].includes(s) || (s === 'stack' && (p[1] === undefined || ['ls', 'output', 'select', 'init', 'history', 'graph', 'export', 'tag'].includes(p[1])))) return SAFE;
+      return null;
     } },
-  { tool: 'npm', progs: ['npm'], src: 'https://docs.npmjs.com/cli/v11/commands/npm-publish', read: READ,
+  { tool: 'npm', progs: ['npm'], src: 'https://docs.npmjs.com/cli/v11/commands/npm-publish ; https://docs.npmjs.com/cli/v11/using-npm/config (--prefix, --workspace)', read: READ2,
     check(a) {
-      const s = posOf(a, ['--workspace', '-w', '--tag', '--access', '--registry', '--otp'])[0];
+      const s = posOf(a, ['--workspace', '-w', '--tag', '--access', '--registry', '--otp', '--prefix', '-C', '--userconfig', '--cache', '--loglevel', '--scope', '--include', '--omit'])[0];
       if (s === 'publish') return hasF(a, '--dry-run') ? SAFE : prod('npm publish publishes the package to the registry');
-      if (s === 'unpublish' || s === 'deprecate') return unv(`npm ${s} changes a published package`);
-      return null;
+      if (s === 'unpublish' || s === 'deprecate' || s === 'undeprecate') return unv(`npm ${s} changes a published package`);
+      return s === undefined || NPM_SAFE.has(s) ? SAFE : null;
     } },
-  { tool: 'pnpm', progs: ['pnpm'], src: 'https://pnpm.io/cli/publish', read: READ,
-    check(a) {
-      if (posOf(a, ['--filter', '-F', '-C', '--dir', '--tag', '--access', '--registry', '--otp'])[0] !== 'publish') return null;
-      return hasF(a, '--dry-run') ? SAFE : prod('pnpm publish publishes the package to the registry');
+  { tool: 'pnpm', progs: ['pnpm'], src: 'https://pnpm.io/cli/publish ; https://pnpm.io/cli/deploy ("files of the deployed package are copied to the target directory": local)', read: READ2,
+    check(a, env) {
+      const s = posOf(a, ['--filter', '-F', '-C', '--dir', '--tag', '--access', '--registry', '--otp', '--workspace-dir', '--reporter', '--loglevel'])[0];
+      if (s === 'publish') return hasF(a, '--dry-run') ? SAFE : prod('pnpm publish publishes the package to the registry');
+      if (s === undefined || PNPM_SAFE.has(s)) return SAFE;
+      // `pnpm build` runs the script (read overnight); with no package.json to tell, a word without an effect word passes
+      const sc = env.scripts(); return sc ? (Object.hasOwn(sc, s) ? SAFE : null) : posOf(a).slice(0, 3).some(effectIn) ? null : SAFE;
     } },
-  { tool: 'Yarn', progs: ['yarn'], src: 'https://yarnpkg.com/cli/npm/publish ; https://classic.yarnpkg.com/en/docs/cli/publish', read: READ,
-    check(a) {
-      const p = posOf(a, ['--tag', '--access', '--otp', '--new-version']);
+  { tool: 'Yarn', progs: ['yarn'], src: 'https://yarnpkg.com/cli/npm/publish ; https://classic.yarnpkg.com/en/docs/cli/publish ; https://yarnpkg.com/cli/workspace ; https://yarnpkg.com/cli/workspaces/foreach', read: READ2,
+    check(a, env) {
+      const p = posOf(a, ['--tag', '--access', '--otp', '--new-version', '--cwd']);
       if (p[0] === 'npm' && p[1] === 'publish') return hasF(a, '-n', '--dry-run') ? SAFE : prod('yarn npm publish publishes the package');
+      if (p[0] === 'npm') return ['info', 'whoami', 'login', 'logout', 'audit'].includes(p[1]) ? SAFE : null;
       if (p[0] === 'publish') return prod('yarn publish publishes the package');
-      return null;
+      if (p[0] === 'workspaces') return p[1] === 'list' ? SAFE : null; // foreach is unwrapped before the table
+      if (p[0] === undefined || YARN_SAFE.has(p[0])) return SAFE;
+      const sc = env.scripts(); return sc ? (Object.hasOwn(sc, p[0]) ? SAFE : null) : p.slice(0, 3).some(effectIn) ? null : SAFE;
     } },
-  { tool: 'PyPI (twine)', progs: ['twine'], src: 'https://twine.readthedocs.io/en/stable/', read: READ,
+  { tool: 'PyPI (twine)', progs: ['twine'], src: 'https://twine.readthedocs.io/en/stable/ ; python -m <module> runs the module as the program: https://docs.python.org/3/using/cmdline.html#cmdoption-m', read: READ2,
     check(a) {
-      if (a[0] !== 'upload') return a[0] ? SAFE : null;
+      if (a[0] !== 'upload') return a[0] === 'check' || a[0] === undefined || a[0] === '--version' || a[0] === '--help' ? SAFE : null;
       const testIdx = /testpypi/i.test(valF(a, '-r', '--repository') || '') || /test\.pypi\.org/.test(valF(a, '--repository-url') || '');
       return testIdx ? night('twine upload to the test index is still an upload') : prod('twine upload publishes to PyPI');
     } },
   { tool: 'PyPI (uv)', progs: ['uv'], src: 'https://docs.astral.sh/uv/guides/package/ ; https://docs.astral.sh/uv/reference/cli/', read: READ,
     check(a) {
-      if (a[0] !== 'publish') return null;
+      const s = posOf(a, ['--python', '-p', '--directory', '--project', '--index', '--publish-url', '--package', '--with', '--group', '--extra'])[0];
+      if (s !== 'publish') return s === undefined || ['run', 'sync', 'lock', 'add', 'remove', 'pip', 'venv', 'python', 'tool', 'init', 'build', 'tree', 'export', 'version', 'cache', 'self', 'format', 'help', 'generate-shell-completion'].includes(s) ? SAFE : null;
       if (hasF(a, '--dry-run')) return SAFE;
       return /test/i.test(`${valF(a, '--index') || ''} ${valF(a, '--publish-url') || ''}`) ? night('uv publish to a test index is still an upload') : prod('uv publish publishes to PyPI');
     } },
   { tool: 'Cargo', progs: ['cargo'], src: 'https://doc.rust-lang.org/cargo/commands/cargo-publish.html', read: READ,
     check(a) {
-      const s = posOf(a, ['-p', '--package', '--registry', '--token', '--target', '-j', '--jobs'])[0];
+      const s = posOf(a, ['-p', '--package', '--registry', '--token', '--target', '-j', '--jobs', '--manifest-path', '--features', '-F', '--bin', '--example', '--test', '--bench', '-Z', '--config', '--color', '--target-dir', '--profile'])[0];
       if (s === 'publish') return hasF(a, '--dry-run', '-n') ? SAFE : prod('cargo publish publishes the crate');
-      if (s === 'yank') return unv('cargo yank changes a published crate');
+      if (s === 'yank' || s === 'owner') return unv(`cargo ${s} changes a published crate`);
+      return s === undefined || s.startsWith('+') || CARGO_SAFE.has(s) ? SAFE : null;
+    } },
+  { tool: 'Docker', progs: ['docker', 'podman'], src: 'https://docs.docker.com/reference/cli/docker/image/push/ ; https://docs.docker.com/reference/cli/docker/buildx/build/ ; https://docs.docker.com/reference/cli/docker/stack/deploy/ ; https://docs.docker.com/reference/cli/docker/service/update/ ; https://docs.docker.com/reference/cli/docker/ (-H, --context)', read: READ2,
+    // A push to a registry on this machine (localhost:5000/…) is not a publish. Another push is: a registry used only
+    // for development needs a notProduction pattern. compose push and manifest push were not read.
+    check(a, env) {
+      const p = posOf(a, ['-t', '--tag', '-f', '--file', '--platform', '--build-arg', '-o', '--output', '--target', '--cache-from', '--cache-to', '--label', '--secret', '-c', '--context', '-H', '--host', '--config', '-l', '--log-level', '-e', '--env', '-v', '--volume', '-p', '--publish', '--name', '-w', '--workdir', '--network', '--compose-file', '--image', '-u', '--user', '--entrypoint', '--env-file', '--profile', '--project-name']);
+      let lead = 0; while (lead < a.length && a[lead].startsWith('-')) { if (['-H', '--host', '-c', '--context', '--config', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey'].includes(a[lead])) lead++; lead++; }
+      const host = valF(a, '-H', '--host') ?? valF(a.slice(0, lead), '-c', '--context') ?? env.assign('DOCKER_HOST') ?? env.assign('DOCKER_CONTEXT');
+      const [s0, s1] = p;
+      if (s0 === 'stack' && ['deploy', 'up', 'rm', 'remove', 'down'].includes(s1)) return prod(`docker stack ${s1} changes the swarm's running services`);
+      if (s0 === 'service' && ['create', 'update', 'rm', 'remove', 'scale', 'rollback'].includes(s1)) return prod(`docker service ${s1} changes a running swarm service`);
+      if (s0 === 'push' || (s0 === 'image' && s1 === 'push')) {
+        const ref = s0 === 'push' ? s1 : p[2];
+        return ref && /^(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal)(:\d+)?\//.test(ref) ? SAFE : prod('docker push publishes an image to a registry');
+      }
+      if ((s0 === 'buildx' && ['build', 'bake'].includes(s1)) || s0 === 'build') return hasF(a, '--push') || /type=registry/.test(valF(a, '--output', '-o') || '') ? prod(`docker ${s0} --push publishes the image`) : host && !LOCAL_DOCKER.test(host) ? unv(`docker on ${host}, another machine`) : SAFE;
+      if ((s0 === 'compose' && p.includes('push')) || (s0 === 'manifest' && s1 === 'push')) return unv(`docker ${s0} push publishes images`);
+      if (host && !LOCAL_DOCKER.test(host)) return unv(`docker on ${host}: the command runs on another machine`);
+      if (s0 === undefined || DOCKER_SAFE.has(s0) || (s0 === 'compose' && (s1 === undefined || COMPOSE_SAFE.has(s1))) || (s0 === 'buildx' && ['ls', 'create', 'use', 'inspect', 'prune', 'rm', 'stop', 'du', 'version', 'imagetools'].includes(s1))
+        || (s0 === 'image' && ['ls', 'inspect', 'rm', 'prune', 'pull', 'build', 'tag', 'history', 'save', 'load', 'import'].includes(s1)) || (s0 === 'context' && ['ls', 'show', 'inspect'].includes(s1)) || (s0 === 'manifest' && s1 === 'inspect')) return SAFE;
       return null;
     } },
-  { tool: 'Docker', progs: ['docker', 'podman'], src: 'https://docs.docker.com/reference/cli/docker/image/push/ ; https://docs.docker.com/reference/cli/docker/buildx/build/', read: READ,
-    // A push is a publish, not always a deploy (the registry may be a dev one): add a notProduction pattern for it.
-    // compose push and manifest push were not read.
+  { tool: 'GitHub CLI', progs: ['gh'], src: 'https://cli.github.com/manual/gh_pr_merge (and gh_release_create, gh_workflow_run, gh_api)', read: READ2,
     check(a) {
-      const p = posOf(a, ['-t', '--tag', '-f', '--file', '--platform', '--build-arg', '-o', '--output', '--target', '--cache-from', '--cache-to', '--label', '--secret', '-c', '--context', '-H', '--host']);
-      if (p[0] === 'push' || (p[0] === 'image' && p[1] === 'push')) return prod('docker push publishes an image to a registry');
-      if ((p[0] === 'buildx' && p[1] === 'build') || p[0] === 'build') return hasF(a, '--push') || /type=registry/.test(valF(a, '--output', '-o') || '') ? prod('docker build --push publishes the image') : SAFE;
-      if ((p[0] === 'compose' && p.includes('push')) || (p[0] === 'manifest' && p[1] === 'push')) return unv(`docker ${p[0]} push publishes images`);
-      return null;
-    } },
-  { tool: 'GitHub CLI', progs: ['gh'], src: 'https://cli.github.com/manual/gh_pr_merge (and gh_release_create, gh_workflow_run, gh_api)', read: READ,
-    check(a) {
-      const p = posOf(a, ['-R', '--repo', '-X', '--method', '-f', '-F', '--field', '--raw-field', '--input', '-H', '--header', '-t', '--title', '-n', '--notes', '-b', '--body', '-m', '--match-head-commit', '--subject', '--target', '-r', '--ref', '--jq', '-q', '--template']);
+      const p = posOf(a, ['-R', '--repo', '-X', '--method', '-f', '-F', '--field', '--raw-field', '--input', '-H', '--header', '-t', '--title', '-n', '--notes', '-b', '--body', '-m', '--match-head-commit', '--subject', '--target', '-r', '--ref', '--jq', '-q', '--template', '-B', '--base', '--head', '-L', '--limit', '-s', '--state', '-a', '--assignee', '-l', '--label', '--json', '-w', '--workflow', '--branch', '--author', '--search', '-p', '--project', '--milestone', '--reviewer', '--body-file', '-F', '--notes-file', '--job', '--attempt', '-e', '--exit-status', '-i', '--interval']);
       if (p[0] === 'pr' && p[1] === 'merge') return prod('gh pr merge merges into the base branch');
       if (p[0] === 'release' && p[1] === 'create') return hasF(a, '--draft', '-d') ? SAFE : prod('gh release create publishes a release');
       if (p[0] === 'workflow' && p[1] === 'run') return prod('gh workflow run can start any workflow, a deploy among them');
       if (p[0] === 'api') {
         const m = valF(a, '-X', '--method');
         if (m !== undefined) return m.toUpperCase() === 'GET' ? SAFE : prod(`gh api ${m.toUpperCase()} writes to GitHub`);
+        if (p[1] === 'graphql') { // a GraphQL query is sent as a POST but only reads; a mutation writes (verify-g4 N8)
+          const q = valF(a, '-f', '--raw-field', '-F', '--field');
+          const query = a.map((x, k) => (/^(-f|-F|--field|--raw-field)$/.test(x) ? a[k + 1] : /^(-f|-F)query=/.test(x) ? x.slice(2) : /^--(raw-)?field=query=/.test(x) ? x.replace(/^--(raw-)?field=/, '') : null)).filter((x) => x && /^query=/.test(x)).map((x) => x.slice(6)).join(' ');
+          if (query && !/\bmutation\b/.test(query) && !/^@/.test(query)) return SAFE;
+          return q === undefined && !hasF(a, '--input') ? SAFE : prod('gh api graphql with a mutation (or a query file) writes to GitHub');
+        }
         return hasF(a, '-f', '-F', '--field', '--raw-field', '--input') ? prod('gh api with fields sends a POST') : SAFE;
       }
-      if ((p[0] === 'release' && p[1] === 'edit') || (['secret', 'variable'].includes(p[0]) && p[1] === 'set') || (p[0] === 'repo' && p[1] === 'delete')) return unv(`gh ${p[0]} ${p[1]}`);
-      return SAFE;
+      if ((p[0] === 'release' && ['edit', 'delete', 'upload', 'delete-asset'].includes(p[1])) || (['secret', 'variable'].includes(p[0]) && ['set', 'delete', 'remove'].includes(p[1])) || (p[0] === 'repo' && ['delete', 'edit', 'rename', 'archive'].includes(p[1]))) return unv(`gh ${p[0]} ${p[1]}`);
+      if (p[0] === undefined || (Object.hasOwn(GH_SAFE, p[0]) && (GH_SAFE[p[0]] === null || p[1] === undefined || GH_SAFE[p[0]].has(p[1]))) || (['secret', 'variable'].includes(p[0]) && p[1] === 'list')) return SAFE;
+      return null;
     } },
   { tool: 'Supabase CLI', progs: ['supabase'], src: 'https://supabase.com/docs/reference/cli/supabase-db-push', read: READ,
     // The meaning of `db push` changed between versions: v3 pushes to the local database unless --remote; an older CLI
     // pushes to the linked project (assumption). So a bare `db push` counts as production unless --local or --dry-run.
     check(a) {
-      const p = posOf(a, ['--db-url', '--project-ref', '-p', '--password', '--workdir']);
+      const p = posOf(a, ['--db-url', '--project-ref', '-p', '--password', '--workdir', '--schema', '-s', '--file', '-f', '--lang', '--output', '-o']);
       const [s0, s1] = p;
       if (s0 === 'db' && s1 === 'push') return hasF(a, '--dry-run', '--local') ? SAFE : prod('supabase db push reaches the linked project unless --local (older CLIs push there by default)');
       if (s0 === 'db' && s1 === 'reset') return remoteFlag(a) ? prod('supabase db reset on the remote database drops every user schema') : SAFE;
       if (s0 === 'migration' && ['up', 'repair'].includes(s1)) return remoteFlag(a) ? prod(`supabase migration ${s1} on the remote database`) : SAFE;
       if ((s0 === 'functions' && s1 === 'deploy') || (s0 === 'secrets' && ['set', 'unset'].includes(s1)) || (s0 === 'config' && s1 === 'push')) return prod(`supabase ${s0} ${s1} changes the linked project`);
-      return s0 ? SAFE : null;
+      if (s0 === undefined || ['start', 'stop', 'status', 'gen', 'init', 'login', 'logout', 'link', 'unlink', 'inspect', 'test', 'services', 'help', 'completion', 'bootstrap', 'orgs', 'projects', 'snippets', 'sso', 'encryption'].includes(s0) && !(['projects', 'orgs'].includes(s0) && ['create', 'delete'].includes(s1))) return SAFE;
+      if ((s0 === 'db' && ['diff', 'dump', 'lint', 'start', 'pull'].includes(s1)) || (s0 === 'migration' && ['list', 'new', 'squash', 'fetch'].includes(s1)) || (s0 === 'functions' && ['new', 'serve', 'download', 'list'].includes(s1)) || (s0 === 'secrets' && s1 === 'list') || (s0 === 'storage' && s1 === 'ls')) return SAFE;
+      return null;
     } },
   { tool: 'Prisma', progs: ['prisma'], src: 'https://www.prisma.io/docs/orm/reference/prisma-cli-reference', read: READ,
     // the database comes from the Prisma config or the environment, not the command
     check(a) {
-      const [s0, s1] = posOf(a, ['--schema', '--url', '--file']);
+      const [s0, s1] = posOf(a, ['--schema', '--url', '--file', '--name', '--from-url', '--to-url', '--from-schema-datamodel', '--to-schema-datamodel', '--port', '-p', '--browser']);
       if (s0 === 'migrate' && s1 === 'deploy') return prod('prisma migrate deploy applies migrations to the configured database ("primarily used in non-development environments")');
       if ((s0 === 'db' && (s1 === 'push' || s1 === 'execute')) || (s0 === 'migrate' && s1 === 'reset')) return night(`prisma ${s0} ${s1} changes whatever database it is pointed at`);
-      return s0 ? SAFE : null;
+      if (s0 === undefined || ['generate', 'studio', 'format', 'validate', 'init', 'version', 'debug', 'help'].includes(s0) || (s0 === 'migrate' && ['dev', 'status', 'diff'].includes(s1)) || (s0 === 'db' && ['pull', 'seed'].includes(s1))) return SAFE;
+      return null;
     } },
   { tool: 'WP-CLI', progs: ['wp'], src: 'https://make.wordpress.org/cli/handbook/guides/running-commands-remotely/ ; https://make.wordpress.org/cli/handbook/references/config/', read: READ,
+    // Every wp command runs on the local site unless --ssh, --http, an @alias or wp-cli.yml ssh: send it elsewhere
     check(a, env) {
       const ssh = valF(a, '--ssh');
       if (ssh !== undefined) return /^(docker|docker-compose|docker-compose-run|vagrant):/.test(ssh) ? SAFE : prod(`wp --ssh runs on ${ssh || 'a remote site'}`);
@@ -977,36 +1230,85 @@ export const PRODUCTION_TABLE = [
       if (env.wpConfigSsh()) return prod('wp-cli.yml sets ssh:, so every wp command runs on the remote site');
       return SAFE;
     } },
+  { tool: 'Serverless Framework', progs: ['serverless', 'sls'], src: 'https://www.serverless.com/framework/docs/providers/aws/cli-reference/deploy ("The sls deploy command deploys your entire service"; sls is the short name used there) ; /remove ("will remove the deployed service")', read: READ2,
+    check(a) {
+      const s = posOf(a, ['--stage', '-s', '--region', '-r', '--config', '-c', '--function', '-f', '--aws-profile', '--param', '--org', '--app', '--path', '-p', '--data', '-d', '--timestamp', '-t'])[0];
+      if (s === 'deploy') return hasF(a, '--noDeploy', '--no-deploy') ? SAFE : prod('serverless deploy deploys the service');
+      if (s === 'remove' || s === 'rollback') return prod(`serverless ${s} changes the deployed service`);
+      return s === undefined || ['package', 'print', 'info', 'offline', 'logs', 'metrics', 'login', 'logout', 'plugin', 'create', 'doctor', 'help', 'support', 'usage', 'config'].includes(s) || (s === 'invoke' && posOf(a)[1] === 'local') ? SAFE : null;
+    } },
+  { tool: 'Changesets', progs: ['changeset', 'changesets'], src: 'https://github.com/changesets/changesets/blob/main/docs/guide/cli.md ("publishes changes to npm and creates git tags")', read: READ2,
+    check(a) {
+      const s = posOf(a, ['--since', '--tag', '--otp', '--snapshot'])[0];
+      if (s === 'publish') return prod('changeset publish publishes every changed package to npm');
+      return s === undefined || ['add', 'version', 'status', 'init', 'pre', 'tag'].includes(s) ? SAFE : null;
+    } },
+  // Overnight only (not confirmed against each tool's docs): tools that publish or sync to another machine whatever
+  // their words say (verify-g4 N5). By day they get no question.
+  { tool: 'Release and sync tools', progs: ['surge', 'gh-pages', 'semantic-release', 'release-it', 'np', 'rclone', 's3cmd', 'gsutil', 'argocd', 'doctl', 'eas', 'ansible-playbook', 'kamal', 'cap', 'mina'], src: 'unverified (overnight only)', read: READ2,
+    check(a, env) {
+      const p = posOf(a, ['--config', '-c', '-i', '--inventory', '--branch', '--profile', '-o', '--output', '--context', '-l', '--limit', '-e', '--extra-vars']);
+      const help = a.some((x) => ['--help', '-h', '--version', '-v', '-V'].includes(x));
+      if (help) return SAFE;
+      const pr = env.prog;
+      if (['semantic-release', 'release-it', 'np'].includes(pr)) return hasF(a, '--dry-run', '-d', '--preview') ? SAFE : unv(`${pr} publishes a release`);
+      if (pr === 'ansible-playbook') return hasF(a, '--check', '-C', '--syntax-check', '--list-tasks', '--list-hosts', '--list-tags') ? SAFE : unv('ansible-playbook changes the hosts in its inventory');
+      if (pr === 'surge') return ['login', 'logout', 'whoami', 'list', 'help'].includes(p[0]) ? SAFE : unv('surge publishes a folder to a live domain');
+      if (pr === 'gh-pages') return unv('gh-pages pushes a folder to the branch GitHub Pages serves');
+      if (pr === 'rclone') return ['sync', 'copy', 'move', 'delete', 'purge', 'deletefile', 'copyto', 'moveto', 'rmdir', 'rmdirs', 'mkdir', 'bisync', 'dedupe', 'touch', 'rcat', 'copyurl', 'link', 'settier'].includes(p[0]) ? unv(`rclone ${p[0]} changes a remote`) : ['ls', 'lsd', 'lsl', 'lsf', 'lsjson', 'config', 'version', 'check', 'size', 'cat', 'tree', 'about', 'listremotes', 'help'].includes(p[0]) ? SAFE : null;
+      if (pr === 's3cmd') return ['ls', 'la', 'info', 'get', 'du', '--configure'].includes(p[0]) ? SAFE : unv(`s3cmd ${p[0] || ''} changes a bucket`);
+      if (pr === 'gsutil') { const q = p.filter((x) => x !== '-m'); return ['ls', 'cat', 'du', 'stat', 'version', 'help', 'hash'].includes(q[0]) ? SAFE : ['cp', 'rsync', 'mv'].includes(q[0]) && !/^gs:\/\//.test(q[q.length - 1] || '') ? SAFE : unv(`gsutil ${q[0] || ''} changes a bucket`); }
+      if (pr === 'argocd') return ['list', 'get', 'diff', 'history', 'manifests', 'resources', 'logs'].includes(p[1]) || ['version', 'login', 'logout', 'context', 'account'].includes(p[0]) ? SAFE : unv(`argocd ${p.slice(0, 2).join(' ')} changes a cluster`);
+      if (pr === 'doctl') return p.some((w) => /^(list|get|ls)$/.test(w)) || ['auth', 'version', 'account'].includes(p[0]) ? SAFE : unv(`doctl ${p.slice(0, 3).join(' ')} changes a DigitalOcean resource`);
+      if (pr === 'eas') return ['update', 'submit', 'deploy'].includes(p[0].split(':')[0]) ? unv(`eas ${p[0]} publishes to users or stores`) : ['build', 'login', 'logout', 'whoami', 'config', 'diagnostics', 'init', 'project:info', 'build:list', 'build:view'].includes(p[0]) ? SAFE : null;
+      return unv(`${pr} deploys to the servers in its configuration`);
+    } },
 ];
 export const TABLE_PROGS = new Set(PRODUCTION_TABLE.flatMap((r) => r.progs));
 const TABLE_BY_PROG = new Map(PRODUCTION_TABLE.flatMap((r) => r.progs.map((p) => [p, r])));
-// The table's verdict on one command: null, or { cls, why, nightOnly, unverified, row }.
-export function tableVerdict(e, env) {
+// The table's verdict on one command: null (no row), or { cls: 'safe' | 'prod' | 'unknown', why, nightOnly, unverified,
+// row }. `unknown`: the row has no positive knowledge of this sub-command (see the note above the table).
+export function tableVerdict(e, env = {}) {
   const row = TABLE_BY_PROG.get(e.prog);
   if (!row) return null;
-  const v = row.check(e.args, { ...env, prog: e.prog });
-  return v ? { ...v, row } : { cls: 'safe', row };
+  if (e.ps && e.prog === 'sls') return null; // in PowerShell sls is Select-String
+  let scripts;
+  const v = row.check(e.args, { isProdBranch: () => true, wpConfigSsh: () => false, ...env, prog: e.prog,
+    scripts: () => (scripts === undefined ? (scripts = scriptsAt(e.vdir || env.cwd)) : scripts),
+    assign: (k) => { const a = (e.assigns || []).find((x) => x.startsWith(`${k}=`)); return a === undefined ? undefined : a.slice(k.length + 1); } });
+  return v ? { ...v, row } : { cls: 'unknown', row };
 }
 // Source 3, overnight only: a tool the table does not know, with an effect word among its first three words.
 // Left out on purpose: migrate (rails db:migrate, alembic and prisma migrate dev run against the local database), git
 // (its own rule), flags (cargo build --release is not a release), and programs that only read or handle files.
+// A word counts whole or as one of its ":" or "-" parts (mkdocs gh-deploy, hosting:disable); the program name counts
+// by its "-" parts too (npx semantic-release).
 const EFFECT_WORD = /^(deploy|publish|release|promote|rollback|apply|destroy|upload|push)$/;
+const effectIn = (w) => w.split(/[:-]/).some((part) => EFFECT_WORD.test(part));
 const RUNNER_LOCAL = new Set(['run', 'run-script', 'test', 't', 'install', 'i', 'add', 'ci', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'exec', 'x', 'dlx',
   'create', 'init', 'build', 'start', 'dev', 'why', 'ls', 'list', 'outdated', 'audit', 'link', 'pack', 'version', 'view', 'info', 'config', 'cache', 'help']);
 const NO_EFFECT = new Set(['git', 'make', 'just', 'find', 'touch', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'ln', 'chmod', 'chown', 'open', 'code', 'vim', 'vi', 'nano', 'emacs',
   'sed', 'awk', 'tee', 'curl', 'wget', 'http', 'https', 'xh', 'ssh', 'scp', 'rsync', 'sleep', 'kill', 'pkill', 'ps', 'lsof', 'man', 'help', 'claude', 'brctl', 'xargs',
-  'node', 'python', 'python3', 'ruby', 'perl', 'php', 'deno', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd', 'write-output', 'write-host', 'select-string']);
+  'node', 'python', 'python3', 'ruby', 'perl', 'php', 'deno', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd', 'write-output', 'write-host', 'select-string', 'pytest', 'jest', 'vitest', 'mocha', 'tsc', 'eslint', 'prettier']);
 export function effectWord(e) {
-  if (!e.prog || TABLE_PROGS.has(e.prog) || NO_EFFECT.has(e.prog) || SHELL_READERS.has(e.prog) || PS_READERS.has(e.prog) || INTERP.has(e.prog.replace(/[\d.]+$/, ''))) return null;
+  if (!e.prog || TABLE_PROGS.has(e.prog) || NO_EFFECT.has(e.prog) || SHELL_READERS.has(e.prog) || (e.ps && PS_READERS.has(e.prog)) || INTERP.has(e.prog.replace(/[\d.]+$/, ''))) return null;
   if (/\.(sh|py|js|mjs|cjs|ts|rb|php|pl)$/.test(e.prog)) return null; // a script run by name: isDeployScript reads its name
+  if (effectIn(e.prog) && !/^(git|gh)-/.test(e.prog)) return `"${e.prog}", a tool named for publishing that Clockwork has no rule for`;
   const first = e.args.slice(0, 3).filter((x) => !x.startsWith('-'));
   if (RUNNERS.has(e.prog) && RUNNER_LOCAL.has(first[0])) return null;
-  const w = first.find((x) => x.split(':').some((part) => EFFECT_WORD.test(part)));
+  const w = first.find(effectIn);
   return w ? `"${w}" on ${e.prog}, a tool Clockwork has no rule for` : null;
+}
+// By day, a table tool's sub-command the row does not know asks only when its words hold an effect word.
+function unknownEffect(e) {
+  const w = posOf(e.args).slice(0, 3).find(effectIn);
+  return w ? `"${w}" on ${e.prog}, a sub-command Clockwork's table does not know` : null;
 }
 
 const INTERP = new Set(['python', 'node', 'bash', 'sh', 'zsh', 'php', 'ruby', 'perl', 'deno', 'bun', 'tsx', 'ts-node']);
 const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+// Built-in sub-commands of the package managers: such a word is not a package.json script name.
+const RUNNER_BUILTIN = { pnpm: PNPM_SAFE, yarn: YARN_SAFE, bun: S('install', 'i', 'add', 'a', 'remove', 'rm', 'run', 'test', 'x', 'build', 'init', 'create', 'c', 'pm', 'upgrade', 'link', 'unlink', 'outdated', 'update', 'publish', 'patch', 'audit', 'info', 'exec', 'repl', 'why') };
 // A script named for deploying (deploy-theme-ftp.py, deploy_rooms_guarded.py, ./deploy.sh, npm run deploy:prod).
 export function isDeployScript(e) {
   const bn = (w) => path.basename(String(w || ''));
@@ -1014,11 +1316,20 @@ export function isDeployScript(e) {
   if (INTERP.has(bn(e.prog).replace(/[\d.]+$/, ''))) words.push(e.args.find((a) => !a.startsWith('-')));
   if (words.some((w) => w && /deploy/i.test(bn(w)))) return true;
   if (RUNNERS.has(e.prog)) {
-    const a = e.args.filter((x) => !x.startsWith('-'));
-    const name = a[0] === 'run' || a[0] === 'run-script' ? a[1] : e.prog !== 'npm' ? a[0] : null;
+    const name = runnerScript(e);
     if (name && /deploy|release|publish/i.test(name) && !/preview|staging|dev\b/i.test(name)) return true;
   }
   return false;
+}
+// The package.json script a package-manager command runs (npm run x, npm test, pnpm x, yarn x, bun run x), or null.
+function runnerScript(e) {
+  const a = posOf(e.args, ['--prefix', '-C', '--dir', '--cwd', '-w', '--workspace', '--filter', '-F', '--workspace-dir']);
+  if (a[0] === 'run' || a[0] === 'run-script') return a[1] || null;
+  if (e.prog === 'npm') return ['test', 't', 'tst', 'start', 'stop', 'restart'].includes(a[0]) ? ({ t: 'test', tst: 'test' }[a[0]] || a[0]) : null;
+  if (e.prog === 'pnpm' && ['test', 't', 'tst', 'start'].includes(a[0])) return ({ t: 'test', tst: 'test' }[a[0]] || a[0]);
+  if (e.prog === 'yarn' && ['test', 'start'].includes(a[0])) return a[0];
+  if (e.prog === 'bun' && a[0] && (/[/\\]|\.(m?[jt]sx?|c[jt]s)$/.test(a[0]))) return null; // bun <file> runs a file
+  return a[0] && !RUNNER_BUILTIN[e.prog]?.has(a[0]) && !['publish', 'npm', 'workspace', 'workspaces', 'changeset'].includes(a[0]) ? a[0] : null;
 }
 // Overnight only: a script not named for deploying can still upload to a live server (an FTP patch script, a REST
 // push). The script file is read (first 512 KB) and judged by what it does. Returns the reason, or null.
@@ -1164,7 +1475,7 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
 // read from a pipe cannot be checked and is refused), recursive deletes of a folder that holds .claude (rm -rf .,
 // find . -name '*.mjs' -delete, git clean -dx), and inline code (node -e, python -c) that writes a guard path.
 const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
-const GUARD_PATH = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)(/.*)?$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.(claude|codex)$`, CI_FS ? 'i' : '');
+const GUARD_PATH = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)(/.*)?$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.(claude|codex)$|(^|/)\.claude/\.state(/overnight[^/]*)?$`, CI_FS ? 'i' : '');
 const fold = (p) => (CI_FS ? p.toLowerCase() : p);
 const slashes = (p) => p.split(path.sep).join('/').replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
 // The real path of the longest part that exists, plus the rest (a symlinked folder resolves to its target).
@@ -1636,14 +1947,178 @@ const isErrexit = (e) => e.prog === 'set' && (e.args.some((a) => /^-[A-Za-z]*e[A
 const AFTER_STOP_PROGS = new Set(['date', 'echo', 'printf', 'true', ':', 'pwd', 'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'test', '[', '[[', 'cd', 'pushd', 'popd', 'sleep',
   'export', 'set', 'unset', 'stat', 'diff', 'jq', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'readlink', 'which', 'type', 'mkdir']);
 const AFTER_STOP_GIT = new Set([...PURE_GIT_LIST(), 'add', 'commit', 'fetch', 'branch', 'worktree', 'stash']);
-function afterStopOK(e, g) {
+// Writes after the stop: only to the handover (HANDOVER-*.md), the ledger and the null device (verify-g4 N13).
+const AFTER_STOP_FILE = /(^|[\\/])(HANDOVER[^\\/]*\.md|[^\\/]*LEDGER[^\\/]*\.md)$|^\/dev\/(null|stdout|stderr)$|^&?\d$/i;
+function afterStopOK(e, g, ctx = {}) {
+  if ((e.redirs || []).some((r) => WRITE_REDIR.test(r.op) && !AFTER_STOP_FILE.test(r.target || ''))) return false;
   if (AFTER_STOP_PROGS.has(e.prog)) return true;
   if (g) return AFTER_STOP_GIT.has(g.sub) && !(g.sub === 'stash' && g.rest[0] !== 'list') && !(g.sub === 'worktree' && g.rest[0] !== 'list') && !(g.sub === 'branch' && g.rest.some((x) => !x.startsWith('-')));
   if (INTERP.has(e.prog.replace(/[\d.]+$/, ''))) {
     const script = e.args.find((a) => !a.startsWith('-')) || '';
-    return /(^|[\\/])(registry\.mjs|clockwork-doctor\.mjs)$/.test(script);
+    if (!/(^|[\\/])(registry\.mjs|clockwork-doctor\.mjs)$/.test(script)) return false;
+    // the kit's own copy only: $CLOCKWORK_TOOLS/…, or a path that resolves into the project's .claude/tools or hooks
+    if (/^\$\{?CLOCKWORK_TOOLS\}?[\\/]/.test(script)) return true;
+    if (/[$`]/.test(script)) return false;
+    const root = ctx.projectDir || ctx.cwd || process.cwd();
+    const abs = realp(path.resolve(e.vdir || ctx.cwd || process.cwd(), script));
+    return [path.join(root, '.claude', 'tools'), path.join(root, '.claude', 'hooks'), path.join(resolveRoot(root) || root, '.claude', 'tools'), path.join(resolveRoot(root) || root, '.claude', 'hooks')].some((d) => path.dirname(abs) === realp(d));
   }
   return false;
+}
+
+// ---------------------------------------------------------------- scripts run by name (verify-g4 N6)
+// What `npm run x`, `pnpm x`, `make t`, `bash f.sh`, `./f.sh` run: the package.json script (with its pre/post scripts),
+// the make target's recipe (with its prerequisites), the shell file. Read overnight only; null when the command runs no
+// such script. When it cannot be read, a name that says it may deploy is refused instead (RISKY_NAME).
+const SCRIPT_DEPTH = 3;
+const RISKY_NAME = /deploy|publish|release|promote|rollback|apply|destroy|upload|push|prod|ship|live/i;
+function runnerDir(e, ctx) { const v = valF(e.args, '--prefix', '-C', '--dir', '--cwd'); const d = e.vdir || ctx.cwd; return v ? path.resolve(d, v) : d; }
+function makeBodies(e, ctx) {
+  const a = e.args; let dir = e.vdir || ctx.cwd, file = null; const targets = [];
+  for (let k = 0; k < a.length; k++) {
+    const x = a[k];
+    if (x === '-C' || x === '--directory') { dir = path.resolve(dir, a[++k] || '.'); continue; }
+    if (/^-C./.test(x)) { dir = path.resolve(dir, x.slice(2)); continue; }
+    if (x.startsWith('--directory=')) { dir = path.resolve(dir, x.slice(12)); continue; }
+    if (x === '-f' || x === '--file' || x === '--makefile') { file = a[++k]; continue; }
+    if (/^--(file|makefile)=/.test(x)) { file = x.slice(x.indexOf('=') + 1); continue; }
+    if ((x === '-j' || x === '-l') && /^\d+$/.test(a[k + 1] || '')) { k++; continue; }
+    if (x === '-I' || x === '-W' || x === '-o') { k++; continue; }
+    if (x.startsWith('-') || x.includes('=')) continue;
+    targets.push(x);
+  }
+  const mf = file ? path.resolve(dir, file) : ['GNUmakefile', 'makefile', 'Makefile'].map((n) => path.join(dir, n)).find((p) => offloadState(p) !== 'missing');
+  const label = `make ${targets.join(' ')}`.trim();
+  const name = targets.join(' ') || 'the default target';
+  if (!mf) return null; // no Makefile: make itself fails
+  const text = readSmall(mf);
+  if (!text) return { label, name, bodies: [], unreadable: `${mf} could not be read` };
+  const lines = text.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+  const vars = {}, rules = new Map(); let cur = null, first = null;
+  for (const ln of lines) {
+    if (/^\t/.test(ln)) { if (cur) for (const t of cur) rules.get(t).recipe.push(ln.slice(1)); continue; }
+    if (/^\s*(#|$)/.test(ln)) continue;
+    const v = /^(?:export\s+|override\s+)?([A-Za-z_][\w.]*)\s*(?::{1,3}=|\?=|\+=|!=|=)\s*(.*)$/.exec(ln);
+    if (v) { vars[v[1]] = (/\+=/.test(ln) && vars[v[1]] ? `${vars[v[1]]} ` : '') + v[2]; cur = null; continue; }
+    const m = /^([^:#=\t][^:#=]*?)\s*::?(?!=)\s*([^;#]*)(?:;(.*))?$/.exec(ln);
+    if (!m) { cur = null; continue; }
+    cur = m[1].trim().split(/\s+/);
+    for (const t of cur) {
+      if (!rules.has(t)) rules.set(t, { pre: [], recipe: [] });
+      const r0 = rules.get(t);
+      r0.pre.push(...m[2].trim().split(/\s+/).filter(Boolean));
+      if (m[3] && m[3].trim()) r0.recipe.push(m[3].trim());
+      if (!first && !t.startsWith('.') && !t.includes('%')) first = t;
+    }
+  }
+  const expand = (s, t, depth = 0) => s.replace(/\$\$/g, '\u0001').replace(/\$[({]shell ([^)}]*)[)}]/g, '$($1)')
+    .replace(/\$[({]([A-Za-z_][\w.]*)[)}]/g, (m0, n) => (n === 'MAKE' ? 'make' : vars[n] !== undefined && depth < 4 ? expand(vars[n], t, depth + 1) : `\${${n}}`))
+    .replace(/\$@/g, t).replace(/\u0001/g, '$');
+  const bodies = [], seen = new Set();
+  const visit = (t, d) => {
+    if (seen.has(t) || d > 8 || !rules.has(t)) return;
+    seen.add(t);
+    const r0 = rules.get(t);
+    for (const p of r0.pre) visit(p, d + 1);
+    for (const ln of r0.recipe) bodies.push({ text: expand(ln.replace(/^[@+-]+/, ''), t), cwd: dir, bid: `${mf}#${t}#${bodies.length}` });
+  };
+  for (const t of targets.length ? targets : [first].filter(Boolean)) visit(t, 0);
+  return { label, name, bodies };
+}
+const SHELL_FILE = /\.(sh|bash|zsh|ksh)$/i;
+export function scriptBodies(e, ctx) {
+  if (RUNNERS.has(e.prog)) {
+    const name = runnerScript(e);
+    if (!name) return null;
+    const dir = runnerDir(e, ctx);
+    const label = `${e.prog} run ${name}`;
+    if (e.args.some((x) => /^(-w|--workspace|--workspaces|-ws|--filter|-F|-r|--recursive)(=|$)/.test(x))) return { label, name, bodies: [], unreadable: 'it runs the script in other workspace packages' };
+    const sc = scriptsAt(dir);
+    if (sc === null) return { label, name, bodies: [], unreadable: `${path.join(dir, 'package.json')} could not be read` };
+    if (!Object.hasOwn(sc, name)) return null; // not a script: a bin (pnpm x) or an error (npm run x)
+    return { label, name, bodies: [`pre${name}`, name, `post${name}`].filter((n) => typeof sc[n] === 'string').map((n) => ({ text: sc[n], cwd: dir, bid: `${dir}#${n}` })) };
+  }
+  if (e.prog === 'make' || e.prog === 'gmake') return makeBodies(e, ctx);
+  let file = null;
+  if (SHELLS.has(e.prog) || e.prog === 'source' || e.prog === '.') file = e.args.find((a) => !a.startsWith('-') && !a.startsWith('+'));
+  else if (e.raw && /[\\/]/.test(e.raw) && !/(^|[\\/])node_modules[\\/]/.test(e.raw)) file = e.raw;
+  else if (e.raw && SHELL_FILE.test(e.raw)) file = e.raw;
+  if (!file) return null;
+  if (/[$`]/.test(file)) return { label: `${e.prog} ${file}`, name: file, bodies: [], unreadable: 'its file is named by a variable' };
+  const p = path.resolve(e.vdir || ctx.cwd, file.startsWith('~') ? path.join(os.homedir(), file.slice(1)) : file);
+  const label = SHELLS.has(e.prog) ? `${e.prog} ${file}` : file;
+  const text = readSmall(p);
+  if (text === null) return null; // not there: the command fails on its own
+  if (text === false) return { label, name: file, bodies: [], unreadable: `${p} could not be read` };
+  const shebang = /^#!\s*(\S+)(?:\s+(\S+))?/.exec(text);
+  const interp = shebang ? progName(/(^|\/)env$/.test(shebang[1]) ? shebang[2] || '' : shebang[1]) : '';
+  if (!SHELLS.has(e.prog) && !['source', '.'].includes(e.prog) && !(SHELLS.has(interp) || (!shebang && SHELL_FILE.test(file)))) return null; // a python/node file run by name
+  return { label, name: file, bodies: [{ text, cwd: e.vdir || ctx.cwd, bid: p }] };
+}
+function viaScript(e, ctx) {
+  const depth = ctx.scriptDepth || 0;
+  const sb = scriptBodies(e, ctx);
+  if (!sb) return null;
+  const risky = RISKY_NAME.test(sb.name) && !/preview|staging|dev\b/i.test(sb.name);
+  if (sb.unreadable) return risky ? { why: `${sb.label}: ${sb.unreadable}, and its name says it may deploy`, rule: `${sb.label}: ${sb.unreadable}` } : null;
+  if (depth >= SCRIPT_DEPTH && sb.bodies.length) return { why: `${sb.label} runs scripts nested more than ${SCRIPT_DEPTH} deep, which were not read`, rule: `${sb.label}: nested past ${SCRIPT_DEPTH}` };
+  for (const b of sb.bodies) {
+    if (ctx.seen && ctx.seen.has(b.bid)) continue;
+    const sub = evaluate(b.text, { ...ctx, cwd: b.cwd, scriptDepth: depth + 1, seen: new Set([...(ctx.seen || []), b.bid]) });
+    const d = sub.findings.find((f) => f.deny);
+    if (d) {
+      const shown = b.text.replace(/\s+/g, ' ').trim();
+      const rule = sub.rules.find((x) => !/^cleared|a preview, dry run or read$/.test(x)) || d.deny;
+      return { why: R.viaScript(sb.label, `"${shown.length > 120 ? `${shown.slice(0, 117)}…` : shown}"`), rule: `${sb.label} -> ${rule.slice(0, 200)}` };
+    }
+  }
+  return null;
+}
+// RAILS_ENV=production rails db:migrate, php artisan migrate --force: a migration with production named (overnight).
+const PROD_ENV = /^(RAILS_ENV|RACK_ENV|APP_ENV|NODE_ENV|MIX_ENV|FLASK_ENV|DJANGO_ENV|DJANGO_SETTINGS_MODULE|ENVIRONMENT|STAGE|ENV)=.*\b(production|prod|live)\b/i;
+function prodEnvMigrate(e) {
+  if ((e.assigns || []).some((a) => PROD_ENV.test(a)) && [e.prog, ...e.args].some((x) => /migrat|db:|deploy|seed|release/i.test(x))) return 'a database or deploy command with the environment set to production';
+  if (e.prog === 'php' && e.args[0] === 'artisan' && /^migrate/.test(e.args[1] || '') && e.args.includes('--force')) return 'php artisan migrate --force (--force is how Laravel runs migrations in production)';
+  return null;
+}
+// Overnight: a kill of the launcher's helpers (the heartbeat that writes the stop file, caffeinate / systemd-inhibit).
+// Their pids are in .claude/.state/overnight.lock; their names and command lines are known.
+const HELPER_TEXT = /_heartbeat|overnight\.sh|overnight-launch|overnight\.lock|caffeinate|systemd-inhibit/i;
+function killsNightHelper(e, ctx, command) {
+  if (!['kill', 'pkill', 'killall', 'stop-process', 'spps', 'taskkill'].includes(e.prog)) return null;
+  const args = e.args, dyn = (e.argw || []).some((w) => w.dyn);
+  let pids = [];
+  try { const t = fs.readFileSync(path.join(ctx.stateDir || stateDir(ctx.cwd), 'overnight.lock'), 'utf8'); pids = [...t.matchAll(/^(?:pid|caffeinate_pid|inhibit_pid)=(\d+)$/gm)].map((m) => m[1]); } catch { /* no lock */ }
+  if (dyn && HELPER_TEXT.test(command)) return 'the overnight heartbeat or caffeinate (a pid found by name)';
+  if (e.prog === 'kill' || e.prog === 'stop-process' || e.prog === 'spps' || e.prog === 'taskkill') {
+    const targets = []; let opts = true;
+    for (let k = 0; k < args.length; k++) {
+      const x = args[k];
+      if (opts && x === '--') { opts = false; continue; }
+      if (opts && ['-s', '-n', '--signal', '-Signal', '-Id', '/PID', '/pid'].includes(x)) { if (!['-Id', '/PID', '/pid'].includes(x)) k++; continue; }
+      if (opts && k === 0 && x.startsWith('-')) continue; // the signal (kill -9, kill -TERM)
+      if (/^-?\d+$/.test(x)) targets.push(x);
+    }
+    if (targets.includes('-1') || targets.includes('0')) return 'every process you own (kill -1 or 0), the overnight heartbeat among them';
+    const hit = targets.find((n) => pids.includes(n));
+    return hit ? `process ${hit}, the overnight heartbeat or caffeinate (.claude/.state/overnight.lock)` : null;
+  }
+  const full = args.some((x) => x === '-f' || x === '--full' || (e.prog === 'pkill' && /^-[a-z]*f[a-z]*$/.test(x)));
+  const vf = new Set(['-u', '-U', '-g', '-G', '-P', '-s', '-t', '--signal', '-F', '--pidfile', '-o', '--older-than', '-y', '--younger-than']);
+  const pats = [];
+  for (let k = 0; k < args.length; k++) { if (vf.has(args[k])) { k++; continue; } if (!args[k].startsWith('-')) pats.push(args[k]); }
+  const samples = full ? ['bash /x/.claude/tools/overnight.sh --_heartbeat --_pid 1 --_stop 1 --_log /x/.claude/.state/overnight.log', 'caffeinate -i -s -w 1', 'systemd-inhibit --what=idle:sleep'] : ['bash', 'caffeinate', 'systemd-inhibit', 'overnight.sh'];
+  for (const p of pats) {
+    let re;
+    try { re = e.prog === 'killall' ? new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) : new RegExp(p); } catch { re = null; }
+    if (!re ? HELPER_TEXT.test(p) : samples.some((x) => re.test(x))) return `the processes "${p}" matches, the overnight heartbeat or caffeinate among them`;
+  }
+  return null;
+}
+// git worktree remove --force <path>: a worktree gone with its uncommitted work, without cleanup's checks (N20).
+function worktreeForce(e, g, ctx) {
+  if (g && g.sub === 'worktree' && g.rest[0] === 'remove' && g.rest.some((x) => x === '-f' || x === '--force' || /^-[a-z]*f[a-z]*$/.test(x))) return cmdText(e, g);
+  return null;
 }
 
 export function evaluate(command, ctx) {
@@ -1679,6 +2154,7 @@ export function evaluate(command, ctx) {
   };
   let wpSsh; // wp-cli.yml / wp-cli.local.yml with an ssh: key (read once, only for a wp command)
   const env = (e) => ({
+    cwd: ctx.cwd,
     isProdBranch: (b) => prodBranchSet(e.vdir || ctx.cwd, ctx).has(b),
     wpConfigSsh: () => {
       if (wpSsh === undefined) {
@@ -1705,7 +2181,7 @@ export function evaluate(command, ctx) {
       return;
     }
     const g = e.prog === 'git' ? parseGit(e.args) : null;
-    if (ctx.overnight && ctx.stopped && !afterStopOK(e, g)) findings.push({ deny: R.stopped(cmdText(e, g)) });
+    if (ctx.overnight && ctx.stopped && !afterStopOK(e, g, ctx)) findings.push({ deny: R.stopped(cmdText(e, g)) });
     if (g && g.sub === 'push') e.push = pushInfo(g, effectiveDir(e, g, ctx), ctx);
     if (g) findings.push(...checkGit(e, g, ctx));
     const text = cmdText(e, g);
@@ -1719,7 +2195,16 @@ export function evaluate(command, ctx) {
       if (t && t.cls === 'prod') {
         if (t.nightOnly) nightOnly = `${t.row.tool}: ${t.why}`; else certain = `${t.row.tool}: ${t.why}`;
         rules.push(`built-in table, ${t.row.tool}${t.nightOnly ? ' (overnight only)' : ''}: ${t.why}. Source: ${t.row.src}, read ${t.row.read}`);
+      } else if (t && t.cls === 'unknown') {
+        // verify-g4 N1: a table tool's sub-command the row does not know is not cleared. Overnight it is refused; by
+        // day it asks only when its words hold an effect word.
+        const what = `"${[e.prog, ...posOf(e.args).slice(0, 2)].join(' ')}" is not a sub-command Clockwork's table knows as a read, preview or dry run`;
+        const w = unknownEffect(e);
+        if (ctx.overnight) nightOnly = `${t.row.tool}: ${what}`;
+        else if (w) certain = `${t.row.tool}: ${w}`;
+        rules.push(`built-in table, ${t.row.tool}: ${what} (overnight: refused; by day: ${w ? 'asked, effect word' : 'no question'})`);
       } else if (t) rules.push(`built-in table, ${t.row.tool}: a preview, dry run or read`);
+      if (t && e.viaXargs && ctx.overnight && !certain && !nightOnly) { nightOnly = `${e.prog} takes more arguments from a pipe (xargs), which cannot be read`; rules.push(`xargs (overnight only): ${nightOnly}`); }
       const pat = L().prod.find((re) => re.test(text));
       if (pat && !certain) { certain = `matches clockwork.json productionPatterns or commands.productionDeploy`; rules.push(`clockwork.json: ${pat.source.slice(4, -1)}`); }
       if (e.push && e.push.targetsMain && !certain) { certain = e.push.why; rules.push(`git: ${e.push.why}`); }
@@ -1727,6 +2212,16 @@ export function evaluate(command, ctx) {
       if (!certain && !nightOnly && ctx.overnight) {
         const w = (!t && effectWord(e)) || (isDeployScript(e) ? 'a script named for deploying' : null);
         if (w) { nightOnly = w; rules.push(`effect word (overnight only): ${w}`); }
+      }
+      if (!certain && !nightOnly && ctx.overnight) {
+        const m = prodEnvMigrate(e);
+        if (m) { nightOnly = m; rules.push(`production environment (overnight only): ${m}`); }
+      }
+      // verify-g4 N6: npm run <x>, make <target>, bash <file>, ./file.sh run what is written elsewhere. Overnight that
+      // text is read (one level, then recursively up to SCRIPT_DEPTH) and judged by the same rules.
+      if (!certain && !nightOnly && ctx.overnight && !(!TABLE_PROGS.has(e.prog) && (directUpload(e) || uploadingScript(e, ctx.cwd)))) { // an upload sign is reported below, by name
+        const v = viaScript(e, ctx);
+        if (v) { nightOnly = v.why; rules.push(`script (overnight only): ${v.rule}`); }
       }
     }
     const merge = !!g && g.sub === 'merge' && !g.rest.some((w) => ['--abort', '--quit', '--continue'].includes(w));
@@ -1746,6 +2241,11 @@ export function evaluate(command, ctx) {
     if (INTERP.has(e.prog.replace(/[\d.]+$/, '')) && /(^|[\\/])cleanup\.mjs$/.test(e.args.find((a) => !a.startsWith('-')) || '') && e.args.includes('--apply')) {
       findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text)}` } : { ask: R.cleanup(text) });
     }
+    // Fix 10b follow-up (verify-g4 N12): the night's own stop clock and caffeinate are not the night's to end
+    const kp = ctx.overnight && killsNightHelper(e, ctx, command);
+    if (kp) findings.push({ deny: R.selfKill(kp) });
+    const wf = worktreeForce(e, g, ctx);
+    if (wf) findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.worktreeForce(wf)}` } : { ask: R.worktreeForce(wf) });
     const gf = ctx.overnight && guardFileWrite(e, ctx.cwd, ctx, k, res, taint);
     if (gf) findings.push({ deny: R.guardFile(gf) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it
@@ -1860,6 +2360,37 @@ export function ctxFromConfig(cfg, base) {
   };
 }
 
+// The overnight preflight (verify-g4 N6): every package.json script, make target and shell file in the project that
+// deploys, by its name or by what it runs, with whether the guard refuses it overnight. { blocked: [cmd], open: [cmd] }.
+export function deployScriptReport(root, cfg = {}) {
+  const day = ctxFromConfig(cfg, { cwd: root, projectDir: root, overnight: false });
+  const nightCtx = ctxFromConfig(cfg, { cwd: root, projectDir: root, overnight: true });
+  const cands = new Set();
+  const dirs = [...new Set([root, path.resolve(root, typeof cfg.siteDir === 'string' ? cfg.siteDir : '.')])];
+  for (const dir of dirs) {
+    const pre = dir === root ? '' : `cd ${JSON.stringify(path.relative(root, dir))} && `;
+    const sc = scriptsAt(dir) || {};
+    for (const [n, body] of Object.entries(sc)) if (typeof body === 'string') cands.add({ cmd: `${pre}npm run ${n}`, name: n, body, dir });
+    const mf = ['GNUmakefile', 'makefile', 'Makefile'].map((x) => path.join(dir, x)).find((p) => offloadState(p) === 'local');
+    if (mf) for (const m of (readSmall(mf) || '').matchAll(/^([A-Za-z0-9][\w.-]*)\s*::?(?!=)/gm)) cands.add({ cmd: `${pre}make ${m[1]}`, name: m[1], dir });
+    for (const sub of ['.', 'scripts', 'bin', 'deploy']) {
+      let es = []; try { es = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }); } catch { continue; }
+      for (const x of es) if (x.isFile() && SHELL_FILE.test(x.name)) { const rel = sub === '.' ? x.name : `${sub}/${x.name}`; cands.add({ cmd: `${pre}bash ${rel}`, name: x.name, dir }); }
+    }
+  }
+  const blocked = [], open = [];
+  const dayAsk = (t, dir) => evaluate(t, { ...day, cwd: dir }).findings.some((f) => f.ask || f.deny);
+  for (const c of cands) {
+    const bodies = c.body !== undefined ? [c.body] : (scriptBodies(flatOne(c.cmd.replace(/^cd "[^"]*" && /, ''), c.dir), { cwd: c.dir }) || { bodies: [] }).bodies.map((b) => b.text);
+    const viaRule = () => evaluate(c.cmd, nightCtx).rules.some((x) => /^script \(overnight only\)/.test(x));
+    const deploys = (RISKY_NAME.test(c.name) && !/preview|staging|dev\b|test|lint|build/i.test(c.name)) || bodies.some((t) => dayAsk(t, c.dir)) || viaRule();
+    if (!deploys) continue;
+    (evaluate(c.cmd, nightCtx).findings.some((f) => f.deny) ? blocked : open).push(c.cmd);
+  }
+  return { blocked, open };
+}
+function flatOne(text, cwd) { const res = []; flatten(parseShell(text), { cwd }, res, { vdir: null, values: [] }, 0); return res[0] || { prog: '', args: [] }; }
+
 // ---------------------------------------------------------------- main
 function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? process.stderr : process.stdout).write(text); } }
 
@@ -1912,18 +2443,52 @@ function stateDir(cwd) {
 // to .claude/.state/overnight-limits.json at launch. Each allowed launch adds one to overnight-launches. Counts the
 // night session's own Agent and Workflow calls; agents a workflow starts inside itself are not counted (unsure whether
 // they reach this hook). By day: nothing.
+// The stop time has passed: the heartbeat's stop file exists, or (verify-g4 N12: the heartbeat can be killed) the clock
+// is past overnight-limits.json stopEpoch, which overnight.sh writes at launch. Unreadable state counts as stopped.
+export function nightStopped(dir, now = Date.now()) {
+  try {
+    if (fs.existsSync(path.join(dir, 'overnight-stop'))) return true;
+    let lim = null;
+    try { lim = JSON.parse(fs.readFileSync(path.join(dir, 'overnight-limits.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') return true; }
+    return !!lim && Number.isFinite(Number(lim.stopEpoch)) && Number(lim.stopEpoch) > 0 && now / 1000 >= Number(lim.stopEpoch);
+  } catch { return true; }
+}
+// The kit's own workflows take args.maxAgents, the most agents the run starts; a launch of one counts that many
+// (verify-g4 N11). Any other workflow counts as 1: what it starts cannot be read from the call.
+const KIT_WORKFLOWS = new Set(['build-slices', 'verify-change', 'intake']);
+export function launchCost(input) {
+  if (input.tool_name !== 'Workflow') return 1;
+  const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const name = String(ti.name || (ti.scriptPath ? path.basename(String(ti.scriptPath)).replace(/\.[cm]?js$/, '') : '')).replace(/^clockwork-sessions:/, '');
+  const ma = Number(ti.args && typeof ti.args === 'object' ? ti.args.maxAgents : NaN);
+  return KIT_WORKFLOWS.has(name) && Number.isInteger(ma) && ma > 0 ? ma : 1;
+}
 function overnightLaunch(input) {
   if (process.env.OVERNIGHT !== '1') process.exit(0);
   const dir = stateDir(input.cwd || process.cwd());
-  if (fs.existsSync(path.join(dir, 'overnight-stop'))) emit('deny', R.stoppedLaunch());
+  if (nightStopped(dir)) emit('deny', R.stoppedLaunch());
   let cap;
   try { cap = JSON.parse(fs.readFileSync(path.join(dir, 'overnight-limits.json'), 'utf8')).launchCap; } catch { cap = undefined; }
   if (!Number.isInteger(cap) || cap < 0) emit('deny', `Blocked during an overnight run: ${path.join(dir, 'overnight-limits.json')} is missing or has no launchCap, so the night's launch cap cannot be checked. overnight.sh writes it at launch; start the night with it.`);
   const countFile = path.join(dir, 'overnight-launches');
+  const cost = launchCost(input);
+  // One launch at a time (verify-g4 N14: parallel launches over-counted past the cap): a lock folder, 3 s at most.
+  const lock = path.join(dir, 'overnight-launches.lock');
+  let held = false;
+  for (const end = Date.now() + 3000; Date.now() < end;) {
+    try { fs.mkdirSync(lock); held = true; break; } catch (e) {
+      if (e.code !== 'EEXIST') break;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.rmdirSync(lock); continue; } } catch { /* gone */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  if (!held) emit('deny', 'Blocked during an overnight run: the launch counter is busy (another launch holds .claude/.state/overnight-launches.lock), so this launch could not be counted. Try again in a moment.');
+  const release = () => { try { fs.rmdirSync(lock); } catch { /* gone */ } };
   let n = 0;
   try { n = parseInt(fs.readFileSync(countFile, 'utf8'), 10) || 0; } catch { n = 0; }
-  if (n >= cap) emit('deny', R.launchCap(cap, n));
-  try { fs.writeFileSync(countFile, `${n + 1}\n`); } catch (e) { emit('deny', `Blocked during an overnight run: could not count this launch (${e.code || e.message}), so the launch cap cannot hold.`); }
+  if (n + cost > cap) { release(); emit('deny', R.launchCap(cap, n, cost)); }
+  try { fs.writeFileSync(countFile, `${n + cost}\n`); } catch (e) { release(); emit('deny', `Blocked during an overnight run: could not count this launch (${e.code || e.message}), so the launch cap cannot hold.`); }
+  release();
   process.exit(0);
 }
 
@@ -1965,7 +2530,7 @@ async function main() {
     overnight: process.env.OVERNIGHT === '1',
     powershell,
   };
-  if (ctx.overnight) { try { ctx.stopped = fs.existsSync(path.join(stateDir(cwd), 'overnight-stop')); } catch { ctx.stopped = true; } }
+  if (ctx.overnight) { ctx.stateDir = stateDir(cwd); ctx.stopped = nightStopped(ctx.stateDir); }
   // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
   let cfg;
   try { cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
