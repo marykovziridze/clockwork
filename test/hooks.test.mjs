@@ -1187,7 +1187,10 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     assert.equal(bash('node scripts/deploy-preview.mjs', root, off).code, 2, 'unread config: no command counts as the preview, so a deploy-named one is denied');
     assert.equal(bash('pnpm ship', root, night).code, 2, 'control: the project pattern denies when the file is read');
     const ship = bash('pnpm ship', root, off);
-    assert.equal(ship.code, 0, 'the file was not read, so its own pattern cannot match');
+    // the project pattern cannot match an unread file; the script itself is still read (verify-g4 N6), so a script named
+    // ship is refused all the same
+    assert.equal(ship.code, 2);
+    assert.doesNotMatch(ship.json.hookSpecificOutput.permissionDecisionReason, /productionPatterns/);
     assert.match(ship.json.systemMessage, /productionPatterns and commands\.productionDeploy were NOT matched/);
   });
   test('guard-bash overnight: a script iCloud has offloaded is denied with the download command, never read; in the day it is not read at all', () => {
@@ -1225,11 +1228,12 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
 });
 
 // WHY.md names guard-bash's limits; this keeps the text and the behaviour in step (a verifier found the caveat dropped).
-test('WHY.md states that a script run by name is not read (only `bash up.sh` is), stays within 12,288 bytes, and the hook behaves that way', () => {
+test('WHY.md states which scripts are read overnight (shell, package.json, make; python/node for upload signs), stays within 12,288 bytes, and the hook behaves that way', () => {
   const why = fs.readFileSync(path.join(KIT, '..', 'WHY.md'), 'utf8');
   assert.ok(Buffer.byteLength(why) <= 12288, `WHY.md is ${Buffer.byteLength(why)} bytes`);
-  assert.match(why, /reads a script only if an interpreter runs it \(`bash up\.sh`, not `\.\/up\.sh`\)/);
+  assert.match(why, /reads shell, package\.json and make scripts overnight only, python or node ones only for upload signs/);
   const root = mk('up'); fs.writeFileSync(path.join(root, 'up.sh'), '#!/bin/sh\ncurl -T theme.zip ftp://example.com/www/\n', { mode: 0o755 });
   assert.match(verdict('bash up.sh', ctxFor(root, true)).reason, /up\.sh contains a curl upload/);
-  assert.equal(verdict('./up.sh', ctxFor(root, true)).kind, 'allow', 'run by name: not read (the documented limit)');
+  assert.equal(verdict('./up.sh', ctxFor(root, true)).kind, 'deny', 'run by name: read overnight too (verify-g4 N6)');
+  assert.equal(verdict('./up.sh', ctxFor(root, false)).kind, 'allow', 'by day a script is not read');
 });

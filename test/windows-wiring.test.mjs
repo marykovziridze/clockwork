@@ -109,10 +109,12 @@ test('A-1 SIMULATED: overnight, PowerShell production commands and guard-file wr
   // A command whose text the guard cannot read at all (base64) is denied day and night; Invoke-Expression of a variable
   // and Start-Process of git hide the command: asked by day, denied overnight.
   assert.equal(ps('powershell -EncodedCommand ZwBpAHQAIABhAGQAZAAgAC0AQQA=', root).kind, 'deny');
-  for (const c of ['Invoke-Expression $cmd', 'iex $c', 'Start-Process git -ArgumentList "add","-A"', 'Invoke-Command -ScriptBlock ([scriptblock]::Create($s))']) {
+  for (const c of ['Invoke-Expression $cmd', 'iex $c', 'Start-Process pwsh -ArgumentList $a', 'Invoke-Command -ScriptBlock ([scriptblock]::Create($s))']) {
     assert.equal(ps(c, root).kind, 'ask', c);
     assert.equal(ps(c, root, N).kind, 'deny', `${c} overnight`);
   }
+  // verify-g4: Start-Process of a written-out program and arguments is read as that command (git add -A: the sweep rule)
+  assert.equal(ps('Start-Process git -ArgumentList "add","-A"', root).kind, 'deny');
 });
 
 test('A-12 SIMULATED: guard-edit judges a NotebookEdit (notebook_path) like an Edit', () => {

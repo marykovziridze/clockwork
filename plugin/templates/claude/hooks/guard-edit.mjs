@@ -79,7 +79,7 @@ const warn = (msg) => (process.env.OVERNIGHT === '1'
 // .claude/clockwork.json, .codex/hooks.json. Resolved, not spelled: a symlinked folder is followed (real path of the
 // part that exists), and letter case is ignored where the disk ignores it (macOS, Windows: .claude/HOOKS is the folder).
 const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
-const GUARD_FILE = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)/.+$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$`, CI_FS ? 'i' : '');
+const GUARD_FILE = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)/.+$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.claude/\.state/overnight[^/]*$`, CI_FS ? 'i' : '');
 function realish(abs) {
   const tail = [];
   for (let head = abs; ;) {
@@ -285,6 +285,16 @@ export const isVerifierAgent = (t) => /^(?:clockwork-sessions:)?verifier$/.test(
 // the subagent or in-process teammate the hook fires in"; agent_type is "Present when the session uses --agent or the
 // hook fires inside a subagent"). unsure: the page does not say outright that a --agent main session has no agent_id.
 export const subagentOf = (input) => (input && typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '');
+// The stop time has passed (same rule as guard-bash nightStopped): the stop file, or the clock past stopEpoch.
+const AFTER_STOP_EDIT = /^(HANDOVER[^/\\]*\.md|[^/\\]*LEDGER[^/\\]*\.md)$/i;
+export function nightStopped(dir, now = Date.now()) {
+  try {
+    if (fs.existsSync(path.join(dir, 'overnight-stop'))) return true;
+    let lim = null;
+    try { lim = JSON.parse(fs.readFileSync(path.join(dir, 'overnight-limits.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') return true; }
+    return !!lim && Number(lim.stopEpoch) > 0 && now / 1000 >= Number(lim.stopEpoch);
+  } catch { return true; }
+}
 async function main() {
   if (process.stdin.isTTY) process.exit(0);
   const got = await readStdin();
@@ -330,6 +340,12 @@ async function main() {
   } catch (e) { return warn(`internal error (${e && e.message})`); }
   if (broken && overnight) return deny(`Blocked during an overnight run: ${broken}, so this project's rules cannot be read and no edit can be cleared. Overnight nobody can fix it, so every edit is blocked. Stop the run; the user fixes the file and starts the night again.`);
   if (broken) note(`${broken}: this edit was checked with the defaults (registry folder .claude); fix the file. Overnight every edit is blocked until it is fixed`);
+  // Fix 10b follow-up (verify-g4 N13): after the stop time only the handover and the ledger are written; registry rows
+  // go through registry.mjs (a Bash command, which guard-bash still lets through).
+  if (overnight && nightStopped(path.join(clockworkRoot(projectDir) || projectDir, '.claude', '.state'))) {
+    const other = targets.find((t) => !AFTER_STOP_EDIT.test(path.basename(t.file)));
+    if (other) return deny(`Blocked: the overnight stop time has passed, so ${other.file} is not edited: no new work starts after it. Save what you have (git add <file> && git commit), update the registry rows with node "$CLOCKWORK_TOOLS/registry.mjs", and write the handover (HANDOVER-<date>-<slug>.md, then registry.mjs report). Only the handover and the ledger are written now.`);
+  }
   if (overnight) {
     const g = targets.map((t) => (path.isAbsolute(t.file) ? t.file : path.join(inCwd, t.file))).find(isGuardFile);
     if (g) return deny(`Blocked during an overnight run: ${g} is one of Clockwork's own guard files or something they depend on (.claude/hooks/, .claude/tools/, a settings file, clockwork.json, .codex/hooks.json). Changing it overnight could switch the guards off with nobody there to notice. Queue the change for the user: node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<exact change, and why>", then carry on with other work.`);

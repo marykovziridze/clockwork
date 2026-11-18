@@ -1,6 +1,6 @@
 ---
 name: overnight
-description: Plan and launch an unattended overnight run in its own Terminal window. Writes PM/overnight/OVERNIGHT-PLAN.md from what the user said (goal, stop time, authority, three buckets, caps), runs the preflight, then launches with .claude/tools/overnight.sh. The user starts it with /overnight.
+description: Plan and launch an unattended overnight run in its own window on macOS and Linux (Windows via WSL only). Writes PM/overnight/OVERNIGHT-PLAN.md from what the user said (goal, stop time, authority, buckets, caps), runs the preflight, then launches with .claude/tools/overnight.sh. The user starts it with /overnight.
 argument-hint: "[goal and stop time, e.g. 'fix the open mobile rows, until 06:00']"
 disable-model-invocation: true
 ---

@@ -5,7 +5,7 @@ Written before the run. Every `<...>` must be replaced or the launcher refuses t
 Goal: <one end state that a command can prove>
 Verification command: <one command that exits 0 when the goal is met>
 Stop time: 06:00
-Launch cap: <number of agent and workflow launches for the night, e.g. 40>
+Launch cap: <number of agents the night may start, e.g. 40; a kit workflow counts its maxAgents, any other workflow 1>
 Ledger: PM/overnight/OVERNIGHT-LEDGER.md
 
 ## Authority scope

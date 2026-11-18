@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Clockwork overnight launcher (macOS). Managed by Clockwork: do not edit in a project.
+# Clockwork overnight launcher (macOS and Linux; Windows: inside WSL only). Managed by Clockwork: do not edit in a project.
 #
-# Opens ONE interactive `claude` session in a Terminal.app window in auto mode, keeps the Mac awake
-# (caffeinate on AC power), and writes a heartbeat log. It never uses bypassPermissions and never
+# Opens ONE interactive `claude` session in auto mode (macOS: a Terminal.app window; Linux: a tmux session, or a
+# terminal window when tmux is missing and a display is there), keeps the machine awake (macOS: caffeinate on AC power;
+# Linux: systemd-inhibit when it exists, else nothing and the preflight says so), and writes a heartbeat log. It never uses bypassPermissions and never
 # uses `claude -p`/--bg: auto-continue after a usage-limit reset exists only in interactive
 # claude.ai sessions (https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset).
 #
 # Usage: overnight.sh --project <dir> --plan <file> [--until HH:MM] [--name <n>] [--dry-run] [--allow-battery] [--allow-servers a,b]
 # Exit: 0 = ok (dry-run: all preflight passed / launched), 1 = preflight or launch failed, 2 = usage/crash.
-# Env (tests): CLOCKWORK_OSASCRIPT (default osascript), CLOCKWORK_HEARTBEAT_SECS (300),
+# Env (tests): CLOCKWORK_OSASCRIPT (default osascript), CLOCKWORK_UNAME (default `uname -s`), CLOCKWORK_TERMINAL (Linux:
+#              a program that opens the window, given the command), CLOCKWORK_POWER_SUPPLY (/sys/class/power_supply),
+#              CLOCKWORK_HEARTBEAT_SECS (300),
 #              CLOCKWORK_TICK_SECS (10), CLOCKWORK_STOP_EPOCH (override computed stop time),
 #              CLOCKWORK_STALL_SECS (3600: no ledger change for this long = a STALLED line in the log),
 #              CLOCKWORK_STOP_GRACE_SECS (1800: after the stop time plus this, caffeinate is ended).
@@ -93,6 +96,11 @@ while [ $# -gt 0 ]; do
 done
 
 OSA="${CLOCKWORK_OSASCRIPT:-osascript}"
+OS_NAME="${CLOCKWORK_UNAME:-$(uname -s)}"
+POWER_DIR="${CLOCKWORK_POWER_SUPPLY:-/sys/class/power_supply}"
+# file mtime and epoch formatting differ between BSD (macOS) and GNU (Linux) tools
+mtime() { if [ "$OS_NAME" = "Darwin" ]; then stat -f %m "$1" 2>/dev/null || echo 0; else stat -c %Y "$1" 2>/dev/null || echo 0; fi; }
+epoch_fmt() { if [ "$OS_NAME" = "Darwin" ]; then date -r "$1" "$2"; else date -d "@$1" "$2"; fi; }
 HB_SECS="${CLOCKWORK_HEARTBEAT_SECS:-300}"
 TICK_SECS="${CLOCKWORK_TICK_SECS:-10}"
 STALL_SECS="${CLOCKWORK_STALL_SECS:-3600}"
@@ -121,10 +129,10 @@ heartbeat() {
     fi
     if [ "$grace_done" -eq 0 ] && [ "$now" -ge $(( HB_STOP + GRACE_SECS )) ]; then
       if [ -n "$HB_CAFF" ] && kill -0 "$HB_CAFF" 2>/dev/null; then kill "$HB_CAFF" 2>/dev/null || true; fi
-      hb "STOP GRACE OVER: caffeinate ended (pid=${HB_CAFF:-none}); the Mac may sleep now. The window stays open for you to read"
+      hb "STOP GRACE OVER: the keep-awake helper ended (pid=${HB_CAFF:-none}); the machine may sleep now. The window stays open for you to read"
       grace_done=1
     fi
-    mt=$(stat -f %m "$HB_LEDGER" 2>/dev/null || echo 0)
+    mt=$(mtime "$HB_LEDGER")
     if [ "$mt" -gt "$last_change" ]; then last_change=$mt; stalled=0; fi
     if [ "$stalled" -eq 0 ] && [ $(( now - last_change )) -ge "$STALL_SECS" ]; then
       hb "STALLED? no ledger change for $(( (now - last_change) / 60 )) min: the window may be waiting at a prompt (auto mode pauses after 3 blocks in a row or 20 in total). Look at the Terminal window."
@@ -185,10 +193,14 @@ pid_is_ours() { # alive AND looks like overnight.sh / claude / caffeinate (guard
 
 echo "== Clockwork overnight preflight $(stamp) =="
 
-# 0. platform + arguments
-if [ "$(uname -s)" != "Darwin" ]; then
-  fail "macOS only (needs pmset, caffeinate, Terminal.app); this is $(uname -s)"
-fi
+# 0. platform + arguments (fix 22, verify C-8: Linux too; Windows is refused, WSL is Linux)
+LINUX=0
+case "$OS_NAME" in
+  Darwin) ;;
+  Linux) LINUX=1 ;;
+  MINGW*|MSYS*|CYGWIN*|Windows*) fail "overnight runs on macOS and Linux only; this is Windows ($OS_NAME). Run the night inside WSL (wsl, then this command from the Linux side), or run the plan by day" ;;
+  *) fail "overnight runs on macOS and Linux only; this is $OS_NAME" ;;
+esac
 [ -n "$PROJECT" ] || { echo "ERR --project is required" >&2; usage >&2; exit 2; }
 [ -n "$PLAN" ] || { echo "ERR --plan is required" >&2; usage >&2; exit 2; }
 
@@ -251,9 +263,23 @@ else
 fi
 
 # 2. power
-BATT=$(pmset -g batt 2>/dev/null | head -n1 || true)
+if [ "$LINUX" -eq 1 ]; then
+  # /sys/class/power_supply: a Mains (or USB-C) supply with online=1 is AC; no battery at all is a desktop or server
+  HAS_BATT=0; ON_AC=0
+  for d in "$POWER_DIR"/*; do
+    [ -f "$d/type" ] || continue
+    case "$(cat "$d/type" 2>/dev/null)" in
+      Battery) HAS_BATT=1 ;;
+      Mains|USB|USB_C|USB_PD) [ "$(cat "$d/online" 2>/dev/null)" = "1" ] && ON_AC=1 ;;
+    esac
+  done
+  if [ "$HAS_BATT" -eq 0 ] || [ "$ON_AC" -eq 1 ]; then BATT="AC Power ($([ "$HAS_BATT" -eq 0 ] && echo 'no battery' || echo 'mains online'))"
+  else BATT="Battery Power"; fi
+else
+  BATT=$(pmset -g batt 2>/dev/null | head -n1 || true)
+fi
 if [[ "$BATT" == *"AC Power"* ]]; then
-  pass "AC power connected (pmset: $BATT)"
+  pass "AC power connected ($BATT)"
 elif [[ "$BATT" == *"Battery Power"* ]]; then
   if [ "$ALLOW_BATTERY" -eq 1 ]; then
     warn "ON BATTERY, allowed by --allow-battery: caffeinate -s is ignored on battery, the Mac can sleep and the run stops"
@@ -263,14 +289,27 @@ elif [[ "$BATT" == *"Battery Power"* ]]; then
 else
   fail "cannot tell the power source from 'pmset -g batt' (got: ${BATT:-nothing}); plug in and retry"
 fi
-warn "keep the lid OPEN all night (closing it sleeps the Mac even with caffeinate). Clamshell only with power + external display + keyboard: unsure, untested here"
+warn "keep the lid OPEN all night (closing it sleeps a laptop even with a keep-awake helper). Clamshell only with power + external display + keyboard: unsure, untested here"
 
 # 3. tools used at launch
-command -v caffeinate >/dev/null 2>&1 && pass "caffeinate found" || fail "caffeinate not found"
-if command -v "$OSA" >/dev/null 2>&1 || [ -x "$OSA" ]; then
-  pass "window opener found: $OSA"
+KEEP_AWAKE=""; OPENER=""
+if [ "$LINUX" -eq 1 ]; then
+  # systemd-inhibit [OPTIONS] COMMAND holds a sleep/idle lock while COMMAND runs
+  # (https://www.freedesktop.org/software/systemd/man/latest/systemd-inhibit.html, read 2026-11-18)
+  if command -v systemd-inhibit >/dev/null 2>&1; then KEEP_AWAKE=systemd-inhibit; pass "systemd-inhibit found (keeps the machine from sleeping while the night runs)"
+  else warn "no systemd-inhibit: nothing keeps this machine awake. Turn off automatic suspend for the night yourself (desktop: Settings > Power; server: usually none)"; fi
+  if [ -n "${CLOCKWORK_TERMINAL:-}" ]; then OPENER="$CLOCKWORK_TERMINAL"
+  elif command -v tmux >/dev/null 2>&1; then OPENER=tmux
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then for t in x-terminal-emulator gnome-terminal konsole xterm; do command -v "$t" >/dev/null 2>&1 && { OPENER="$t"; break; }; done; fi
+  if [ -n "$OPENER" ]; then pass "window opener found: $OPENER$( [ "$OPENER" = tmux ] && printf ' (the night runs in tmux session %s: tmux attach -t %s)' "$NAME" "$NAME")"
+  else fail "no way to open the night's window: install tmux (Debian/Ubuntu: sudo apt install tmux; Fedora: sudo dnf install tmux), or run this from a desktop session with a terminal"; fi
 else
-  fail "osascript not found ($OSA)"
+  command -v caffeinate >/dev/null 2>&1 && { KEEP_AWAKE=caffeinate; pass "caffeinate found"; } || fail "caffeinate not found"
+  if command -v "$OSA" >/dev/null 2>&1 || [ -x "$OSA" ]; then
+    OPENER="$OSA"; pass "window opener found: $OSA"
+  else
+    fail "osascript not found ($OSA)"
+  fi
 fi
 
 # 4. overnight settings file (deny rules + OVERNIGHT=1)
@@ -308,7 +347,8 @@ MCP_CHECK=$(node -e '
   const uj = read(path.join(home, ".claude.json")) || {};
   const defs = { ...(uj.mcpServers || {}), ...(((uj.projects || {})[project] || {}).mcpServers || {}), ...((read(path.join(project, ".mcp.json")) || {}).mcpServers || {}) };
   const allow = new Set(String(allowArg || "").split(",").map((x) => x.trim()).filter(Boolean));
-  const isBrowser = (n) => /chrome|playwright|puppeteer|browser/i.test(`${n} ${JSON.stringify(defs[n] || {})}`);
+  // verify-g4 N17: the name, or the program and package that start it; not any text (a --no-browser flag is not a browser)
+  const isBrowser = (n) => { const d = defs[n] || {}; const words = [n, d.command, d.url, ...(Array.isArray(d.args) ? d.args : []).filter((a) => typeof a === "string" && !a.startsWith("-"))]; return words.some((w) => typeof w === "string" && /chrome|playwright|puppeteer|browser/i.test(w.replace(/^.*[\\/]/, ""))); };
   const k = read(kitSettings) || {};
   const userSet = read(path.join(home, ".claude/settings.json")) || {};
   console.log(JSON.stringify({ set: names !== null, names: names || [], missing: (names || []).filter((n) => !defs[n]), extra: (names || []).filter((n) => defs[n] && !isBrowser(n) && !allow.has(n)),
@@ -328,7 +368,15 @@ case "$MCP_CHECK" in
       pass "MCP servers for the night: none (overnight.mcpServers is empty)"
     fi
     MISSING=$(mcp_get missing); EXTRA=$(mcp_get extra)
-    [ -z "$MISSING" ] || fail "overnight.mcpServers names server(s) configured in neither ~/.claude.json nor .mcp.json: $MISSING. Add them (claude mcp add …) or take them off the list"
+    # verify-g4 C10c: a command one can paste (claude mcp add [options] <name> -- <command> [args...], https://code.claude.com/docs/en/mcp)
+    if [ -n "$MISSING" ]; then
+      ADD_HINT=""
+      for m in $(printf '%s' "$MISSING" | tr ',' ' '); do
+        if [ "$m" = "chrome-devtools" ]; then ADD_HINT="$ADD_HINT claude mcp add --scope user chrome-devtools -- npx chrome-devtools-mcp@latest ;"
+        else ADD_HINT="$ADD_HINT claude mcp add --scope user $m -- <the command that starts it> ;"; fi
+      done
+      fail "overnight.mcpServers names server(s) configured in neither ~/.claude.json nor .mcp.json: $MISSING. Add each one, then run this again:${ADD_HINT%;} — or take it off the list in .claude/clockwork.json"
+    fi
     [ -z "$EXTRA" ] || fail "overnight.mcpServers holds server(s) that are not a browser: $EXTRA. The night can use every tool such a server has (send, publish, write). Take it off the list, or pass --allow-servers $EXTRA on this launch if you trust it whole for the night"
     if [ -n "$(mcp_get names)" ] && [ -z "$MISSING" ] && [ -z "$EXTRA" ]; then pass "MCP servers for the night, and only these: $(mcp_get names)$( [ -n "$(mcp_get allowed)" ] && printf ' (trusted whole by --allow-servers: %s)' "$(mcp_get allowed)")"; fi
     if [ "$(mcp_get managed)" = "true" ]; then
@@ -357,7 +405,8 @@ else
         const m = /deploy/i.test(e.name) && /\.(py|sh|js|mjs|php|rb)$/.exec(e.name);
         if (m) cands.push(`${{ py: "python3", sh: "bash", js: "node", mjs: "node", php: "php", rb: "ruby" }[m[1]]} ${path.relative(root, p)}`); } };
     walk(root, 0);
-    for (const dir of [root, path.join(root, cfg.siteDir || ".")]) { try { for (const n of Object.keys(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts || {})) if (/deploy|release|publish/i.test(n) && !/preview|staging|dev\b/i.test(n)) cands.push(`npm run ${n}`); } catch {} }
+    // verify-g4 N6: package.json scripts, make targets and shell files are judged by what they run, not only their name
+    const rep = g.deployScriptReport ? g.deployScriptReport(root, cfg) : { blocked: [], open: [] };
     const prod = (cfg.commands || {}).productionDeploy || "";
     cands.push(...g.commandTexts(prod));
     // C-2: the platforms this project deploys to, from its files (deploy-guard-design.md section 5), each with one
@@ -381,16 +430,23 @@ else
     const preview = g.previewTextsOf(cfg);
     const ctx = g.ctxFromConfig ? g.ctxFromConfig(cfg, { cwd: root, projectDir: root, overnight: true }) : { cwd: root, overnight: true, productionPatterns: () => g.productionPatternsOf(cfg), previewTexts: () => preview };
     const denied = (c) => g.evaluate(c, ctx).findings.some((f) => f.deny);
-    const open = [...new Set(cands)].filter((c) => !preview.includes(c) && !denied(c));
+    const open = [...new Set(cands)].filter((c) => !preview.includes(c) && !denied(c)).concat(rep.open);
+    const blocked = [...new Set(cands)].filter((c) => !preview.includes(c) && denied(c)).concat(rep.blocked);
     const openRoutes = routes.filter((r) => !denied(r.sample)).map((r) => `${r.name} (${r.sample})`);
     const ov = cfg.overnight || {};
-    console.log(JSON.stringify({ n: new Set(cands).size, open, prod: !!prod.trim(), routes: routes.map((r) => `${r.name} (${r.file})`), openRoutes, none: ov.noDeployRoute === true }));
+    console.log(JSON.stringify({ n: blocked.length, open, blocked, prod: !!prod.trim(), routes: routes.map((r) => `${r.name} (${r.file})`), openRoutes, none: ov.noDeployRoute === true, shape: g.configShapeError ? g.configShapeError(cfg) : null }));
   ' _ "$GUARD" "$PROJECT" 2>&1 || echo '{"error":true}')
   case "$DEPLOY_CHECK" in
     *'"error"'*|'') fail "could not check deploy scripts against guard-bash ($DEPLOY_CHECK)" ;;
-    *'"open":[]'*) pass "production deploy scripts blocked overnight ($(printf '%s' "$DEPLOY_CHECK" | sed -E 's/.*"n":([0-9]+).*/\1/') found, each denied by guard-bash)" ;;
+    *'"open":[]'*)
+      B_LIST=$(printf '%s' "$DEPLOY_CHECK" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log((j.blocked||[]).join(", "))})' 2>/dev/null || true)
+      if [ -n "$B_LIST" ]; then pass "deploy scripts refused overnight by guard-bash (each checked by what it runs, not only its name): $B_LIST"
+      else pass "no package.json script, make target or shell script here deploys (judged by its name and by what it runs)"; fi ;;
     *) fail "production deploy command(s) NOT blocked overnight: $(printf '%s' "$DEPLOY_CHECK" | sed -E 's/.*"open":\[([^]]*)\].*/\1/'). Add them to clockwork.json productionPatterns or commands.productionDeploy" ;;
   esac
+  # verify-g4 N19: a wrong type in clockwork.json, named in full (the sample call below cuts its text short)
+  SHAPE=$(printf '%s' "$DEPLOY_CHECK" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log(j.shape||"")})' 2>/dev/null || true)
+  [ -z "$SHAPE" ] || fail ".claude/clockwork.json holds a wrong value: $SHAPE. Overnight the guards would refuse every command until it is fixed"
   ROUTES_FOUND="$DEPLOY_CHECK"
   R_LIST=$(printf '%s' "$ROUTES_FOUND" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log((j.routes||[]).join(", "))})' 2>/dev/null || true)
   R_OPEN=$(printf '%s' "$ROUTES_FOUND" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");console.log((j.openRoutes||[]).join(", "))})' 2>/dev/null || true)
@@ -400,6 +456,8 @@ else
     pass "deploy routes refused overnight: $R_LIST"
   elif printf '%s' "$ROUTES_FOUND" | grep -q '"prod":true'; then
     pass "deploy route: clockwork.json commands.productionDeploy, refused overnight"
+  elif [ -n "${B_LIST:-}" ]; then
+    pass "deploy route: this project's own scripts ($B_LIST), refused overnight"
   elif printf '%s' "$ROUTES_FOUND" | grep -q '"none":true'; then
     pass "no deploy route: clockwork.json overnight.noDeployRoute is true (you said this project has none)"
   else
@@ -458,7 +516,7 @@ else
   fi
   # C-1: the old turn and money caps were text nothing measured. The launch cap is counted by the guard.
   if is_placeholder "$LAUNCHCAP" || ! [[ "$LAUNCHCAP" =~ ^[0-9]+$ ]]; then fail "plan: 'Launch cap:' needs a number (for example 40): the most agent and workflow launches this night may start"; PLAN_OK=0
-  else pass "plan: launch cap $LAUNCHCAP (enforced: the guard refuses agent and workflow launches past it)"; fi
+  else pass "plan: launch cap $LAUNCHCAP (enforced: the guard counts agents and refuses a launch past it; a kit workflow counts the maxAgents it is given, any other workflow counts as 1)"; fi
   warn "no money cap: Claude Code has none for an interactive session (--max-budget-usd is print mode only). On a subscription the night is limited by the plan's usage limits; with usage credits or API billing, set a spending limit in your account before the night"
   n=$(section_lines "authority")
   if [ "$n" -gt 0 ]; then pass "plan: authority scope written"; else fail "plan: '## Authority scope' section is missing or empty"; PLAN_OK=0; fi
@@ -485,17 +543,13 @@ if [ -n "$EFFECTIVE_STOP" ]; then
     if [ -n "${CLOCKWORK_STOP_EPOCH:-}" ]; then
       STOP_EPOCH="$CLOCKWORK_STOP_EPOCH"
     else
-      TODAY=$(date +%F); NOW=$(date +%s)
-      STOP_EPOCH=$(date -j -f '%Y-%m-%d %H:%M' "$TODAY $EFFECTIVE_STOP" +%s 2>/dev/null || true)
-      if [ -z "$STOP_EPOCH" ]; then
-        fail "could not compute the stop time from '$EFFECTIVE_STOP'"
-      elif [ "$STOP_EPOCH" -le "$NOW" ]; then
-        STOP_EPOCH=$(date -j -v+1d -f '%Y-%m-%d %H:%M' "$TODAY $EFFECTIVE_STOP" +%s)
-      fi
+      # the next HH:MM in local time (today, or tomorrow when it has passed); node, so BSD and GNU date agree
+      STOP_EPOCH=$(node -e 'const [h, m] = process.argv[1].split(":").map(Number); const d = new Date(); d.setHours(h, m, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); console.log(Math.floor(d / 1000))' "$EFFECTIVE_STOP" 2>/dev/null || true)
+      [ -n "$STOP_EPOCH" ] || fail "could not compute the stop time from '$EFFECTIVE_STOP'"
     fi
     if [ -n "$STOP_EPOCH" ]; then
       HOURS=$(( (STOP_EPOCH - $(date +%s)) / 3600 ))
-      pass "stop time $EFFECTIVE_STOP = $(date -r "$STOP_EPOCH" '+%a %H:%M'), in about ${HOURS} h (from date, not estimated)"
+      pass "stop time $EFFECTIVE_STOP = $(epoch_fmt "$STOP_EPOCH" '+%a %H:%M'), in about ${HOURS} h (from date, not estimated)"
       if [ "$HOURS" -gt 14 ]; then warn "stop time is more than 14 h away; check the time and the date"; fi
     fi
   fi
@@ -606,7 +660,7 @@ GOAL_TEXT=$(
   printf ' | Done when: every Bucket 1 item in %s has a ledger line' "$PLAN_REL"
   printf ' saying VERIFIED (its check, `%s` or the item'"'"'s own, run with the full output printed and passing, then a fresh verifier) or FLAGGED after 2 failed attempts' "${VERIFY:-}"
   printf ' | OR the stop time %s arrives (run `date`; do not guess; the guard refuses new work from then on), after which you write the handover' "$EFFECTIVE_STOP_TXT"
-  printf ' | OR the guard refuses a launch because the launch cap of %s agent and workflow launches is used up' "${LAUNCHCAP:-}"
+  printf ' | OR the guard refuses a launch because the launch cap of %s agents is used up' "${LAUNCHCAP:-}"
   printf ' | Follow %s exactly (authority scope, three buckets, caps; ledger %s).' "$PLAN_REL" "${LEDGER_REL:-PM/overnight/OVERNIGHT-LEDGER.md}"
   printf ' Run `date` at the start of every turn and print it. Print proof (command + output) for every claim.'
 )
@@ -689,14 +743,27 @@ rm -f "$PIDFILE"
   printf 'echo $$ > %q\n' "$PIDFILE"
   echo 'export CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1'
   echo 'export ENABLE_CLAUDEAI_MCP_SERVERS=false'
-  printf 'exec %q -n %q --permission-mode auto --settings %q%s "$(cat %q)"\n' "$CLAUDE_BIN" "$NAME" "$MERGED_REL" "$MCP_FLAGS" "$PROMPTFILE"
+  # --no-chrome: "Disable Chrome browser integration for this session" (https://code.claude.com/docs/en/cli-reference, read
+  # 2026-11-18). Claude in Chrome is a built-in server, "exempt from the allowlist" (settings-reference
+  # allowedMcpServers), so only this flag keeps a browser logged in to the user's accounts out of the night (verify-g4 N16).
+  printf 'exec %q -n %q --permission-mode auto --no-chrome --settings %q%s "$(cat %q)"\n' "$CLAUDE_BIN" "$NAME" "$MERGED_REL" "$MCP_FLAGS" "$PROMPTFILE"
 } > "$LAUNCHER"
 chmod +x "$LAUNCHER"
 
 CMD=$(printf 'bash %q' "$LAUNCHER")
-echo "Launching a Terminal window: $CMD"
-if ! "$OSA" -e 'tell application "Terminal"' -e 'activate' -e "do script \"$(as_escape "$CMD")\"" -e 'end tell' >/dev/null; then
-  echo "FAIL  opening the Terminal window failed. If macOS asked to let 'osascript' control Terminal, allow it (System Settings > Privacy & Security > Automation) and retry."
+open_window() {
+  if [ "$LINUX" -eq 0 ]; then "$OSA" -e 'tell application "Terminal"' -e 'activate' -e "do script \"$(as_escape "$CMD")\"" -e 'end tell' >/dev/null; return; fi
+  case "$OPENER" in
+    tmux) tmux new-session -d -s "$NAME" "$CMD" ;;
+    gnome-terminal) gnome-terminal -- bash -c "$CMD" ;;
+    x-terminal-emulator|konsole|xterm) nohup "$OPENER" -e bash -c "$CMD" </dev/null >/dev/null 2>&1 & ;;
+    *) "$OPENER" "$CMD" ;;
+  esac
+}
+echo "Launching the night's window ($OPENER): $CMD"
+if ! open_window; then
+  if [ "$LINUX" -eq 0 ]; then echo "FAIL  opening the Terminal window failed. If macOS asked to let 'osascript' control Terminal, allow it (System Settings > Privacy & Security > Automation) and retry."
+  else echo "FAIL  opening the night's window with $OPENER failed (a tmux session named $NAME may exist already: tmux ls). Fix that and retry."; fi
   release_lock; exit 1
 fi
 
@@ -710,8 +777,14 @@ if [ -z "$CLAUDE_PID" ] || ! kill -0 "$CLAUDE_PID" 2>/dev/null; then
   release_lock; exit 1
 fi
 
-nohup caffeinate -i -s -w "$CLAUDE_PID" </dev/null >/dev/null 2>&1 &
-CAFF_PID=$!
+CAFF_PID=""
+if [ "$KEEP_AWAKE" = caffeinate ]; then
+  nohup caffeinate -i -s -w "$CLAUDE_PID" </dev/null >/dev/null 2>&1 &
+  CAFF_PID=$!
+elif [ "$KEEP_AWAKE" = systemd-inhibit ]; then
+  nohup systemd-inhibit --what=idle:sleep --who=clockwork --why="overnight run $NAME" --mode=block bash -c "while kill -0 $CLAUDE_PID 2>/dev/null; do sleep 30; done" </dev/null >/dev/null 2>&1 &
+  CAFF_PID=$!
+fi
 
 {
   printf '%s OVERNIGHT START name=%s project=%s\n' "$(stamp)" "$NAME" "$PROJECT"
@@ -725,4 +798,5 @@ trap - ERR
 
 echo "LAUNCHED name=$NAME claude_pid=$CLAUDE_PID caffeinate_pid=$CAFF_PID heartbeat_pid=$HB stop=$EFFECTIVE_STOP"
 echo "Log: $LOG   (watch it: tail -f \"$LOG\")"
-echo "Lid open, charger in. Stop early: close the Terminal window (or press Esc then /exit in it)."
+if [ "$OPENER" = tmux ]; then echo "Watch or stop it: tmux attach -t $NAME (detach again with Ctrl-b d; /exit in it ends the night)."
+else echo "Lid open, charger in. Stop early: close the window (or press Esc then /exit in it)."; fi

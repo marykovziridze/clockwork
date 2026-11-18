@@ -315,8 +315,8 @@ test('launch with mocks: window command, PID handoff, caffeinate -w, heartbeat, 
   assert.ok(args, 'claude mock was started by the launcher');
   const lines = args.trim().split('\n');
   assert.equal(fs.realpathSync(lines[0]), fs.realpathSync(fx.project), 'cwd is the project (path has a space)');
-  assert.deepEqual(lines.slice(1, 6), ['-n', 'casa-lumen-overnight', '--permission-mode', 'auto', '--settings']);
-  assert.equal(lines[6], '.claude/.state/overnight-settings.json', 'the merged, gitignored settings file');
+  assert.deepEqual(lines.slice(1, 7), ['-n', 'casa-lumen-overnight', '--permission-mode', 'auto', '--no-chrome', '--settings']);
+  assert.equal(lines[7], '.claude/.state/overnight-settings.json', 'the merged, gitignored settings file');
   const merged = JSON.parse(fs.readFileSync(path.join(fx.project, '.claude/.state/overnight-settings.json'), 'utf8'));
   assert.deepEqual(merged.permissions.deny.slice(0, 3), JSON.parse(fs.readFileSync(SETTINGS_TEMPLATE, 'utf8')).permissions.deny.slice(0, 3));
   assert.ok(merged.permissions.deny.includes('Bash(git push * main)'), 'a git push pair per production branch is added at launch');
@@ -324,7 +324,7 @@ test('launch with mocks: window command, PID handoff, caffeinate -w, heartbeat, 
   assert.match(lines.at(-1), /^\/goal all 12 pages pass the mobile check at 390px/);
   assert.match(lines.at(-1), /node scripts\/check-mobile\.mjs/);
   assert.match(lines.at(-1), /stop time 06:00/);
-  assert.match(lines.at(-1), /launch cap of 40 agent and workflow launches/);
+  assert.match(lines.at(-1), /launch cap of 40 agents is used up/);
   assert.ok(!args.includes('bypassPermissions') && !args.includes('--dangerously-skip-permissions'));
   assert.match(fs.readFileSync(path.join(fx.mocklog, 'osascript-cmd.txt'), 'utf8'), /overnight-launch\.sh/);
 
@@ -414,7 +414,7 @@ test('preflight: Remote Control, unknown MCP servers, deploy scripts the guard m
   // Fix 10c: servers the night does not name are simply not loaded; no per-server WARN, no per-Mac deny file
   assert.doesNotMatch(r.out, /resend-agency|mailer-x|clockwork-overnight-deny/);
   has(r.out, /WARN {2}clockwork\.json has no overnight\.mcpServers/);
-  has(r.out, /PASS {2}production deploy scripts blocked overnight \(1 found/);
+  has(r.out, /PASS {2}deploy scripts refused overnight by guard-bash \(each checked by what it runs, not only its name\): python3 \.claude\/scripts\/deploy-theme-ftp\.py/);
   has(r.out, /PASS {2}\/goal condition is \d+ characters/);
   has(r.out, /WARN {2}auto mode pauses and waits for a person after 3 blocked actions in a row or 20 in total/);
   has(r.out, /WARN {2}the first launch of each saved workflow in auto mode asks for consent once: run \/verify-change and \/build-slices/);
@@ -486,7 +486,7 @@ test('Fix 10b: no dollar cap anywhere; the launch cap is required and the prefli
   }
   assert.match(plan, /^Launch cap: </m);
   const r = run(fixture(), ['--dry-run']);
-  has(r.out, /PASS {2}plan: launch cap 40 \(enforced: the guard refuses agent and workflow launches past it\)/);
+  has(r.out, /PASS {2}plan: launch cap 40 \(enforced: the guard counts agents and refuses a launch past it; a kit workflow counts the maxAgents it is given, any other workflow counts as 1\)/);
   has(r.out, /WARN {2}no money cap: Claude Code has none for an interactive session/);
   const noCap = run(fixture({ plan: VALID_PLAN.replace(/^Launch cap:.*\n/m, '') }), ['--dry-run']);
   has(noCap.out, /FAIL {2}plan: 'Launch cap:' needs a number/);
@@ -530,8 +530,8 @@ test('Fix 10b: at the stop time new work is refused in code, and after the grace
   assert.equal(limits.launchCap, 40);
   const logPath = path.join(state, fs.readdirSync(state).find((f) => f.endsWith('.log')));
   assert.ok(await waitFor(() => fs.existsSync(path.join(state, 'overnight-stop')), 20000), 'stop file written at the stop time');
-  assert.ok(await waitFor(() => /STOP GRACE OVER: caffeinate ended/.test(fs.readFileSync(logPath, 'utf8')), 20000), fs.readFileSync(logPath, 'utf8'));
-  assert.match(fs.readFileSync(logPath, 'utf8'), /STOP GRACE OVER: caffeinate ended \(pid=\d+\)/, 'the heartbeat knew the caffeinate pid');
+  assert.ok(await waitFor(() => /STOP GRACE OVER: the keep-awake helper ended/.test(fs.readFileSync(logPath, 'utf8')), 20000), fs.readFileSync(logPath, 'utf8'));
+  assert.match(fs.readFileSync(logPath, 'utf8'), /STOP GRACE OVER: the keep-awake helper ended \(pid=\d+\)/, 'the heartbeat knew the caffeinate pid');
 });
 
 test('Fix 10b: the guard refuses new work after the stop file and launches past the cap (overnight only)', () => {
