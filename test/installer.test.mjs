@@ -393,14 +393,15 @@ test('--global-skill copies the onboarding skill into ~/.claude/skills with the 
   for (const f of ['SKILL.md', 'mapping.md', 'plan-template.md', 'workflows/onboard.js', 'clockwork-kit.json']) assert.ok(fs.existsSync(path.join(dest, f)), f);
   assert.equal(read(path.join(dest, 'mapping.md')), read(path.join(k, 'onboard', 'mapping.md')));
   const skill = read(path.join(dest, 'SKILL.md'));
-  assert.ok(skill.includes(`KIT="\${CLOCKWORK_KIT:-${k}}"`), 'the copy records this kit as its default');
-  assert.ok(!skill.includes('/path/to/clockwork}'), 'the source default is replaced everywhere');
-  assert.ok(skill.includes(`cat "$KIT/VERSION"\` prints \`${read(path.join(REAL, 'VERSION')).trim()}\``) && !skill.includes('0.0.0-unstamped'), 'Fix 6 (E-24): the copy carries its version, which step 0 compares with the kit\'s');
+  assert.ok(skill.includes(`prints, if not \`undefined\`; else \`${k}\``), 'the copy records this kit as its default (Fix 22: no shell variable)');
+  assert.ok(!skill.includes('/path/to/clockwork'), 'the source default is replaced everywhere');
+  assert.ok(skill.includes(`onboard.mjs" version\` prints \`OK ${read(path.join(REAL, 'VERSION')).trim()} …\``) && !skill.includes('0.0.0-unstamped'), 'Fix 6 (E-24): the copy carries its version, which step 0 compares with the kit\'s');
   const stamp = JSON.parse(read(path.join(dest, 'clockwork-kit.json')));
   assert.equal(stamp.clockworkVersion, read(path.join(REAL, 'VERSION')).trim()); assert.equal(stamp.kit, k);
   // the skill's own shell line finds the kit: the recorded path, or $CLOCKWORK_KIT when set
-  const line = skill.split('\n').find((l) => l.startsWith('KIT="${CLOCKWORK_KIT:-'));
-  const sh = (extra) => spawnSync('bash', ['-c', `${line}; printf %s "$KIT"`], { env: { ...env, ...extra }, encoding: 'utf8' }).stdout;
+  // Fix 22: the skill's KIT rule is one node line (any shell), with the recorded default when it prints "undefined"
+  const dflt = /prints, if not `undefined`; else `([^`]+)`/.exec(skill)[1];
+  const sh = (extra) => { const o = spawnSync(process.execPath, ['-p', 'process.env.CLOCKWORK_KIT'], { env: { ...env, ...extra }, encoding: 'utf8' }).stdout.trim(); return o === 'undefined' ? dflt : o; };
   assert.equal(sh({}), k); assert.equal(sh({ CLOCKWORK_KIT: '/elsewhere/kit' }), '/elsewhere/kit');
   assert.ok(fs.existsSync(path.join(sh({}), 'onboard', 'onboard.mjs')));
   // re-run: nothing to do, no backup

@@ -24,8 +24,8 @@ Mark each PASS or FAIL, with the evidence (file + line, URL, or command output):
 4. **Nothing invented.** No made-up people, quotes, numbers or placeholder text. A metric called agreed can actually be produced from the data.
 5. **Questions.** None about things we could observe or things we invented. All in one numbered list, each linking to the page or file it is about.
 6. **Short and plain.** A mail is a few lines; detail goes in an attached or linked page. Plain words. Counts appear only if a second reader checked them.
-7. **Attachments.** Only files the reader will use. Every reused file is searched for secrets before it goes, for example:
-   `grep -rEn "sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|(api|secret)[_-]?key" "<file-or-unzipped-folder>"`
+7. **Attachments.** Only files the reader will use. Every reused file is searched for secrets before it goes:
+   `node .claude/tools/registry.mjs secrets "<file-or-unzipped-folder>"` (API keys, AWS keys, private keys; exit 1 lists each file and line).
 8. **Final read.** Read the whole draft once more after the last edit; stray fragments appear in the last change.
 9. **Language.** If the draft is not in English, give the user an English version next to it.
 

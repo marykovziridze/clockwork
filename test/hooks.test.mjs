@@ -245,7 +245,7 @@ describe('guard-bash: OVERNIGHT=1', () => {
     assert.equal(verdict(cmd, ctxFor(TMP, true)).kind, 'allow');
   });
   test('the overnight reason says how to queue the approval', () => {
-    assert.match(verdict('vercel --prod', ctxFor(TMP, true)).reason, /node "\$CLOCKWORK_TOOLS\/registry\.mjs" mint A/);
+    assert.match(verdict('vercel --prod', ctxFor(TMP, true)).reason, /node \.claude\/tools\/registry\.mjs mint A/);
     assert.match(verdict('git push origin main', ctxFor(TMP, true)).reason, /push your own branch by name \(git push -u origin <branch>\)/);
   });
   test('without OVERNIGHT the same production commands ask when chained with && or alone (Fix 10a; allowed with productionByDay false)', () => {

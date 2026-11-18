@@ -3,8 +3,8 @@
 // Reads the design rules table, splits it the way .claude/workflows/verify-change.js does, and prints how many
 // agents the run will start, on which model, and about how many tokens, before anything starts. Why: a five-page run
 // on the shipped table started 66 agents with no count shown first (cross-check C-6).
-// Usage (from the project or worktree root; $CLOCKWORK_TOOLS is the main copy's tools folder):
-//   node "$CLOCKWORK_TOOLS/verify-plan.mjs" '<args JSON>'      or   --file <args.json>
+// Usage (from the project or worktree root, any shell):
+//   node .claude/tools/verify-plan.mjs '<args JSON>'      or   --file <args.json>
 // <args JSON> = the verify-change args without rows: {url, sha, pages, flows?, design?, groups?, rulesPath?, widths?,
 // locales?}. Prints the full args (rows read from the rules file, maxAgents set) as JSON, then one PLAN line, then
 // OK or ERR. Exit 0 ok · 1 refused · 2 crash.
@@ -94,7 +94,10 @@ function main(argv) {
   if (p.unknownGroups.length) { console.log(`ERR groups ${p.unknownGroups.join(', ')} not in ${rulesPath}: the table's rule groups are ${p.knownGroups.join(', ') || 'none'} (case matters). A run scoped to a group with no rows measures nothing and can only be PARTIAL`); return 1; }
   if (p.over) { console.log(`ERR ${p.lens} lens agents is over one run's maximum of ${MAX_LENS}: pass "groups" (the rule groups the change touches) or fewer pages, or split the pages over two runs`); return 1; }
   const wl = widthsLocales(p.rows);
-  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));
+  // The user's own craft skills (clockwork.json verify.craftSkills; shipped empty): the craft lens reads them too.
+  let craft = [];
+  try { const c = JSON.parse(fs.readFileSync(path.join('.claude', 'clockwork.json'), 'utf8')).verify?.craftSkills; if (Array.isArray(c)) craft = c.filter((x) => typeof x === 'string' && x); } catch { /* no config: none */ }
+  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.craftSkills && craft.length ? { craftSkills: craft } : {}), ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));
   console.log(p.line);
   console.log(`OK ${p.rows.length} rule row(s) read from ${rulesPath}${p.ruleRows ? '' : ' (none to measure: the run can only be PARTIAL)'}; show the user the PLAN line and wait for their yes`);
   return 0;

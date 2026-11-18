@@ -4,7 +4,7 @@ Two kinds of row: an ask the user makes in chat (logged the moment it arrives), 
 > **ID counter — next free: `A-1`**
 
 ## Open
-Mint: `node "$CLOCKWORK_TOOLS/registry.mjs" mint A --title "<their words, or the exact call they must make>" --cells "where it is checked|task ID"`
+Mint: `node .claude/tools/registry.mjs mint A --title "<their words, or the exact call they must make>" --cells "where it is checked|task ID"`
 If a search here comes up empty for something the user says they asked, ask the live sessions before concluding it was never asked.
 
 | ID | Ask or call (the user's words) | Where it is checked | Task | Status |

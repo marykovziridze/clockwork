@@ -16,6 +16,8 @@
 //   node onboard.mjs rebase <staging> <project> [--taken <file,file>] [--json]   take in what changed in the project since stage
 //   node onboard.mjs coverage <staging> [--json]                        every line of the old design file has a destination
 //   node onboard.mjs apply <staging> <project> [--yes] [--allow-live] [--resume] [--json]
+//   node onboard.mjs restore <project> <backup>                       undo an apply from its backup folder (any shell)
+//   node onboard.mjs version [<project>]                              this kit's version (and the project's), refuses Node < 22
 // Exit 0 ok · 1 refused (compare: something LOST) · 2 crash. Last stdout line: "OK …" or "ERR …".
 // Env: CLOCKWORK_ONBOARD_HOME  staging root (default ~/dev/.clockwork-onboard)
 //      CLOCKWORK_CLAUDE_BIN    the `claude` binary used for `claude agents --json --cwd <project>` (tests use a stub)
@@ -30,6 +32,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { syncedRoots, syncedRootOf as syncedRootOfShared, claudeSpawn, shellArgs } from './platform.mjs';
 
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
@@ -57,7 +60,7 @@ const PRISTINE = `${WORKDIR}/pristine`; // clone of every staged file as it was 
 const PLAN = 'ONBOARDING-PLAN.md';
 const MANIFEST = 'staging-manifest.json';
 const APPLYING = 'APPLYING.json'; // in the apply backup folder while writes are in progress
-// Gitignored Clockwork files a worktree needs (CONTRACT-ONBOARD §1.5). Registries are NOT copied: tools read the
+// Gitignored Clockwork files a worktree needs (kit design: worktrees). Registries are NOT copied: tools read the
 // main copy. https://code.claude.com/docs/en/worktrees.md "Copy gitignored files into worktrees" (read 2026-09-30):
 // .gitignore syntax; a file is copied only if it matches AND is gitignored; name the ignored directory in the pattern.
 const WTI_LINES = ['.claude/clockwork.json', '.claude/settings.json', '.claude/hooks/**', '.claude/tools/**', '.claude/rules/**', '.claude/agents/**', '.claude/skills/**', '.claude/workflows/**'];
@@ -364,8 +367,9 @@ const lineHash = (n) => sha(n).slice(0, 16);
 
 // ── live sessions + sync ─────────────────────────────────────────────────────
 export function liveSessions(project) {
-  const bin = process.env.CLOCKWORK_CLAUDE_BIN || 'claude';
-  const r = spawnSync(bin, ['agents', '--json', '--cwd', project], { encoding: 'utf8', timeout: 15000 });
+  const { bin, shell } = claudeSpawn();
+  const args = ['agents', '--json', '--cwd', project];
+  const r = spawnSync(bin, shell ? shellArgs(args) : args, { encoding: 'utf8', timeout: 15000, shell });
   if (r.error || r.status !== 0) return { checked: false, sessions: [], error: r.error ? (r.error.code === 'ETIMEDOUT' ? 'timed out after 15 s' : r.error.message) : `exit ${r.status}: ${cut(r.stderr || r.stdout, 200)}` };
   let list;
   try { list = JSON.parse(r.stdout); } catch { return { checked: false, sessions: [], error: `not JSON: ${cut(r.stdout, 120)}` }; }
@@ -375,19 +379,7 @@ export function liveSessions(project) {
     .map((s) => ({ name: s.name || '', sessionId: s.sessionId || '', pid: s.pid, cwd: s.cwd || '', kind: s.kind || '', status: s.status || '' }));
   return { checked: true, sessions, error: null };
 }
-function syncedRootOf(p) { // same roots as install.mjs syncedRoots()
-  const env = process.env.CLOCKWORK_SYNCED_ROOTS;
-  let roots;
-  if (env !== undefined) roots = env.split(path.delimiter).filter(Boolean);
-  else {
-    const h = os.homedir(), docs = path.join(h, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
-    roots = [path.join(h, 'Library', 'Mobile Documents'), path.join(h, 'Library', 'CloudStorage')];
-    if (exists(path.join(docs, 'Desktop')) || exists(path.join(docs, 'Documents'))) roots.push(path.join(h, 'Desktop'), path.join(h, 'Documents'));
-  }
-  const norm = (x) => (process.platform === 'darwin' ? x.toLowerCase() : x);
-  for (const r of roots) { const rr = real(r); if (norm(p) === norm(rr) || norm(p).startsWith(norm(rr + path.sep))) return r; }
-  return null;
-}
+const syncedRootOf = (p) => syncedRootOfShared(p, { roots: syncedRoots() }); // the same roots as install.mjs (platform.mjs)
 
 // ── discover ─────────────────────────────────────────────────────────────────
 function stackOf(dir) {
@@ -507,7 +499,8 @@ export function allowRules(stagingArg) {
     ...['migrate', 'sources', 'quotes', 'coverage'].map((c) => [`Bash(${ob} ${c} "${st}" *)`, `onboarding's ${c} step on this staging copy`]),
     [`Bash(node "${path.join(kit, 'install.mjs')}" "${st}" *)`, 'the installer, on this staging copy only'],
     [`Bash(node "${path.join(st, '.claude', 'hooks', 'clockwork-doctor.mjs')}" *)`, "the staging copy's doctor report"],
-    [`Bash(env -u CLAUDE_PROJECT_DIR CLOCKWORK_ROOT="${st}" node "${path.join(st, '.claude', 'tools', 'registry.mjs')}" *)`, 'registry rows in the staging copy, one at a time'],
+    [`Bash(node "${path.join(st, '.claude', 'tools', 'registry.mjs')}" --root "${st}" *)`, 'registry rows in the staging copy, one at a time'],
+    ['Bash(pandoc * -t plain *)', 'read .docx/.rtf/.odt as text with pandoc, where it is installed'],
     ...(process.platform === 'darwin' ? [['Bash(textutil -convert txt -stdout *)', 'read .docx/.pages/.rtf as text (macOS)']] : []),
   ];
   return { staging: st, rules: rules.map(([rule, why]) => ({ rule, why })) };
@@ -1435,12 +1428,30 @@ function approved(planText) {
 }
 const applySkip = (rel) => rel === MANIFEST || rel === PLAN || rel.split('/')[0] === WORKDIR;
 const q = (s) => `"${String(s).replace(/(["\\$`])/g, '\\$1')}"`;
-// Undo by hand: the exact Terminal commands, written before the first write so a crash cannot lose them.
+// Undo: one node command for any shell, then the same steps by hand for a POSIX shell (macOS, Linux), written before
+// the first write so a crash cannot lose them.
+const OB_SELF = fileURLToPath(import.meta.url);
 function restoreText(proj, bdirRel, writes) {
-  const L = ['# Undo this apply by hand: paste these lines into Terminal.', `cd ${q(proj)}`];
+  const L = ['# Undo this apply (any shell: bash, zsh, PowerShell, cmd):', `node ${q(OB_SELF)} restore ${q(proj)} ${q(path.join(proj, bdirRel))}`, '',
+    '# Or by hand in a POSIX shell (macOS, Linux):', `cd ${q(proj)}`];
   for (const x of writes) L.push(x.isNew ? `rm -f ${q(x.rel)}   # apply created it` : `cp -p ${q(path.posix.join(bdirRel, x.rel))} ${q(x.rel)}`);
   L.push(`shasum -a 256 -c ${q(path.posix.join(bdirRel, 'SHA256SUMS'))}   # every restored file must say OK`);
   return L.join('\n') + '\n';
+}
+// The undo as code (cross-check F-13): delete what apply created (CREATED.txt), copy every backed-up file back
+// (SHA256SUMS), and check each restored file against its recorded hash.
+export function restoreBackup(projectArg, backupArg) {
+  const proj = real(path.resolve(projectArg)), b = real(path.resolve(backupArg));
+  const sumsFile = path.join(b, 'SHA256SUMS'), createdFile = path.join(b, 'CREATED.txt');
+  if (!exists(sumsFile) || !exists(createdFile)) refuse(`${b} is not an apply backup (no SHA256SUMS or CREATED.txt)`);
+  const inside = (rel) => { const t = path.resolve(proj, rel); if (!within(t, proj) || t === proj) refuse(`${rel} is outside ${proj}`); return t; };
+  const sums = readText(sumsFile).split('\n').filter(Boolean).map((l) => { const m = /^([0-9a-f]{64}) {2}(.+)$/.exec(l); if (!m) refuse(`SHA256SUMS line not understood: ${l}`); return { h: m[1], rel: m[2] }; });
+  const created = readText(createdFile).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  for (const x of sums) { const buf = fs.readFileSync(path.join(b, x.rel)); if (sha(buf) !== x.h) refuse(`the backup of ${x.rel} does not match SHA256SUMS; nothing restored`); }
+  let removed = 0;
+  for (const rel of created) { const t = inside(rel); if (exists(t)) { fs.rmSync(t, { force: true }); removed++; } }
+  for (const x of sums) { const t = inside(x.rel); fs.mkdirSync(path.dirname(t), { recursive: true }); fs.copyFileSync(path.join(b, x.rel), t); if (sha(fs.readFileSync(t)) !== x.h) throw new Error(`${x.rel} did not verify after restore`); }
+  return { restored: sums.length, removed };
 }
 function isLinkedWorktree(dir) {
   const r = git(dir, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
@@ -1542,7 +1553,7 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
   // 3. nobody else working in it
   const live = liveSessions(proj);
   if (!live.checked) {
-    if (!allowLive) refuse(`could not check for live Claude sessions in the project (${live.error}); nothing written. --allow-live overrides only if the user says so.`);
+    if (!allowLive) refuse(`could not check for live Claude sessions in the project (${live.error}); nothing written. If claude is installed but not on this PATH, set CLOCKWORK_CLAUDE_BIN to its full path and run again; --allow-live overrides only if the user says so.`);
     say.push(`!!! --allow-live: live sessions were NOT checked (${live.error}).`);
   } else if (live.sessions.length) {
     const who = live.sessions.map((s) => `${s.name || s.sessionId} (${s.kind}, ${s.cwd})`).join('; ');
@@ -1578,7 +1589,7 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
   let done = 0;
   try { for (const x of writes) { writeAtomic(path.join(proj, x.rel), x.buf, x.mode); done++; } }
   catch (e) {
-    const err = new Error(`apply stopped after writing ${done} of ${writes.length} file(s): ${e.message}. The project is HALF-APPLIED. Backup: ${bRel}/. To finish: fix the cause, then run onboard.mjs apply ${q(st)} ${q(proj)} --yes --resume. To undo instead: run the commands in ${bRel}/RESTORE.txt.`);
+    const err = new Error(`apply stopped after writing ${done} of ${writes.length} file(s): ${e.message}. The project is HALF-APPLIED. Backup: ${bRel}/. To finish: fix the cause, then run onboard.mjs apply ${q(st)} ${q(proj)} --yes --resume. To undo instead: node ${q(OB_SELF)} restore ${q(proj)} ${q(bdir)} (also in ${bRel}/RESTORE.txt).`);
     err.halfApplied = true; throw err;
   }
   fs.rmSync(path.join(bdir, APPLYING), { force: true });
@@ -2179,8 +2190,21 @@ function main(argv) {
       if (!r.writes.length) return 'apply: nothing differs — nothing written';
       return `applied ${r.writes.length} file(s) · backup ${r.backup} · doctor ${r.doctor.ran ? `exit ${r.doctor.exit}` : 'not run'}`;
     }
+    case 'restore': {
+      if (a._.length < 2) refuse('usage: restore <project> <backup folder>');
+      const r = restoreBackup(a._[0], a._[1]);
+      return `restored ${r.restored} file(s) from the backup, removed ${r.removed} file(s) apply had created; every restored file matches SHA256SUMS`;
+    }
+    case 'version': {
+      const kitDir = path.dirname(path.dirname(OB_SELF));
+      if (Number(process.versions.node.split('.')[0]) < 22) refuse(`Node ${process.versions.node} is older than 22; install Node 22 or newer`);
+      let v = 'unknown'; try { v = readText(path.join(kitDir, 'VERSION')).trim(); } catch { /* stays unknown */ }
+      let pv = '';
+      if (a._[0]) { const m = path.join(path.resolve(a._[0]), '.claude', '.clockwork-manifest.json'); try { pv = ` · project ${JSON.parse(readText(m)).version || 'unknown'}`; } catch { pv = ' · project: no Clockwork manifest (not installed)'; } }
+      return `${v} · node ${process.versions.node}${pv}`;
+    }
     default:
-      refuse('usage: onboard.mjs discover|stage|census|migrate|compare|sources|coverage|rebase|apply … (see the top of this file)');
+      refuse('usage: onboard.mjs discover|stage|census|migrate|compare|sources|coverage|rebase|apply|restore|version … (see the top of this file)');
   }
 }
 

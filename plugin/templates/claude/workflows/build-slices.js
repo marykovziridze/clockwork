@@ -11,7 +11,7 @@ export const meta = {
 
 // Script API: https://code.claude.com/docs/en/workflows (meta literal; agent/parallel/phase/log, args, budget;
 // no filesystem, clock or random calls). agent() options used: agentType, isolation 'worktree', schema.
-// Why: parallel builders collide unless each owns its files (L40, L47, L50); fan out only independent slices (L43).
+// Why: parallel builders collide unless each owns its files; fan out only independent slices.
 // Model: the `builder` agent's own line (.claude/agents/builder.md): measure, then pin.
 
 const A = args || {}

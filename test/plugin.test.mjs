@@ -63,9 +63,10 @@ test('the plugin skill is /clockwork-sessions:onboard, finds the kit at ${CLAUDE
   assert.match(s, /^name: onboard$/m);
   assert.match(s, /^disable-model-invocation: true$/m, 'only the user starts onboarding');
   assert.doesNotMatch(s, /\/path\/to\/clockwork|\/clockwork-onboard/);
-  const kits = s.match(/KIT="\$\{CLOCKWORK_KIT:-\$\{CLAUDE_PLUGIN_ROOT\}\}"/g) || [];
-  assert.equal(kits.length, (read('plugin/onboard/SKILL.md').match(/KIT="\$\{CLOCKWORK_KIT:-/g) || []).length, 'every KIT line is rewritten');
-  assert.throws(() => pluginSkill('no kit line'), /no KIT=/);
+  // Fix 22: one KIT rule (a node line, any shell), its default rewritten to the plugin folder; no KIT="${…}" lines.
+  assert.match(s, /`node -p process\.env\.CLOCKWORK_KIT` prints, if not `undefined`; else this plugin's folder, `\$\{CLAUDE_PLUGIN_ROOT\}`/);
+  assert.doesNotMatch(s, /KIT="\$\{/);
+  assert.throws(() => pluginSkill('no kit line'), /no KIT line/);
 });
 
 test('the plugin root adds no hooks, agents or MCP servers: Clockwork hooks belong to the projects it onboards', () => {
@@ -85,7 +86,8 @@ test('Fix 6: the plugin carries /clockwork-sessions:upgrade, generated from onbo
   assert.match(s, /^name: upgrade$/m);
   assert.match(s, /^disable-model-invocation: true$/m, 'only the user starts it');
   assert.doesNotMatch(s, /\/path\/to\/clockwork|\/clockwork-upgrade\b|\/clockwork-onboard\b/);
-  assert.equal((s.match(/KIT="\$\{CLOCKWORK_KIT:-\$\{CLAUDE_PLUGIN_ROOT\}\}"/g) || []).length, 3, 'every block finds the installer in the plugin folder');
+  assert.match(s, /prints, if not `undefined`; else `\$\{CLAUDE_PLUGIN_ROOT\}`/, 'KIT defaults to the plugin folder (Fix 22: no shell variable)');
+  assert.equal((s.match(/node "<KIT>\/install\.mjs"/g) || []).length, 3, 'every block runs the plugin folder\'s installer');
   // Every installer flag the skill names exists, and the steps run plan, apply and removal.
   const usage = /const USAGE = '([^']+)'/.exec(read('plugin/install.mjs'))[1];
   for (const m of s.matchAll(/(?<![\w-])--([a-z][a-z-]*)/g)) assert.ok(usage.includes(`--${m[1]}`), `install.mjs has no --${m[1]}`);
@@ -96,10 +98,10 @@ test('Fix 6: the plugin carries /clockwork-sessions:upgrade, generated from onbo
 test('Fix 6: the onboarding skill carries its version and finds mapping.md in the plugin (E-24, E-16)', () => {
   const src = read('plugin/onboard/SKILL.md'), s = read('plugin/skills/onboard/SKILL.md');
   assert.equal((src.match(/0\.0\.0-unstamped/g) || []).length, 1, 'the source holds the version mark once');
-  assert.match(s, new RegExp(`cat "\\$KIT/VERSION"\` prints \`${read('plugin/VERSION').trim().replace(/\./g, '\\.')}\``), 'the plugin copy compares the kit with its own version');
+  assert.match(s, new RegExp(`onboard\\.mjs" version\` prints \`OK ${read('plugin/VERSION').trim().replace(/\./g, '\\.')} …\``), 'the plugin copy compares the kit with its own version');
   for (const m of s.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/(onboard\/[\w.-]+)/g)) assert.ok(fs.existsSync(path.join(PLUGIN, m[1])), `${m[1]} is in the plugin`);
   assert.doesNotMatch(s.replace(/\$\{CLAUDE_PLUGIN_ROOT\}\/onboard\/(mapping|plan-template)\.md/g, ''), /(?<![/\w])mapping\.md/, 'no bare mapping.md: the skill folder has only SKILL.md');
-  assert.equal(pluginSkill('KIT="${CLOCKWORK_KIT:-/path/to/clockwork}" 0.0.0-unstamped /clockwork-upgrade', '9.9.9'), 'KIT="${CLOCKWORK_KIT:-${CLAUDE_PLUGIN_ROOT}}" 9.9.9 /clockwork-sessions:upgrade');
+  assert.equal(pluginSkill('`node -p process.env.CLOCKWORK_KIT` prints, if not `undefined`; else `/path/to/clockwork` 0.0.0-unstamped /clockwork-upgrade', '9.9.9'), '`node -p process.env.CLOCKWORK_KIT` prints, if not `undefined`; else `${CLAUDE_PLUGIN_ROOT}` 9.9.9 /clockwork-sessions:upgrade');
 });
 
 // The generated plugin skills are what Claude Code loads, and they run longer than their sources (the plugin paths
@@ -118,5 +120,5 @@ test('N15: the old kit path answers an old /clockwork-onboard copy with the exac
   assert.equal(r.stdout.trim(), `ERR this /clockwork-onboard copy is older than the kit: it points at ${REPO}, and the kit moved to ${path.join(REPO, 'plugin')}. Refresh the copy, then start /clockwork-onboard again: node "${path.join(REPO, 'plugin', 'install.mjs')}" --global-skill --apply`);
   const skill = read('plugin/skills/onboard/SKILL.md');
   assert.doesNotMatch(skill, /--global-skill --apply/, 'a plugin user cannot fix a version mismatch with --global-skill');
-  assert.match(skill, /\$CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin \(`claude plugin update clockwork-sessions@clockwork`\)/);
+  assert.match(skill, /CLOCKWORK_KIT points at another kit: stop; they unset it, or update the plugin \(`claude plugin update clockwork-sessions@clockwork`\)/);
 });

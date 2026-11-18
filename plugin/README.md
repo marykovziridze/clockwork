@@ -34,7 +34,7 @@ Each step: [docs/how-it-works.md](https://github.com/marykovziridze/clockwork/bl
 
 ## Install
 
-Needs Claude Code, git and Node.js. Overnight runs need macOS; removing finished worktrees needs macOS or Linux with lsof.
+Needs Claude Code, git and Node.js (checks of a web page: a browser MCP server). Overnight runs need macOS; removing finished worktrees needs macOS or Linux with lsof.
 
 As a Claude Code plugin, then run `/clockwork-sessions:onboard` in the project:
 
