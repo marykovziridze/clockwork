@@ -67,4 +67,4 @@ In the kit folder, `node --test --test-timeout=180000 test/` runs every test off
 
 ## License
 
-MIT. Provided as is, without warranty.
+MIT. Provided as is, without warranty. Questions: [GitHub Discussions](https://github.com/marykovziridze/clockwork/discussions) (issues are off).

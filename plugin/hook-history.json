@@ -64,7 +64,7 @@
       }
     },
     {
-      "kit": "after 2.5.0 (unreleased): onFailure block on both PreToolUse hooks",
+      "kit": "between 2.5.0 and 2.6.0, never released: onFailure block on both PreToolUse hooks",
       "hooks": {
         "SessionStart": [
           {
@@ -128,7 +128,7 @@
       }
     },
     {
-      "kit": "after 2.5.0 (unreleased): exec form, PowerShell and NotebookEdit in the matchers",
+      "kit": "2.6.0: exec form, PowerShell and NotebookEdit in the matchers",
       "hooks": {
         "SessionStart": [
           {
@@ -271,7 +271,7 @@
       }
     },
     {
-      "kit": "after 2.5.0 (unreleased): Codex finds the project in a sub-folder of its repository",
+      "kit": "2.6.0: Codex finds the project in a sub-folder of its repository",
       "hooks": {
         "SessionStart": [
           {

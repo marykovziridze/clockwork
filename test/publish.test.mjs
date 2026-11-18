@@ -140,3 +140,22 @@ test('later publishes add one commit and drop deleted files; the same kit twice 
   assert.equal(res.code, 0, res.out); assert.match(res.out, /replacing main at [0-9a-f]{7}: its old history is no longer reachable/);
   assert.equal(commits(r).length, 1);
 });
+
+test('release gate (fix 26): refuses while CHANGELOG.md has a filled Unreleased section, or from another branch', () => {
+  priv(PRIV);
+  const r = bare();
+  const k1 = kit({ files: { 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n- a change\n\n## 9.9.9 (2026-11-18)\n- done\n' } });
+  let res = run(k1, r);
+  assert.equal(res.code, 1, res.out);
+  assert.match(res.out, /CHANGELOG\.md still has a filled "## Unreleased" section \(1 line\(s\)\)/);
+  const k2 = kit({ files: { 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n## 9.9.9 (2026-11-18)\n- done\n' } });
+  res = run(k2, r);
+  assert.equal(res.code, 0, `an empty Unreleased heading passes: ${res.out}`);
+  git(k2, 'checkout', '-q', '-b', 'wip');
+  res = run(k2, r, '--apply');
+  assert.equal(res.code, 1, res.out);
+  assert.match(res.out, /the kit is on branch wip, not main/);
+  res = run(k2, r, '--from', 'wip');
+  assert.equal(res.code, 0, res.out);
+  assert.equal(git(TMP, 'ls-remote', r), '', 'nothing pushed');
+});
