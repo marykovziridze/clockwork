@@ -1,0 +1,51 @@
+{
+  "env": {
+    "OVERNIGHT": "1"
+  },
+  "remoteControlAtStartup": false,
+  "disableClaudeAiConnectors": true,
+  "allowedMcpServers": [],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task|Workflow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-bash.mjs"
+            ],
+            "timeout": 15,
+            "onFailure": "block",
+            "statusMessage": "Clockwork: overnight launch cap and stop time"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "denyInsteadOfPrompting": true,
+    "allow": [
+      "Workflow(verify-change)",
+      "Workflow(build-slices)"
+    ],
+    "deny": [
+      "Bash(gh pr merge *)",
+      "Bash(scp *)",
+      "Bash(sftp *)",
+      "Bash(lftp *)",
+      "Bash(ssh *)",
+      "Bash(curl * -T *)",
+      "Bash(curl -T *)",
+      "Bash(curl * --upload-file *)",
+      "Bash(wp * --ssh=*)",
+      "Bash(wget * --post-*)",
+      "Bash(wget --post-*)",
+      "Bash(http POST *)",
+      "Bash(http PUT *)",
+      "Bash(http PATCH *)",
+      "Bash(http DELETE *)"
+    ]
+  }
+}
