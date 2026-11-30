@@ -9,7 +9,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const OB_DIR = path.join(KIT, 'onboard');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const SKILL = read(OB_DIR, 'SKILL.md');
@@ -85,7 +85,7 @@ async function simulate(argsIn, overrides = {}) {
   const meta = await fn(agent, parallel, pipeline, (t) => phases.push(t), (m) => logs.push(m), argsIn);
   return { calls, phases, logs, meta };
 }
-const ARGS = { kit: '/kit', project: '/Users/x/Desktop/Demo Project', staging: '/Users/x/dev/.clockwork-onboard/demo-project-20260930-1200', date: '2026-09-30', case: 'B', discoverJson: '/s/discover.json', censusBefore: '/s/census-before.json' };
+const ARGS = { kit: '/kit', project: '/Users/x/Desktop/Demo Project', staging: '/Users/x/dev/.clockwork-onboard/demo-project-20260930-1200', date: '2026-09-30', case: 'B', discoverJson: '/s/discover.json', censusBefore: '/s/census-before.json', maxAgents: 600 };
 const HAPPY = {
   inventory: { sources: [
     { path: 'CLAUDE.md', bytes: 9000, lens: 'instructions', reader: 'text', textPath: 'CLAUDE.md', units: [{ label: '1', from: 1, to: 200 }], registeredInV1DocMap: false, sweep: false, why: '' },
@@ -99,7 +99,8 @@ const HAPPY = {
   'install+migrate': { installExit: 0, installLast: 'OK applied 40 change(s)', migrateExit: 0, migrateLast: 'OK migrate 0 change(s)', stopped: false },
   extract: { items: [{ n: 1, type: 'task', summary: 'Do x', quote: 'we will do x', where: 'line 3', owner: '', due: '', dated: '', confidence: 'high' }, { n: 2, type: 'fact', summary: 'Y', quote: 'made up', where: 'line 9', owner: '', due: '', dated: '', confidence: 'low' }] },
   quotes: { checks: [{ n: 1, found: true, exact: 'we will do x' }, { n: 2, found: false, exact: '' }] },
-  merge: { items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: 'done|tbd|PM/notes 1.md line 3', status: '⬜ OPEN', supersededBy: '' }] },
+  // Fix 21: the merge agent runs onboard.mjs quotes on the batch's items first and reports how many it checked.
+  merge: (base, prompt) => { const m = /FIRST, the quote check[^\n]*\n(\[[^\n]*\])\n/.exec(prompt); return { ...base, ...{ items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: 'done|tbd|PM/notes 1.md line 3', status: '⬜ OPEN', supersededBy: '' }] }, quoteCheck: { checked: m ? JSON.parse(m[1]).length : 0, notFound: [] } }; },
   dispatch: { minted: [{ key: 'k1', id: 'T-1', file: 'TASKS.md' }] },
   check: { lost: 0, doctorExit: 0, registryCheckExit: 0 },
   verifier: { verdict: 'nothing_found' },
@@ -165,7 +166,7 @@ test('SKILL.md and the workflow use only install.mjs, registry.mjs and doctor fl
     for (const m of text.matchAll(/clockwork-doctor\.mjs"([^\n]*)/g)) for (const f of m[1].split(/\s>{1,2}\s|;|`/)[0].matchAll(/--([a-z][a-z-]*)/g)) assert.ok(doc.has(f[1]), `${name}: doctor has no --${f[1]}`);
   }
   // Every other --flag the skill mentions belongs to a known tool, the claude CLI (--add-dir) or the skill itself (--only).
-  const known = new Set([...Object.values(onboardCli().subs).flatMap((s) => [...s]), ...inst, ...regFlags, ...doc, 'add-dir', 'only']);
+  const known = new Set([...Object.values(onboardCli().subs).flatMap((s) => [...s]), ...inst, ...regFlags, ...doc, 'add-dir', 'only', 'staging']); // Fix 19: --staging is the skill's own argument (come back to a run)
   for (const m of SKILL.matchAll(/(?<![\w-])--([a-z][a-z-]*)/g)) assert.ok(known.has(m[1]), `SKILL.md mentions unknown flag --${m[1]}`);
 });
 
@@ -191,7 +192,7 @@ test('workflow: a full stubbed run uses the right models, guards every prompt an
   assert.deepEqual([...new Set(phases)], ['Discover', 'Map', 'Install', 'Condense', 'Seed', 'Sweep', 'Check', 'Verify', 'Report']);
   const by = (re) => calls.filter((c) => re.test(c.label));
   for (const c of by(/^(inventory|discover-|extract-|quotes-|install\+migrate|seed-rows|dispatch-|check$|sweep-checker|sample-)/)) assert.equal(c.model, 'sonnet', `${c.label} runs on sonnet`);
-  for (const c of by(/^(map|condense-|merge-|verifier|report)$|^(condense|merge)-/)) assert.equal(c.model, 'opus', `${c.label} runs on opus`);
+  for (const c of by(/^(map|condense-|merge-|verifier|report)$|^(condense|merge)-/)) assert.equal(c.model, undefined, `${c.label} runs on the session's model (Fix 9: no opus pin)`);
   assert.ok(by(/^discover-/).length >= 2, 'one discovery agent per source type, in parallel');
   assert.equal(by(/^verifier$/).length, 1);
   assert.match(by(/^verifier$/)[0].prompt, /PROVE that onboarding lost something, invented something, or decided something silently/);
@@ -206,11 +207,15 @@ test('workflow: a full stubbed run uses the right models, guards every prompt an
   assert.match(inst, /install\.mjs" "\/Users\/x\/dev\/\.clockwork-onboard\/demo-project-20260930-1200" --project "Demo" --stack nextjs\s+\(dry run\)/);
   assert.match(inst, /--apply/);
   assert.match(inst, /migrate "\/Users\/x\/dev[^"]*" --dry-run --reports-dir "\.claude\/reports\/onboarding-2026-09-30"/);
-  // a quote the checker could not find is reported, not silently dropped
+  // Fix 21 (F-15): no quote-check agent for text units; the merge agent runs onboard.mjs quotes on the batch first
+  assert.equal(by(/^quotes-/).length, 0, 'no quote-check agent per unit');
+  const merge1 = by(/^merge-1$/)[0].prompt;
+  assert.match(merge1, /onboard\.mjs" quotes "\/Users\/x\/dev\/[^"]*" "[^"]*\/quotes-batch-1\.json" --json/);
+  assert.equal(JSON.parse(/FIRST, the quote check[^\n]*\n(\[[^\n]*\])\n/.exec(merge1)[1]).length, 6, 'every extracted item of the batch is checked in code');
   const report = by(/^report$/)[0].prompt;
   const data = JSON.parse(report.slice(report.indexOf('DATA: ') + 6));
   assert.equal(data.status, 'staged-for-review');
-  assert.ok(data.sweep.dropped.some((d) => /quote not found/.test(d)), 'failed quotes are listed as dropped');
+  assert.match(calls.filter((c) => /^dispatch-/.test(c.label) && c.phase === 'Sweep').map((c) => c.prompt).join('\n'), /"key":"k1"/, 'a checked batch is dispatched');
   assert.equal(data.sweep.units, 3);
   assert.match(report, /approved: false/);
   assert.ok(logs.some((l) => /^STOP\. Nothing was applied/.test(l)), 'last log line tells the session to stop');
@@ -264,9 +269,13 @@ test('plan template: approved: false, the "Archived verbatim" section compare re
   const afterC = census(dir);
   assert.ok(compare(before, afterC, PLAN_TPL).lost.length > 0, 'the bare template accounts for nothing');
   const filled = PLAN_TPL.replace(/(## Archived verbatim\n(?:<!--[\s\S]*?-->\n)?)/, '$1- `docs/old guide.md` → .claude/reports/onboarding-2026-09-30/originals/docs/old guide.md\n');
-  const r = compare(before, afterC, filled);
-  assert.equal(r.lost.length, 0, `named in Archived verbatim → accounted for: ${JSON.stringify(r.lost)}`);
-  assert.ok(r.planned.length > 0);
+  // Fix 19 (F-8): named in the plan but held by no copy is still LOST; named AND copied verbatim is accounted for.
+  assert.equal(compare(before, afterC, filled).lost.length, 3, 'the plan\'s word alone proves nothing');
+  fs.mkdirSync(path.join(dir, '.claude/reports/onboarding-2026-09-30/originals/docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude/reports/onboarding-2026-09-30/originals/docs/old guide.md'), '# Old guide\nRule one stays.\nRule two stays.\n');
+  const r = compare(before, census(dir), filled);
+  assert.equal(r.lost.length, 0, `named in Archived verbatim and copied → accounted for: ${JSON.stringify(r.lost)}`);
+  assert.ok(r.reportOnly.length > 0);
 });
 
 test('mapping.md: a table per case and every source type the contract names', () => {
@@ -366,13 +375,19 @@ test('workflow: the design table is filled from this project only; unfilled rows
   assert.match(calls.find((c) => c.label === 'seed-rows').prompt, /is "not set", never an invented value/);
 });
 
-test('workflow: an item whose quote was never checked is dropped and listed, never written', async () => {
-  const { calls } = await simulate(ARGS, { ...HAPPY, quotes: () => null });
+test('workflow: an item whose quote was never checked is never written (Fix 21: a merge without the code check writes nothing; a PDF unit whose quote agent died is dropped)', async () => {
+  const { calls, logs } = await simulate(ARGS, { ...HAPPY, merge: (base) => ({ ...base, items: [{ key: 'k1', type: 'task', summary: 'Do x', quote: 'we will do x', sources: [{ path: 'PM/notes 1.md', where: 'line 3' }], file: 'TASKS.md', section: '## Open', prefix: 'T', title: 'Do x', cells: '', status: '', supersededBy: '' }], quoteCheck: { checked: 0, notFound: [] } }) });
+  assert.ok(logs.some((l) => /quote check did not run on all 6 item\(s\); nothing from this batch is written/.test(l)));
   const report = calls.find((c) => c.label === 'report').prompt;
   const data = JSON.parse(report.slice(report.indexOf('DATA: ') + 6));
-  assert.ok(data.sweep.dropped.some((x) => /quote NOT CHECKED/.test(x)), data.sweep.dropped.join('\n'));
-  const merge = calls.find((c) => c.label === 'merge-1');
-  assert.ok(!merge, 'nothing unchecked reaches the merge step');
+  const disp = calls.filter((c) => /^dispatch-/.test(c.label) && c.phase === 'Sweep').map((c) => c.prompt).join('\n');
+  assert.doesNotMatch(disp, /"key":"k1"/, 'the unchecked batch\'s rows are not dispatched');
+  assert.ok(data.sweep.batches >= 1 && data.sweep.contradictions !== undefined);
+  const pdfInv = { ...HAPPY.inventory, sources: [{ path: 'docs/deck.pdf', bytes: 9000, lens: 'comms', reader: 'pdf', textPath: 'docs/deck.pdf', units: [{ label: '1', from: 1, to: 10 }], registeredInV1DocMap: false, sweep: true, why: '' }] };
+  const pdf = await simulate(ARGS, { ...HAPPY, inventory: pdfInv, map: { ...HAPPY.map, sweepSources: ['docs/deck.pdf'] }, quotes: () => null });
+  const pdata = JSON.parse(pdf.calls.find((c) => c.label === 'report').prompt.split('DATA: ')[1]);
+  assert.ok(pdata.sweep.dropped.some((x) => /quote NOT CHECKED/.test(x)), 'a PDF unit still gets a quote agent; when it dies, nothing unchecked is written');
+  assert.ok(!pdf.calls.find((c) => c.label === 'merge-1'), 'nothing unchecked reaches the merge step');
   assert.match(calls.find((c) => c.label === 'sweep-checker').prompt, /every path under the plan's "## Kept in place"/);
 });
 
@@ -407,7 +422,7 @@ test('workflow: a design condense is followed by the mechanical coverage check a
   assert.match(mech.prompt, /onboard\.mjs" coverage "\/Users\/x\/dev\/\.clockwork-onboard\/demo-project-20260930-1200" --json/);
   assert.match(mech.prompt, /You write NOTHING in this step/);
   const sem = calls.find((c) => c.label === 'coverage-semantic');
-  assert.equal(sem.model, 'opus'); assert.match(sem.prompt, /FRESH design-coverage checker: you did not condense/);
+  assert.equal(sem.model, undefined); assert.match(sem.prompt, /FRESH design-coverage checker: you did not condense/);
   assert.match(sem.prompt, /"must" is not "should", "never" is not "avoid"/);
   const fix = calls.find((c) => c.label === 'coverage-fix');
   assert.match(fix.prompt, /"never\\" became \\"avoid\\"|never\\" became/); assert.match(fix.prompt, /row CO-9 is not in/);
@@ -425,4 +440,19 @@ test('workflow: no design job (or sweep mode) runs no coverage step; a clean fir
   assert.ok(!(await simulate({ ...ARGS, case: 'A', mode: 'sweep' }, HAPPY)).calls.some((c) => /^coverage-/.test(c.label)));
   const clean = await simulate(ARGS, { ...HAPPY, 'coverage-check': { exit: 0, required: true, unmapped: 0, problems: [], last: 'OK' } });
   assert.ok(clean.calls.some((c) => c.label === 'coverage-check') && !clean.calls.some((c) => c.label === 'coverage-fix'));
+});
+
+// Fix 24 (cross-check F-18): one stubbed onboarding run in solo mode with one agent model.
+test('workflow: solo mode with agentModel haiku: every agent on haiku, install --mode solo, no client routes', async () => {
+  const { calls } = await simulate({ ...ARGS, solo: true, agentModel: 'haiku' }, HAPPY);
+  assert.ok(calls.length > 10);
+  for (const c of calls) {
+    assert.equal(c.model, 'haiku', `${c.label} runs on the pinned model`);
+    assert.match(c.prompt, /SOLO MODE \(binding, decision D17\)/, `${c.label} carries the solo rule`);
+    assert.doesNotMatch(c.prompt, /prefix CD/, `${c.label} never routes to a CD row`);
+  }
+  const inst = calls.find((c) => c.label === 'install+migrate').prompt;
+  assert.match(inst, /--mode solo/); assert.match(inst, /--agent-model haiku/);
+  const merge = calls.filter((c) => /^merge-/.test(c.label)).map((c) => c.prompt).join('\n');
+  assert.match(merge, /DECISIONS\.md "## Decisions" \(prefix D/); assert.match(merge, /Never CLIENT, CD, C, Q or MEETING-LOG/);
 });

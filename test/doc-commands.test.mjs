@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw doc commands '));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -34,7 +34,7 @@ function fixture(i) {
   fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ project: 'x', registryDir: '.claude', siteDir: '.' }));
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), '# TASKS\nx\n**Last updated:** 2026-09-01\n> **ID counter — next free: `T-2`**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n| T-1 | a | 🔧 BUILT · sha abc1234 |\n');
   fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); // the verifier's report exists: ✅ VERIFIED checks it
-  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), '# verify T-1\nPASS\n');
+  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), '# verify T-1\nVERDICT: PASS · https://preview.example · abc1234 · 2026-09-01\n');
   return root;
 }
 

@@ -9,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
 
-const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'claude', 'tools', 'registry.mjs');
+const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw registry test '));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
@@ -92,22 +92,29 @@ test('(a) race: 20 parallel mints get 20 unique consecutive IDs, 20 rows, counte
   assert.ok(!fs.existsSync(path.join(root, '.claude', '.state', 'locks', 'registry.lock')), 'lock released');
 });
 
-test('(b) stale lock: dead PID and old mtime are broken with a notice; a live fresh lock is waited on then refused', () => {
+// Fix 23 changed this test (B-9): an old lock whose holder is alive on this machine used to be broken after 60 s.
+test('(b) stale lock: a dead PID, or an old lock from another machine, is broken with a notice; a live holder, fresh or old, is waited on then refused', () => {
   const root = project();
   const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
-  const plant = (pid, ageS = 0) => {
+  const plant = (pid, ageS = 0, host = os.hostname()) => {
     fs.mkdirSync(lock, { recursive: true });
     const o = path.join(lock, 'owner.json');
-    fs.writeFileSync(o, JSON.stringify({ pid, host: os.hostname(), token: `planted-${pid}`, cmd: 'test', since: 'x' }));
+    fs.writeFileSync(o, JSON.stringify({ pid, host, token: `planted-${pid}`, cmd: 'test', since: 'x' }));
     if (ageS) { const t = new Date(Date.now() - ageS * 1000); fs.utimesSync(o, t, t); fs.utimesSync(lock, t, t); }
   };
   const dead = spawnSync(process.execPath, ['-e', '0']).pid;
   plant(dead);
   let r = run(root, ['mint', 'T', '--title', 'after dead holder']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, new RegExp(`broke stale registry lock .*holder PID ${dead} is not running`));
-  plant(process.pid, 120);
+  plant(process.pid, 120, 'another-machine');
   r = run(root, ['mint', 'T', '--title', 'after old lock']);
   assert.equal(r.code, 0, r.out); assert.match(r.out, /broke stale registry lock .*older than 60 s/);
+  plant(process.pid, 120);
+  let held = sha(tasks(root));
+  r = run(root, ['mint', 'T', '--title', 'live old holder'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /^ERR registry lock busy/); assert.doesNotMatch(r.out, /broke/);
+  assert.equal(sha(tasks(root)), held, 'a live holder is never broken, however old its lock');
+  fs.rmSync(lock, { recursive: true });
   plant(process.pid);
   const before = sha(tasks(root));
   r = run(root, ['mint', 'T', '--title', 'blocked'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
@@ -188,7 +195,7 @@ test('(e) legacy v1 TASKS.md: header + 20 rows parse; check, next, mint, status 
   const src = loadPrivate()?.live?.legacyTasks;
   if (!src) { t.skip(`no live.legacyTasks in ${PRIVATE_FILE}`); return; }
   if (!fs.existsSync(src)) { t.skip(`${src} not on this machine`); return; }
-  const { offloadState } = await import(new URL('../templates/claude/tools/registry.mjs', import.meta.url).href);
+  const { offloadState } = await import(new URL('../plugin/templates/claude/tools/registry.mjs', import.meta.url).href);
   if (offloadState(src) !== 'local') { t.skip(`${src} is offloaded by iCloud: not read`); return; }
   const text = fs.readFileSync(src, 'utf8'); // read-only; the copy goes to a temp fixture
   const lines = text.split('\n');
@@ -217,8 +224,10 @@ test('(e) legacy v1 TASKS.md: header + 20 rows parse; check, next, mint, status 
   assert.ok(after.includes(rows[19]), 'existing rows untouched');
   const built = rows.map((r) => /^\|\s*(T-\d+)/.exec(r)[1]).find((id, i) => /\|\s*🔧 \*\*/.test(rows[i]));
   if (built) {
-    assert.equal(run(root, ['status', built, '✅ VERIFIED reports/verify.md']).code, 0);
-    assert.match(fs.readFileSync(tasks(root), 'utf8'), new RegExp(`^\\| ${built} \\|.*\\| ✅ VERIFIED reports/verify\\.md \\*\\*`, 'm'), 'legacy bold status keeps its text, only the marker changes');
+    fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', 'reports', `${built}-verify-abc1234.md`), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+    assert.equal(run(root, ['status', built, `✅ VERIFIED reports/${built}-verify-abc1234.md`]).code, 0);
+    assert.match(fs.readFileSync(tasks(root), 'utf8'), new RegExp(`^\\| ${built} \\|.*\\| ✅ VERIFIED reports/${built}-verify-abc1234\\.md \\*\\*`, 'm'), 'legacy bold status keeps its text, only the marker changes');
   }
   const padded = rows.map((r) => /^\|\s*(T-0\d+)/.exec(r)?.[1]).find(Boolean);
   if (padded) assert.equal(run(root, ['append', `T-${Number(padded.slice(2))}`, '--text', 'unpadded lookup']).last, `OK ${padded}`);
@@ -271,32 +280,38 @@ test('check flags duplicates; a crash exits 2 with ERR crash', () => {
   assert.equal(r.code, 2); assert.match(r.last, /^ERR crash:/);
 });
 
-test('✅ VERIFIED on a task: refused from OPEN or without evidence; allowed from BUILT with a report path or sha', () => {
+// Fix 13 changed this test: a report path or a sha used to be enough; now only the verifier's verdict file is.
+test('✅ VERIFIED on a task: refused from OPEN or without evidence; allowed from BUILT with the verifier\'s verdict file', () => {
   const root = project({ rows: ['| T-1 | a | ⬜ OPEN |', '| T-2 | b | 🔧 BUILT · 1a2b3c4 |'] });
   const before = sha(tasks(root));
-  const open = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify.md']);
+  const open = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify-abc1234.md']);
   assert.equal(open.code, 1); assert.match(open.last, /is OPEN, not 🔧 BUILT/);
   const bare = run(root, ['status', 'T-2', '✅ VERIFIED']);
-  assert.equal(bare.code, 1); assert.match(bare.last, /needs the fresh verifier's evidence/);
+  assert.equal(bare.code, 1); assert.match(bare.last, /needs the verifier's report/);
   assert.equal(sha(tasks(root)), before, 'refusals write nothing');
-  const ghost = run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify.md, PASS at 390/1440']);
-  assert.equal(ghost.code, 1); assert.match(ghost.last, /evidence not found: reports\/T-2-verify\.md.*not who made it/);
-  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify.md'), 'PASS\n');
-  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify.md, PASS at 390/1440']).last, 'OK T-2');
+  const ghost = run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify-abc1234.md, PASS at 390/1440']);
+  assert.equal(ghost.code, 1); assert.match(ghost.last, /evidence refused: reports\/T-2-verify-abc1234\.md \(no such file/);
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED reports/T-2-verify-abc1234.md, PASS at 390/1440']).last, 'OK T-2');
   const minted = run(root, ['mint', 'T', '--title', 'x', '--status', '✅ VERIFIED abc1234']);
   assert.equal(minted.code, 1, 'a task is never minted closed');
   const m = run(root, ['mint', 'T', '--title', 'no criterion']);
   assert.equal(m.code, 0); assert.match(m.out, /WARN: a T row needs --cells "closes when/);
 });
 
-test('✅ VERIFIED in a git repository: a sha that is not a commit is refused, the verified commit is accepted (final round)', () => {
+// Fix 13 changed this test: a bare commit sha and a URL used to close a task; now they are refused.
+test('✅ VERIFIED in a git repository: the verdict file\'s sha must be a commit; a bare sha or a URL is refused', () => {
   const root = project({ rows: ['| T-1 | a | 🔧 BUILT |', '| T-2 | b | 🔧 BUILT |'] });
   git(root, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(root, 'a.txt'), 'a'); git(root, 'add', 'a.txt'); git(root, 'commit', '-qm', 'build T-1');
   const head = git(root, 'rev-parse', '--short', 'HEAD');
-  const fake = run(root, ['status', 'T-1', '✅ VERIFIED abc1234']);
-  assert.equal(fake.code, 1, fake.out); assert.match(fake.last, /evidence not found: abc1234/);
-  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head}`]).last, 'OK T-1');
-  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED https://preview.example.com/t2 checked at 390 and 1440']).last, 'OK T-2', 'a URL cannot be checked offline and is taken');
+  const rep = path.join(root, '.claude', 'reports'); fs.mkdirSync(rep, { recursive: true });
+  fs.writeFileSync(path.join(rep, 'T-1-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
+  const fake = run(root, ['status', 'T-1', '✅ VERIFIED reports/T-1-verify-abc1234.md']);
+  assert.equal(fake.code, 1, fake.out); assert.match(fake.last, /abc1234 is not a commit here/);
+  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head}`]).code, 1, 'a bare sha is not a verdict');
+  assert.equal(run(root, ['status', 'T-2', '✅ VERIFIED https://preview.example.com/t2 checked at 390 and 1440']).code, 1, 'a URL is not a verdict');
+  fs.writeFileSync(path.join(rep, `T-1-verify-${head}.md`), `# T-1\nVERDICT: PASS · https://p.example · ${head} · 2026-09-30\n`);
+  assert.equal(run(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${head} · reports/T-1-verify-${head}.md`]).last, 'OK T-1');
 });
 
 test('show and list read the main copy; line appends or replaces one line; report never overwrites', () => {
@@ -431,7 +446,7 @@ test('one row rule, final round: combined keys, italic IDs and escaped pipes rea
 test('registry.mjs imported as a module runs nothing and exports its parser', () => {
   const src = `const R = await import(${JSON.stringify(new URL(`file://${TOOL}`).href)}); console.log(JSON.stringify(Object.keys(R).sort()));`
     + 'const p = R.parse("# T\\n> **ID counter — next free: `T-3`**\\n\\n## Open\\n| T-1 | a | ⬜ OPEN |\\n| T-1a | b | ⬜ OPEN |\\n");'
-    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived x | ✅ |"));';
+    + 'console.log(p.rows.length, p.counters[0].num, R.classify(R.statusOf(p.rows[0].text).text), R.rowIdOf("| T-12a | x |"), R.countsAsRow("| T-1 | → archived 2026-09-01 | ✅ |"));';
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', src], { cwd: TMP, env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const [keys, facts] = r.stdout.trim().split('\n');
@@ -478,7 +493,7 @@ test('a visual close after the user\'s look: the bare call is refused with the e
   const root = project({ rows: ['| T-1 | a | 🔎 VERIFYING · verifier PASS sha abc1234 · reports/T-1-verify-abc1234.md · the user\'s look owed |', '| T-2 | b | ⬜ OPEN |'] });
   const bare = run(root, ['status', 'T-1', '✅ VERIFIED the user\'s look 2026-09-30']);
   assert.equal(bare.code, 1); assert.match(bare.last, /status T-1 "✅ VERIFIED the user's look \d{4}-\d\d-\d\d · verifier PASS reports\/T-1-verify-<sha7>\.md"/);
-  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), 'PASS\n');
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), 'VERDICT: PASS · https://p.example · abc1234 · 2026-09-30\n');
   assert.equal(run(root, ['status', 'T-1', '✅ VERIFIED the user\'s look 2026-09-30 · verifier PASS reports/T-1-verify-abc1234.md']).last, 'OK T-1');
 });
 
@@ -523,4 +538,231 @@ test('offloaded clockwork.json (faked): the tool refuses before reading anything
   const r = run(root, ['next', 'T'], { CLOCKWORK_FAKE_OFFLOADED: cfg });
   assert.equal(r.code, 1, r.out + r.err);
   assert.ok(OFFLOAD_MSG.test(r.last) && r.last.includes('/.claude/clockwork.json'), r.last);
+});
+
+// ---------- compact (D-32 in the project that asked): older status text moves to reports/<ID>-history.md ----------
+const hist = (root, id) => path.join(root, '.claude', 'reports', `${id}-history.md`);
+const rowOf = (root, id) => fs.readFileSync(tasks(root), 'utf8').split('\n').find((l) => l.startsWith(`| ${id} |`));
+const LONG = ['round 1 builder note '.repeat(20).trim(), 'fresh verifier BLOCK 2026-10-02 '.repeat(12).trim(), 'fix round abc1234 '.repeat(15).trim()];
+// Paste the command an over-budget refusal names into a shell started OUTSIDE the project, as a session would.
+// The tool is installed at <root>/.claude/tools/registry.mjs in a real project, so it is copied there first.
+function pasteHint(root, errLine) {
+  const cmd = /`([^`]+)`/.exec(errLine)?.[1];
+  assert.ok(cmd, `no command in: ${errLine}`);
+  fs.mkdirSync(path.join(root, '.claude', 'tools'), { recursive: true });
+  fs.copyFileSync(TOOL, path.join(root, '.claude', 'tools', 'registry.mjs'));
+  return spawnSync('/bin/sh', ['-c', cmd], { cwd: os.tmpdir(), env: ENV, encoding: 'utf8' });
+}
+
+test('compact: a long row keeps ID, title, other cells, the current status and its opened date; the rest moves verbatim', () => {
+  const status = `🔧 BUILT round 3 abc1234 · ${LONG[0]} · opened 2026-10-01 · ${LONG[1]} · ${LONG[2]}`;
+  const root = project({ rows: ['| T-1 | first | ⬜ OPEN |', `| T-2 | second \\| piped | closes when x | ${status} |`] });
+  const before = rowOf(root, 'T-2');
+  const r = run(root, ['compact', 'T-2']);
+  assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK T-2');
+  assert.equal(rowOf(root, 'T-2'), '| T-2 | second \\| piped | closes when x | 🔧 BUILT round 3 abc1234 · opened 2026-10-01 · history reports/T-2-history.md (latest 2026-10-02) |');
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | first | ⬜ OPEN |', 'other rows untouched');
+  const h = fs.readFileSync(hist(root, 'T-2'), 'utf8');
+  assert.match(h, /^# T-2 status history\n/);
+  assert.match(h, /^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}, compact T-2 in TASKS\.md \(kept 1 segment\)$/m);
+  assert.ok(h.includes(`${LONG[0]}\n${LONG[1]}\n${LONG[2]}\n`), 'moved segments verbatim, one per line, in row order');
+  assert.ok(h.includes(`\n${before}\n`), 'the whole row before compaction, verbatim');
+  assert.match(r.out, /compact T-2: \d+ → \d+ chars; 3 segment\(s\) moved to \.claude\/reports\/T-2-history\.md/);
+  const c = run(root, ['check']);
+  assert.equal(c.code, 0, c.out); assert.match(c.out, /TASKS\.md: 2 rows/);
+});
+
+test('compact twice adds nothing; a later compaction appends a new section and never rewrites the earlier text', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT x · ${LONG[0]} · ${LONG[1]} |`] });
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
+  const prior = '# hand-kept notes\nkeep me exactly, no trailing newline';
+  fs.writeFileSync(hist(root, 'T-1'), prior);
+  assert.equal(run(root, ['compact', 'T-1']).last, 'OK T-1');
+  const once = fs.readFileSync(hist(root, 'T-1'), 'utf8'), rowOnce = rowOf(root, 'T-1');
+  assert.ok(once.startsWith(prior + '\n'), 'existing content kept byte for byte');
+  const again = run(root, ['compact', 'T-1']);
+  assert.equal(again.code, 0, again.out); assert.match(again.last, /^OK T-1 \(nothing to compact/);
+  assert.equal(fs.readFileSync(hist(root, 'T-1'), 'utf8'), once, 'second run: history unchanged');
+  assert.equal(rowOf(root, 'T-1'), rowOnce, 'second run: row unchanged');
+  assert.equal(run(root, ['append', 'T-1', '--text', 'later note']).last, 'OK T-1');
+  assert.equal(run(root, ['compact', 'T-1']).last, 'OK T-1');
+  const twice = fs.readFileSync(hist(root, 'T-1'), 'utf8');
+  assert.ok(twice.startsWith(once), 'second compaction appends after the first');
+  assert.equal(twice.match(/^## .*compact T-1/gm).length, 2);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT x · history reports/T-1-history.md (latest 2026-10-02) |', 'one pointer, never two, still carrying the latest moved date');
+});
+
+test('compact refuses an unknown ID, a pointer row and a bad --keep, and writes nothing', () => {
+  const root = project({ rows: ['| T-1 | a | 🔧 BUILT · x · y |', '| T-2 | → archived 2026-09-01 (TASKS-ARCHIVE.md) | ✅ VERIFIED |'] });
+  const before = sha(tasks(root));
+  for (const [args, re] of [[['compact', 'T-9'], /T-9 has no row in TASKS\.md/], [['compact', 'T-2'], /only a pointer/], [['compact', 'T-1', '--keep', '0'], /--keep takes a whole number/], [['compact', 'nope'], /not an ID/]]) {
+    const r = run(root, args); assert.equal(r.code, 1, r.out); assert.match(r.last, re);
+  }
+  assert.equal(sha(tasks(root)), before);
+  assert.ok(!fs.existsSync(path.join(root, '.claude', 'reports')), 'no history file made');
+});
+
+test('status over rowBudget names the exact compact command; after compact the same status succeeds, and ✅ VERIFIED still needs real evidence', () => {
+  const filler = 'builder note '.repeat(105).trim();
+  const root = project({ rows: [`| T-2 | b | closes when x | 🔧 BUILT 1a2b3c4 · ${filler} · opened 2026-10-01 |`] });
+  assert.ok([...rowOf(root, 'T-2')].length > 1400 && [...rowOf(root, 'T-2')].length <= 1500, 'fixture sits just under the budget');
+  const verified = '✅ VERIFIED evidence reports/T-2-verify-1a2b3c4.md, fresh verifier PASS at 390 and 1440 on every page, focus ring unchanged';
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-2-verify-1a2b3c4.md'), 'VERDICT: PASS · https://p.example · 1a2b3c4 · 2026-10-02\n');
+  const before = sha(tasks(root));
+  const full = run(root, ['status', 'T-2', verified]);
+  assert.equal(full.code, 1, full.out);
+  assert.match(full.last, /T-2 row would be \d+ chars \(rowBudget 1500\); run `cd '.+' && node '.+\/\.claude\/tools\/registry\.mjs' compact T-2` .*then run this command again/);
+  const app = run(root, ['append', 'T-2', '--text', 'x'.repeat(200)]);
+  assert.equal(app.code, 1); assert.match(app.last, /compact T-2/);
+  assert.equal(sha(tasks(root)), before, 'refusals write nothing');
+  const pasted = pasteHint(root, full.last);
+  assert.equal(pasted.status, 0, pasted.stdout + pasted.stderr); assert.match(pasted.stdout, /OK T-2\n$/);
+  const ghost = run(root, ['status', 'T-2', verified.replace('T-2-verify-1a2b3c4.md', 'T-2-verify-9a9b9c9.md')]);
+  assert.equal(ghost.code, 1, 'compact does not weaken the evidence check'); assert.match(ghost.last, /evidence refused: reports\/T-2-verify-9a9b9c9\.md \(no such file/);
+  const hp = run(root, ['status', 'T-2', '✅ VERIFIED history reports/T-2-history.md']);
+  assert.equal(hp.code, 1, 'the history file compact wrote is not verifier evidence');
+  assert.match(hp.last, /needs the verifier's report/);
+  for (const v of ['reports/T-2-HISTORY.md', 'reports/t-2-history.MD', '.claude/reports/T-2-History.md']) {
+    const r = run(root, ['status', 'T-2', `✅ VERIFIED ${v}`]); assert.equal(r.code, 1, `${v}: ${r.last}`);
+  }
+  const ok = run(root, ['status', 'T-2', verified]);
+  assert.equal(ok.code, 0, ok.out);
+  assert.equal(rowOf(root, 'T-2'), `| T-2 | b | closes when x | ${verified} 1a2b3c4 · opened 2026-10-01 · history reports/T-2-history.md |`);
+  assert.equal(run(root, ['check']).code, 0);
+  // text that cannot fit even after compact is told to go to a report, not to compact
+  const huge = run(root, ['append', 'T-2', '--text', 'y'.repeat(1500)]);
+  assert.equal(huge.code, 1); assert.match(huge.last, /shorten the text: put the detail in reports\/T-2-<slug>\.md/); assert.doesNotMatch(huge.last, /run node/);
+});
+
+test('compact keeps a ✅ VERIFIED row\'s evidence in the row: --keep too small is refused', () => {
+  const root = project({ rows: [`| T-1 | a | ✅ VERIFIED · reports/T-1-verify.md PASS · ${LONG[0]} |`] });
+  const before = sha(tasks(root));
+  const r = run(root, ['compact', 'T-1']);
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /evidence is not in the first 1 status segment\(s\); compact with a larger --keep/);
+  assert.equal(sha(tasks(root)), before);
+  assert.equal(run(root, ['compact', 'T-1', '--keep', '2']).last, 'OK T-1');
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | ✅ VERIFIED · reports/T-1-verify.md PASS · history reports/T-1-history.md |');
+});
+
+test('compact from inside a git worktree writes the MAIN copy and the main reports folder', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT · ${LONG[0]} · ${LONG[1]} |`] });
+  fs.writeFileSync(path.join(root, '.gitignore'), '.claude/worktrees/\n.claude/.state/\n');
+  git(root, 'init', '-q', '-b', 'main'); git(root, 'add', '.'); git(root, 'commit', '-qm', 'init');
+  const wt = path.join(root, '.claude', 'worktrees', 'feature two');
+  git(root, 'worktree', 'add', '-q', '-b', 'worktree-feature-two', wt);
+  const wtTasks = path.join(wt, '.claude', 'TASKS.md'), wtBefore = sha(wtTasks);
+  const r = run(path.join(wt, '.claude'), ['compact', 'T-1']);
+  assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK T-1');
+  assert.match(r.out, /registry writes go to the main copy/);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT · history reports/T-1-history.md (latest 2026-10-02) |');
+  assert.ok(fs.readFileSync(hist(root, 'T-1'), 'utf8').includes(LONG[1]));
+  assert.equal(sha(wtTasks), wtBefore, 'worktree copy untouched');
+  assert.ok(!fs.existsSync(hist(wt, 'T-1')), 'no history file in the worktree');
+});
+
+test('over-budget hint on a ✅ VERIFIED row with its evidence in segment 2 names the --keep that works; pasted from outside the project it runs', () => {
+  const root = project({ rows: [`| T-1 | a | ✅ VERIFIED · reports/T-1-verify.md PASS · ${'later note '.repeat(120).trim()} |`] });
+  const r = run(root, ['append', 'T-1', '--text', 'z'.repeat(200)]);
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /compact T-1 --keep 2`/);
+  const pasted = pasteHint(root, r.last);
+  assert.equal(pasted.status, 0, pasted.stdout + pasted.stderr); assert.match(pasted.stdout, /OK T-1\n$/);
+  assert.equal(run(root, ['append', 'T-1', '--text', 'z'.repeat(200)]).code, 0, 'the same append then fits');
+  assert.match(rowOf(root, 'T-1'), /^\| T-1 \| a \| ✅ VERIFIED · reports\/T-1-verify\.md PASS · history reports\/T-1-history\.md · z{200} \|$/);
+});
+
+const UNIQUE = 'UNIQUE-OLD-TEXT '.repeat(10).trim();
+test('a registry write that fails AFTER the new TASKS.md was swapped in keeps the history section: the moved text is never lost', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_REGISTRY_FAULT: 'compact-after-swap' });
+  assert.equal(r.code, 2, r.out); assert.match(r.out, /injected fault after TASKS\.md was swapped in/);
+  assert.match(r.out, /NOTICE: \.claude\/reports\/T-1-history\.md keeps its new section/);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT seg1 · history reports/T-1-history.md |', 'the swapped-in row is on disk');
+  assert.ok(fs.existsSync(hist(root, 'T-1')), 'history file kept');
+  assert.ok(fs.readFileSync(hist(root, 'T-1'), 'utf8').includes(UNIQUE), 'the moved text is in the history file');
+});
+
+test('a registry write that fails BEFORE the swap takes the new section back out (the old row still holds the text), byte for byte', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`, `| T-2 | b | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const before = sha(tasks(root));
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_REGISTRY_FAULT: 'compact-before-swap' });
+  assert.equal(r.code, 2, r.out); assert.match(r.out, /injected fault before writing TASKS\.md/);
+  assert.equal(sha(tasks(root)), before, 'registry unchanged');
+  assert.ok(!fs.existsSync(hist(root, 'T-1')), 'a history file that did not exist before is gone again');
+  const prior = '# T-2 notes\nkept as they were\n';
+  fs.writeFileSync(hist(root, 'T-2'), prior);
+  assert.equal(run(root, ['compact', 'T-2'], { CLOCKWORK_REGISTRY_FAULT: 'compact-before-swap' }).code, 2);
+  assert.equal(fs.readFileSync(hist(root, 'T-2'), 'utf8'), prior, 'an existing history file is restored exactly');
+  assert.equal(run(root, ['compact', 'T-2']).last, 'OK T-2', 'control: works without the fault');
+});
+
+test('compact takes the registry lock: while another process holds it, compact waits, then refuses and writes nothing', () => {
+  const root = project({ rows: [`| T-1 | a | 🔧 BUILT seg1 · ${UNIQUE} |`] });
+  const lock = path.join(root, '.claude', '.state', 'locks', 'registry.lock');
+  fs.mkdirSync(lock, { recursive: true });
+  fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'held-by-test', cmd: 'test', since: new Date().toISOString() }));
+  const before = sha(tasks(root));
+  const r = run(root, ['compact', 'T-1'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(r.code, 1, r.out); assert.match(r.last, /registry lock busy/);
+  assert.equal(sha(tasks(root)), before);
+  assert.ok(!fs.existsSync(hist(root, 'T-1')), 'no history written without the lock');
+  fs.rmSync(lock, { recursive: true });
+  assert.equal(run(root, ['compact', 'T-1']).last, 'OK T-1');
+});
+
+test('compact and append in parallel on one row: no text lost in 8 rounds', async () => {
+  const root = project({ rows: ['| T-1 | a | 🔧 BUILT start |'] });
+  const seen = [];
+  for (let i = 0; i < 8; i++) {
+    const add = [`old-A-${i} `.repeat(8).trim(), `old-B-${i} `.repeat(8).trim()];
+    for (const t of add) assert.equal(run(root, ['append', 'T-1', '--text', t]).code, 0);
+    const news = [`new-1-${i} `.repeat(8).trim(), `new-2-${i} `.repeat(8).trim()];
+    const out = await Promise.all([runAsync(root, ['compact', 'T-1']), runAsync(root, ['append', 'T-1', '--text', news[0]]), runAsync(root, ['compact', 'T-1']), runAsync(root, ['append', 'T-1', '--text', news[1]])]);
+    for (const o of out) assert.ok(o.code === 0 || (o.code === 1 && /would not shorten/.test(o.last)), o.out);
+    seen.push(...add, ...news);
+    const all = fs.readFileSync(tasks(root), 'utf8') + (fs.existsSync(hist(root, 'T-1')) ? fs.readFileSync(hist(root, 'T-1'), 'utf8') : '');
+    for (const t of seen) assert.ok(all.includes(t), `round ${i}: lost "${t}"`);
+  }
+  assert.equal(run(root, ['check']).code, 0);
+});
+
+test('compact keeps every date the doctor reads: BUILT age, a BUILT row whose only date moves, and due inside a longer note', () => {
+  const DOCTOR = path.resolve(path.dirname(TOOL), '..', 'hooks', 'clockwork-doctor.mjs');
+  const note = 'x'.repeat(200);
+  const root = project({ counter: 'T-4', rows: [
+    `| T-1 | a | 🔧 BUILT abc1234 · opened 2026-08-01 · checked on 2026-09-10 ${note} · ${note} |`,
+    `| T-2 | b | 🔧 BUILT · ${note} checked 2026-09-05 ${note} |`,
+    `| T-3 | c | ⬜ OPEN · ${note} · ask: due 2026-09-20 for the launch, ${note} |`,
+  ] });
+  const doctor = () => {
+    const env = { ...ENV, CLAUDE_PROJECT_DIR: root, CLOCKWORK_TODAY: '2026-09-30' };
+    const r = spawnSync(process.execPath, [DOCTOR, '--report', '--json'], { cwd: os.tmpdir(), env, encoding: 'utf8', timeout: 30000 });
+    const j = JSON.parse(r.stdout);
+    return JSON.stringify({ w: j.warns.filter((f) => /^(AGE_BUILT|DUE):/.test(f.key)), n: j.notChecked.filter((x) => /BUILT rows/.test(x)) });
+  };
+  const before = doctor();
+  assert.match(before, /AGE_BUILT:T-1/); assert.match(before, /AGE_BUILT:T-2/); assert.match(before, /DUE:T-3/);
+  assert.match(before, /T-1 \(20 d\)/); assert.match(before, /T-2 \(25 d\)/);
+  for (const id of ['T-1', 'T-2', 'T-3']) assert.equal(run(root, ['compact', id]).last, `OK ${id}`);
+  assert.equal(rowOf(root, 'T-1'), '| T-1 | a | 🔧 BUILT abc1234 · opened 2026-08-01 · history reports/T-1-history.md (latest 2026-09-10) |');
+  assert.equal(rowOf(root, 'T-2'), '| T-2 | b | 🔧 BUILT · history reports/T-2-history.md (latest 2026-09-05) |');
+  assert.equal(rowOf(root, 'T-3'), `| T-3 | c | ⬜ OPEN · ask: due 2026-09-20 for the launch, ${note} · history reports/T-3-history.md |`);
+  assert.equal(doctor(), before, 'the doctor reads the same ages, due dates and undated counts after compact');
+});
+
+// verify-g2 N14: compact on a CRLF registry writes a history file with one kind of line ending (CRLF, like the registry).
+test('N14: compact on a CRLF registry writes a pure CRLF history file and keeps the registry CRLF', () => {
+  const status = `🔧 BUILT round 3 abc1234 · ${LONG[0]} · opened 2026-10-01 · ${LONG[1]} · ${LONG[2]}`;
+  const root = project({ rows: ['| T-1 | first | ⬜ OPEN |', `| T-2 | second | closes when x | ${status} |`] });
+  fs.writeFileSync(tasks(root), fs.readFileSync(tasks(root), 'utf8').replace(/\r?\n/g, '\r\n'));
+  const r = run(root, ['compact', 'T-2']);
+  assert.equal(r.code, 0, r.out);
+  const h = fs.readFileSync(hist(root, 'T-2'), 'utf8');
+  assert.equal(h.split('\r\n').length, h.split('\n').length, 'every line ends in CRLF');
+  assert.ok(h.includes(`${LONG[0]}\r\n${LONG[1]}\r\n${LONG[2]}\r\n`));
+  const t = fs.readFileSync(tasks(root), 'utf8');
+  assert.equal(t.split('\r\n').length, t.split('\n').length, 'the registry stays CRLF');
+  // A second compaction appends to the CRLF history and keeps it pure.
+  const r2 = run(root, ['append', 'T-2', `${LONG[1]} again`]);
+  if (r2.code === 0) { run(root, ['compact', 'T-2']); const h2 = fs.readFileSync(hist(root, 'T-2'), 'utf8'); assert.ok(h2.startsWith(h)); assert.equal(h2.split('\r\n').length, h2.split('\n').length); }
 });

@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'onboard', 'onboard.mjs');
 const REGISTRY = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw onboard test ')));
@@ -138,7 +138,7 @@ test('stage copies the project, skips dependencies, secrets and big files, and w
   fs.writeFileSync(path.join(p, 'big.bin'), Buffer.alloc(5 * 1024 * 1024 + 1));
   git(p, 'remote', 'add', 'origin', 'https://user:tok@example.invalid/x.git');
   const to = path.join(TMP, `staging ${++n}`);
-  const r = run(['stage', p, '--to', to, '--json']);
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
   assert.match(r.last, /^OK staged /);
   for (const gone of ['node_modules', '.env', '.env.local', 'keys/server.pem', 'big.bin', '.claude/worktrees']) assert.ok(!fs.existsSync(path.join(to, gone)), `${gone} must not be staged`);
@@ -150,11 +150,14 @@ test('stage copies the project, skips dependencies, secrets and big files, and w
   assert.deepEqual(man.excluded.big.map((x) => x.path), ['big.bin']);
   assert.deepEqual(man.excluded.secrets.map((x) => x.path).sort(), ['.env', '.env.local', 'keys/server.pem']);
   assert.ok(man.excluded.folders.some((f) => f.rel === 'node_modules'));
-  assert.equal(git(to, 'config', 'remote.origin.pushurl'), 'no-push://clockwork-onboard-staging-copy', 'the staging copy can never push');
-  assert.equal(git(p, 'config', '--default', 'none', 'remote.origin.pushurl'), 'none', 'the real repo is untouched');
-  assert.equal(run(['stage', p, '--to', to]).code, 1, 'refuses a non-empty staging folder');
-  assert.equal(run(['stage', p, '--to', path.join(p, 'inside')]).code, 1, 'refuses staging inside the project');
-  const def = run(['stage', p]);
+  // Fix 8 (F-10): git history is never staged; an empty repository stands in, with no remote, so it cannot push.
+  assert.equal(git(to, 'remote'), '', 'the staging repository has no remote');
+  assert.equal(git(to, 'rev-list', '--all'), '', 'and no history');
+  assert.match(man.git[0].why, /history not copied/);
+  assert.equal(git(p, 'remote', 'get-url', 'origin'), 'https://user:tok@example.invalid/x.git', 'the real repo is untouched');
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 1, 'refuses a non-empty staging folder');
+  assert.equal(run(['stage', '--yes', p, '--to', path.join(p, 'inside')]).code, 1, 'refuses staging inside the project');
+  const def = run(['stage', '--yes', p]);
   assert.equal(def.code, 0, def.out);
   assert.ok(fs.readdirSync(ENV.CLOCKWORK_ONBOARD_HOME).some((d) => /^client-a-\d+-\d{8}-\d{4}$/.test(d)), 'default staging name is <slug>-<YYYYMMDD-HHMM>');
 });
@@ -204,7 +207,7 @@ function migrateFixture() {
     'CLAUDE.md': '# Rules\n- Never deploy on Fridays.\n',
   });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   return { p, to };
 }
 
@@ -278,7 +281,8 @@ test('migrate normalises every legacy counter format and bold IDs, voids duplica
 
 test('compare catches a dropped ID and a dropped rule line; old backups do not hide a loss', () => {
   const { to } = migrateFixture();
-  const b = path.join(TMP, `before ${++n}.json`), a = path.join(TMP, `after ${n}.json`);
+  // verify-g3 N5: a census of a staging copy is written only inside its .clockwork-onboard/ folder
+  const b = path.join(to, '.clockwork-onboard', `before ${++n}.json`), a = path.join(to, '.clockwork-onboard', `after ${n}.json`);
   put(to, { 'PM/archive/registry-backups/2026-09-01/CLAUDE.md': read(to, 'CLAUDE.md') }); // a pre-existing backup
   assert.equal(run(['census', to, '--out', b]).code, 0);
   fs.writeFileSync(path.join(to, '.claude/CLIENT.md'), read(to, '.claude/CLIENT.md').replace(/^\| CD-3 .*\n/m, ''));
@@ -289,13 +293,19 @@ test('compare catches a dropped ID and a dropped rule line; old backups do not h
   assert.match(r.last, /^ERR \d+ item\(s\) LOST/);
   assert.ok(r.json.lost.some((x) => x.type === 'id-row' && x.id === 'CD-3'), 'dropped ID found');
   assert.ok(r.json.lost.some((x) => x.type === 'line' && x.where === 'CLAUDE.md:2' && /Never deploy on Fridays/.test(x.text)), 'dropped rule found even though an old backup still has it');
-  // a plan that archives the line verbatim accounts for it, but the ID stays LOST
+  // Fix 19 (F-8): a plan that names the line but no copy that holds it proves nothing: still LOST
   const plan = path.join(TMP, `plan ${n}.md`);
   fs.writeFileSync(plan, '---\napproved: false\n---\n# Plan\n## Archived verbatim\n- `CLAUDE.md:2` → PM/archive/old-claude.md (kept out of git)\n## Questions\n- none\n');
   const r2 = run(['compare', b, a, '--plan', plan, '--json']);
   assert.equal(r2.code, 1);
-  assert.ok(!r2.json.lost.some((x) => x.where === 'CLAUDE.md:2'));
-  assert.ok(r2.json.planned.some((x) => x.where === 'CLAUDE.md:2'));
+  assert.ok(r2.json.lost.some((x) => x.where === 'CLAUDE.md:2' && x.type === 'line-plan-no-copy' && /no copy holds it/.test(x.text)));
+  // the same plan line with a verbatim copy made during onboarding accounts for it
+  put(to, { 'PM/archive/old-claude.md': '- Never deploy on Fridays.\n' });
+  const a2 = path.join(to, '.clockwork-onboard', `after ${n}b.json`);
+  assert.equal(run(['census', to, '--out', a2]).code, 0);
+  const r3 = run(['compare', b, a2, '--plan', plan, '--json']);
+  assert.ok(!r3.json.lost.some((x) => x.where === 'CLAUDE.md:2'), JSON.stringify(r3.json.lost));
+  assert.ok(r3.json.reportOnly.some((x) => x.where === 'CLAUDE.md:2'));
   const human = run(['compare', b, a]);
   assert.match(human.out, /LOST \(\d+\):/);
   assert.match(human.out, /CD-3 had a row before/);
@@ -328,8 +338,10 @@ function applyFixture({ doctor = false } = {}) {
     'CLAUDE.md': '# Rules\n- Never deploy on Fridays.\n', 'keep.md': 'unchanged\n', 'code/app.js': 'console.log(1)\n', 'gone.md': 'will vanish from staging\n', '.env': 'SECRET=1\n',
   });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
-  put(to, { 'CLAUDE.md': '@AGENTS.md\n# Claude only\n', 'AGENTS.md': '# Rules\n- Never deploy on Fridays.\n', '.clockwork-onboard/census-before.json': '{}' });
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  // Fix 19: apply re-runs compare against the census of the fresh copy, so the fixture keeps one and archives what it drops.
+  assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-before.json')]).code, 0);
+  put(to, { 'CLAUDE.md': '@AGENTS.md\n# Claude only\n', 'AGENTS.md': '# Rules\n- Never deploy on Fridays.\n', '.claude/reports/onboarding-2026-09-30/originals/gone.md': 'will vanish from staging\n' });
   fs.rmSync(path.join(to, 'gone.md'));
   if (doctor) {
     fs.mkdirSync(path.join(to, '.claude', 'hooks'), { recursive: true });
@@ -338,7 +350,9 @@ function applyFixture({ doctor = false } = {}) {
   }
   return { p, to };
 }
-const approve = (to, v = 'true') => fs.writeFileSync(path.join(to, 'ONBOARDING-PLAN.md'), `---\napproved: ${v}\n---\n# Onboarding plan\n`);
+// Fix 19: apply needs the plan (even with --yes) and re-runs compare against the census of the fresh copy (step 4).
+const prep = (to) => { assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-before.json')]).code, 0); fs.writeFileSync(path.join(to, 'ONBOARDING-PLAN.md'), '---\napproved: false\n---\n# Onboarding plan\n'); };
+const approve = (to, v = 'true') => fs.writeFileSync(path.join(to, 'ONBOARDING-PLAN.md'), `---\napproved: ${v}\n---\n# Onboarding plan\n## Archived verbatim\n- \`gone.md\` → .claude/reports/onboarding-2026-09-30/originals/gone.md\n`);
 
 test('apply refuses without approval, after the project changed, and with live sessions', () => {
   const { p, to } = applyFixture();
@@ -377,12 +391,13 @@ test('apply refuses without approval, after the project changed, and with live s
 
 test('apply backs up before writing, writes only differing files, never deletes, re-runs the doctor', () => {
   const { p, to } = applyFixture({ doctor: true });
+  approve(to, 'false'); // --yes stands for the user's words; the plan file must still be there (Fix 19)
   const keepBefore = fs.statSync(path.join(p, 'keep.md')).mtimeMs;
   const claudeBefore = fs.readFileSync(path.join(p, 'CLAUDE.md'));
   const r = run(['apply', to, p, '--yes', '--json']);
   assert.equal(r.code, 0, r.out + r.err);
   const j = r.json;
-  assert.deepEqual(j.writes.map((w) => w.path).sort(), ['.claude/clockwork.json', '.claude/hooks/clockwork-doctor.mjs', 'AGENTS.md', 'CLAUDE.md']);
+  assert.deepEqual(j.writes.map((w) => w.path).sort(), ['.claude/clockwork.json', '.claude/hooks/clockwork-doctor.mjs', '.claude/reports/onboarding-2026-09-30/originals/gone.md', 'AGENTS.md', 'CLAUDE.md'], 'Fix 19: the fixture archives what it drops');
   assert.equal(fs.statSync(path.join(p, 'keep.md')).mtimeMs, keepBefore, 'identical file not touched');
   assert.equal(read(p, 'CLAUDE.md'), '@AGENTS.md\n# Claude only\n');
   assert.ok(fs.existsSync(path.join(p, 'gone.md')), 'apply never deletes');
@@ -427,14 +442,14 @@ test('linked worktrees: a worktree project is staged without its .git pointer; w
   assert.equal(d.code, 0, d.out);
   assert.equal(d.json.git[0].linkedWorktree, true);
   const to = path.join(TMP, `staging ${++n}`);
-  const s = run(['stage', wt, '--to', to, '--json']);
+  const s = run(['stage', '--yes', wt, '--to', to, '--json']);
   assert.equal(s.code, 0, s.out);
   assert.ok(!fs.existsSync(path.join(to, '.git')), 'a .git pointer into another repository is never copied');
   assert.match(s.json.git[0].why, /linked worktree/);
   const dm = run(['discover', main, '--json']);
   assert.ok(!dm.json.docs.some((x) => x.path.startsWith('.worktrees/')), 'files of a nested worktree are not project docs');
   const to2 = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', main, '--to', to2]).code, 0);
+  assert.equal(run(['stage', '--yes', main, '--to', to2]).code, 0);
   assert.ok(!fs.existsSync(path.join(to2, '.worktrees')), 'nested worktree not staged');
   assert.ok(fs.existsSync(path.join(to2, '.git', 'HEAD')));
 });
@@ -453,7 +468,7 @@ test('offloaded files (faked): discover lists them, stage does not copy them, co
   for (const x of offPaths) assert.ok(d.json.notChecked.includes(OFF_NOTE(x)), d.json.notChecked.join('\n'));
   assert.ok(d.json.warnings.some((w) => /2 file\(s\) are offloaded by iCloud and were not read/.test(w)));
   const to = path.join(TMP, `staging ${++n}`);
-  const s = run(['stage', p, '--to', to], OFF);
+  const s = run(['stage', '--yes', p, '--to', to], OFF);
   assert.equal(s.code, 0, s.out + s.err);
   assert.match(s.out, /not copied \(offloaded by iCloud, so never read.*\): (\.claude\/ROUTING\.md, notes\/plan\.md|notes\/plan\.md, \.claude\/ROUTING\.md)/);
   for (const rel of ['notes/plan.md', '.claude/ROUTING.md']) assert.ok(!fs.existsSync(path.join(to, rel)), `${rel} not copied`);
@@ -461,7 +476,7 @@ test('offloaded files (faked): discover lists them, stage does not copy them, co
   assert.deepEqual(man.excluded.offloaded.map((x) => x.path).sort(), ['.claude/ROUTING.md', 'notes/plan.md']);
   assert.ok(!man.files['notes/plan.md'], 'not in the manifest: apply never treats it as removed');
   // census: recorded as offloaded (never read); compare: not LOST, named under NOT CHECKED
-  const b = path.join(TMP, `before ${++n}.json`), a = path.join(TMP, `after ${n}.json`), b0 = path.join(TMP, `before-local ${n}.json`);
+  const b = path.join(TMP, `before ${++n}.json`), a = path.join(to, '.clockwork-onboard', `after ${n}.json`), b0 = path.join(TMP, `before-local ${n}.json`); // verify-g3 N5: staging census output stays in staging
   assert.equal(run(['census', p, '--out', b], OFF).code, 0);
   assert.equal(JSON.parse(fs.readFileSync(b, 'utf8')).files['notes/plan.md'].offloaded, true);
   assert.equal(run(['census', to, '--out', a]).code, 0);
@@ -501,7 +516,8 @@ const COV_OK = [
 function coverageFixture({ coverage = COV_OK, ds } = {}) {
   const p = put(dir('Design P'), { '.claude/DESIGN-SYSTEM.md': OLD_DS, 'keep.md': 'x\n' });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  prep(to);
   put(to, {
     '.claude/rules/design-system.md': ds ?? '# Design system\nNot yet converted, still binding: `.claude/DESIGN-SYSTEM-ARCHIVE.md` lines 11-12.\n| Rule | Value / token | How to measure | Source |\n|---|---|---|---|\n| CO-1 Colour only as tokens | #E4572E | literals vs tokens | .claude/DESIGN-SYSTEM.md:7 |\n| SP-2 Section padding | 96px | padding-top | notes.md:3 |\n',
     '.claude/CLIENT.md': '# Client\n## Confirmed Decisions\n| ID | Decision | Date · who | Source | Status |\n|---|---|---|---|---|\n| CD-4 | Cards no longer lift on hover | 2026-09-01 · Sam | call | ✅ |\n',
@@ -579,7 +595,7 @@ test('coverage: required only when onboarding rewrote design-system.md from an o
   // no old design file in the project: not required, apply unaffected
   const plain = put(dir('Plain P'), { 'CLAUDE.md': '# x\n' });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', plain, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', plain, '--to', to]).code, 0);
   put(to, { '.claude/rules/design-system.md': '# Design system\n' });
   const q = run(['coverage', to, '--json']);
   assert.equal(q.code, 0); assert.equal(q.json.required, false); assert.match(q.last, /not required \(no old design file/);
@@ -597,7 +613,8 @@ test('coverage: an old design file under any name discover lists as a design sou
     const d = run(['discover', p, '--json']);
     assert.ok(d.json.design.files.some((f) => f.path === rel), `discover lists ${rel} as a design source`);
     const to = path.join(TMP, `staging ${++n}`);
-    assert.equal(run(['stage', p, '--to', to]).code, 0);
+    assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+    prep(to);
     put(to, { '.claude/rules/design-system.md': NEW_DS(`${path.posix.basename(rel)}:3`) });
     const r = run(['coverage', to, '--json']);
     assert.equal(r.code, 1, rel); assert.equal(r.json.required, true, rel);
@@ -613,7 +630,7 @@ test('coverage: the project\'s own design-system.md rewritten in place needs a d
   const OWN = '# Design system\n| Rule | Value |\n|---|---|\n| CO-1 Primary | #E4572E |\n| SP-1 Section padding | 96px |\n| RA-1 Radius | 8px |\n- Cards never lift on hover.\n';
   const p = put(dir('Own DS P'), { '.claude/rules/design-system.md': OWN, 'keep.md': 'x\n' });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   put(to, { '.claude/rules/design-system.md': '# Design system\n| Rule | Value |\n|---|---|\n| CO-1 Primary | #E4572E |\n' });
   const r = run(['coverage', to, '--json']);
   assert.equal(r.code, 1); assert.equal(r.json.required, true);
@@ -630,7 +647,7 @@ test('coverage: the project\'s own design-system.md rewritten in place needs a d
   const tpl = fs.readFileSync(path.join(KIT, 'templates', 'claude', 'rules', 'design-system.md'), 'utf8');
   const kp = put(dir('Kit DS P'), { '.claude/rules/design-system.md': tpl, 'keep.md': 'x\n' });
   const kto = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', kp, '--to', kto]).code, 0);
+  assert.equal(run(['stage', '--yes', kp, '--to', kto]).code, 0);
   put(kto, { '.claude/rules/design-system.md': tpl + '\n| CO-9 Filled | #000 | x | keep.md:1 |\n' });
   const k = run(['coverage', kto, '--json']);
   assert.equal(k.code, 0); assert.equal(k.json.required, false); assert.match(k.last, /not required \(no old design file/);
@@ -639,8 +656,9 @@ test('coverage: the project\'s own design-system.md rewritten in place needs a d
 test('coverage: when it cannot check (an old design file iCloud kept out of staging, or no before-copy) it says so and apply refuses', () => {
   const p = put(dir('Off guide P'), { 'style-guide.md': GUIDE, 'keep.md': 'x\n' });
   const to = path.join(TMP, `staging ${++n}`);
-  assert.equal(run(['stage', p, '--to', to], { CLOCKWORK_FAKE_OFFLOADED: path.join(p, 'style-guide.md') }).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to], { CLOCKWORK_FAKE_OFFLOADED: path.join(p, 'style-guide.md') }).code, 0);
   assert.ok(!fs.existsSync(path.join(to, 'style-guide.md')), 'an offloaded file is not staged');
+  prep(to);
   put(to, { '.claude/rules/design-system.md': NEW_DS('keep.md:1') });
   const r = run(['coverage', to, '--json']);
   assert.equal(r.code, 1); assert.equal(r.json.required, true);
@@ -657,6 +675,6 @@ test('coverage: when it cannot check (an old design file iCloud kept out of stag
   assert.equal(c.code, 1); assert.match(c.last, /^ERR design coverage could not run: no before-copy/);
   const qsnap = treeHash(q);
   const qa = run(['apply', qto, q, '--yes']);
-  assert.equal(qa.code, 1); assert.match(qa.last, /^ERR design coverage could not run: no before-copy .*Nothing written\./);
+  assert.equal(qa.code, 1); assert.match(qa.last, /^ERR (design coverage could not run: )?no before-copy .*Nothing written\./, 'verify-g3 N4: apply also needs the before-copy as its baseline');
   assert.equal(treeHash(q), qsnap);
 });

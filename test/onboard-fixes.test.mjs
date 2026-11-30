@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'onboard', 'onboard.mjs');
 const REGISTRY = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
 const { census, compare, SECRET } = await import(TOOL);
@@ -41,29 +41,29 @@ function run(args, env = {}) {
 }
 function allFiles(root) { const out = []; const st = ['']; while (st.length) { const r = st.pop(); for (const e of fs.readdirSync(path.join(root, r), { withFileTypes: true })) { const x = path.join(r, e.name); if (e.isDirectory()) st.push(x); else if (e.isFile()) out.push(x); } } return out; }
 function treeHash(root) { return sha(allFiles(root).sort().map((r) => `${r}:${sha(fs.readFileSync(path.join(root, r)))}`).join('\n')); }
+// Fix 19: apply re-runs compare against the census of the fresh copy (skill step 4), so every apply fixture keeps one.
+const prep = (to) => assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-before.json')]).code, 0);
 const approve = (to) => fs.writeFileSync(path.join(to, 'ONBOARDING-PLAN.md'), '---\napproved: true\n---\n# Onboarding plan\n');
 const repo = (root) => { git(root, 'init', '-q', '-b', 'main'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'init'); return root; };
 
 // ── stage safety ────────────────────────────────────────────────────────────
-test('stage: a remote with two push URLs cannot push from staging, nor can an explicit URL', () => {
+test('Fix 8: staging gets no git history and no remote, so nothing in it can push; the real repo is untouched', () => {
   const p = repo(put(dir('Push proj'), { 'README.md': '# push\n' }));
-  const a = path.join(TMP, `remote a ${++n}.git`), b = path.join(TMP, `remote b ${n}.git`);
-  execFileSync('git', ['init', '-q', '--bare', a], { env: ENV }); execFileSync('git', ['init', '-q', '--bare', b], { env: ENV });
+  const a = path.join(TMP, `remote a ${++n}.git`);
+  execFileSync('git', ['init', '-q', '--bare', a], { env: ENV });
   git(p, 'remote', 'add', 'origin', a);
-  git(p, 'config', '--add', 'remote.origin.pushurl', a); git(p, 'config', '--add', 'remote.origin.pushurl', b);
-  git(p, 'remote', 'add', 'up', b);
   const to = stagingPath();
-  const r = run(['stage', p, '--to', to, '--json']);
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
-  assert.equal(r.json.git[0].pushDisabled, true);
-  for (const rem of ['origin', 'up']) assert.deepEqual(git(to, 'remote', 'get-url', '--push', '--all', rem).split('\n'), ['no-push://clockwork-onboard-staging-copy'], `${rem}: every push URL is nowhere`);
-  assert.notEqual(gitTry(to, 'push', 'origin', 'main').status, 0, 'push to the two-URL remote fails');
-  assert.notEqual(gitTry(to, 'push', 'up', 'main').status, 0);
-  assert.notEqual(gitTry(to, 'push', a, 'main').status, 0, 'an explicit path/URL push fails too');
-  for (const bare of [a, b]) assert.notEqual(gitTry(bare, 'rev-parse', '--verify', 'refs/heads/main').status, 0, `${path.basename(bare)} received nothing`);
-  assert.deepEqual(git(p, 'config', '--get-all', 'remote.origin.pushurl').split('\n'), [a, b], 'the real repo is untouched');
+  assert.deepEqual([r.json.git[0].copied, r.json.git[0].emptyRepo, r.json.git[0].branch], [false, true, 'main']);
+  assert.equal(git(to, 'remote'), '', 'no remote in staging');
+  assert.equal(git(to, 'rev-list', '--all'), '', 'no commit in staging');
+  assert.equal(git(to, 'branch', '--show-current'), 'main', 'the same branch name');
+  git(to, 'add', 'README.md'); git(to, 'commit', '-qm', 'probe');
+  assert.notEqual(gitTry(to, 'push', 'origin', 'main').status, 0, 'origin does not exist there');
+  assert.notEqual(gitTry(a, 'rev-parse', '--verify', 'refs/heads/main').status, 0, 'the real remote received nothing');
+  assert.equal(git(p, 'remote', 'get-url', 'origin'), a, 'the real repo is untouched');
 });
-
 test('stage: common secret files are never copied, .env.example is, and a token in a remote URL does not reach staging', () => {
   const secrets = ['.env', '.envrc', '.env.local', '.git-credentials', '.aws/credentials', 'config/production.env', 'config/serviceAccountKey.json', '.htpasswd', 'terraform.tfvars', 'infra/terraform.tfstate', 'firebase-adminsdk-x1.json', 'kubeconfig', '.ssh/config', '.docker/config.json', '.pgpass', 'credentials'];
   const p = put(dir('Secret proj'), { 'README.md': '# s\n', '.env.example': 'API_KEY=\n', '.env.sample': 'A=\n', 'docs/env.md': '# env docs\n', ...Object.fromEntries(secrets.map((s) => [s, 'TOPSECRET\n'])) });
@@ -71,13 +71,13 @@ test('stage: common secret files are never copied, .env.example is, and a token 
   git(p, 'remote', 'add', 'origin', 'https://dev:ghp_FAKETOKEN123@github.com/x/y.git');
   git(p, 'config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic FAKEHEADER99');
   const to = stagingPath();
-  const r = run(['stage', p, '--to', to, '--json']);
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
   const ex = r.json.excluded.secrets.map((x) => x.path).sort();
   for (const s of secrets) { assert.ok(ex.includes(s), `${s} is listed as a secret`); assert.ok(!fs.existsSync(path.join(to, s)), `${s} is not staged`); }
   for (const kept of ['.env.example', '.env.sample', 'docs/env.md']) assert.ok(fs.existsSync(path.join(to, kept)), `${kept} is documentation and is staged`);
   for (const f of allFiles(to)) { const t = fs.readFileSync(path.join(to, f), 'latin1'); assert.ok(!t.includes('FAKETOKEN123') && !t.includes('FAKEHEADER99') && !t.includes('TOPSECRET'), `${f} carries no credential`); }
-  assert.equal(git(to, 'config', 'remote.origin.url'), 'https://github.com/x/y.git', 'the remote keeps its host, without the token');
+  assert.notEqual(gitTry(to, 'config', 'remote.origin.url').status, 0, 'no remote reaches staging (Fix 8), so no token either');
   assert.equal(SECRET('notes/.env.template'), null);
   assert.ok(SECRET('deploy/.env.production'));
 });
@@ -85,32 +85,30 @@ test('stage: common secret files are never copied, .env.example is, and a token 
 test('stage: staging cannot land inside the project through another spelling or a symlinked parent', () => {
   const p = put(dir('CaseProj'), { 'README.md': '# c\n' });
   const link = path.join(TMP, `link to proj ${++n}`); fs.symlinkSync(p, link);
-  const r1 = run(['stage', p, '--to', path.join(link, 'new-parent', 'stg')]);
+  const r1 = run(['stage', '--yes', p, '--to', path.join(link, 'new-parent', 'stg')]);
   assert.equal(r1.code, 1, r1.out); assert.match(r1.last, /must be outside the project/);
   assert.ok(!fs.existsSync(path.join(p, 'new-parent')), 'nothing written inside the project');
   if (process.platform === 'darwin') {
-    const r2 = run(['stage', p, '--to', path.join(path.dirname(p), path.basename(p).toLowerCase(), 'staging-inside')]);
+    const r2 = run(['stage', '--yes', p, '--to', path.join(path.dirname(p), path.basename(p).toLowerCase(), 'staging-inside')]);
     assert.equal(r2.code, 1, r2.out); assert.match(r2.last, /must be outside the project/);
     assert.ok(!fs.existsSync(path.join(p, 'staging-inside')));
   }
 });
 
-test('stage: the staging .git forgets the real worktrees, so git worktree repair in staging cannot rewrite them', () => {
+test('stage: the staging repository knows no real worktree, so git worktree repair in staging cannot rewrite them', () => {
   const main = repo(put(dir('WT main'), { 'README.md': '# m\n' }));
   const outside = path.join(TMP, `wt outside ${++n}`);
   git(main, 'worktree', 'add', '-q', '-b', 'feat-out', outside);
   git(main, 'worktree', 'add', '-q', '-b', 'feat-in', path.join(main, '.claude', 'worktrees', 'in'));
   const realPointer = read(outside, '.git');
   const to = stagingPath();
-  const r = run(['stage', main, '--to', to, '--json']);
+  const r = run(['stage', '--yes', main, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
-  assert.equal(r.json.git[0].worktreeMetadataDropped.length, 2);
   const listed = git(to, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree '));
   assert.deepEqual(listed, [`worktree ${to}`], 'only the staging checkout itself');
   gitTry(to, 'worktree', 'repair');
   assert.equal(read(outside, '.git'), realPointer, 'the real worktree still points at the real repo');
 });
-
 test('stage: a symlink into the project is re-pointed inside staging; one pointing outside is not staged; apply ignores the re-point', () => {
   const outsideDir = put(dir('outside target'), { 'x.md': 'outside\n' });
   const p = put(dir('Link proj'), { 'theme-src/style.md': 'real style\n', 'README.md': '# l\n' });
@@ -119,7 +117,7 @@ test('stage: a symlink into the project is re-pointed inside staging; one pointi
   fs.symlinkSync('../theme-src/style.md', path.join(p, 'site', 'rel.md'));
   fs.symlinkSync(outsideDir, path.join(p, 'site', 'out'));
   const to = stagingPath();
-  const r = run(['stage', p, '--to', to, '--json']);
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
   const t = fs.readlinkSync(path.join(to, 'site', 'theme'));
   assert.ok(!path.isAbsolute(t), `re-pointed as a relative link (${t})`);
@@ -134,6 +132,7 @@ test('stage: a symlink into the project is re-pointed inside staging; one pointi
   assert.equal(read(pr, 'README.md'), '# l\n');
   assert.equal(fs.statSync(path.join(pr, 'README.md')).mode & 0o222, 0, 'before-copy files are read-only');
   fs.writeFileSync(path.join(to, 'theme-src', 'style.md'), 'real style\n'); // undo the probe edit
+  prep(to);
   approve(to);
   const a = run(['apply', to, p, '--yes', '--json']);
   assert.equal(a.code, 0, a.out + a.err);
@@ -205,11 +204,11 @@ test('compare: a copy made during onboarding (DESIGN-SYSTEM-ARCHIVE.md, legacy/C
 test('stage: a disk without room for the copy is refused up front with the numbers, never an ENOSPC crash half-way (final round)', () => {
   const p = put(dir('Space proj'), { 'README.md': '# s\n', 'docs/a.md': 'x'.repeat(4096) });
   const to = stagingPath();
-  const r = run(['stage', p, '--to', to], { CLOCKWORK_TEST_FREE_BYTES: '1000000' });
+  const r = run(['stage', '--yes', p, '--to', to], { CLOCKWORK_TEST_FREE_BYTES: '1000000' });
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /ERR not enough disk space: staging needs about \d+\.\d GB .* 0\.0 GB free on the disk holding .*--to .*Nothing was copied/);
   assert.equal(fs.existsSync(to), false, 'no half-made staging folder');
-  assert.equal(run(['stage', p, '--to', to], { CLOCKWORK_TEST_FREE_BYTES: String(10 * 1024 ** 3) }).code, 0, 'enough room: stages');
+  assert.equal(run(['stage', '--yes', p, '--to', to], { CLOCKWORK_TEST_FREE_BYTES: String(10 * 1024 ** 3) }).code, 0, 'enough room: stages');
 });
 
 test('compare, sweep mode (D16): minting and appending through registry.mjs is not LOST; a deleted row or a counter going back still is', () => {
@@ -255,7 +254,7 @@ function migrateProject() {
   });
   repo(p);
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   return { p, to };
 }
 test('migrate: same-title duplicates VOID, different items marked as collisions, pointer rows and live+archive pairs asked', () => {
@@ -309,8 +308,9 @@ test('migrate: .claude/ ignored in git → the Clockwork files (not the registri
 test('apply: a failure half-way leaves a marker, restore commands and a way to finish with --resume', () => {
   const p = put(dir('Half proj'), { 'CLAUDE.md': '# Rules\n', 'docs/a.md': 'old a\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
-  put(to, { 'AGENTS.md': '# Agents\n', 'CLAUDE.md': '@AGENTS.md\n', 'docs/a.md': 'new a\n' });
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  prep(to);
+  put(to, { 'AGENTS.md': '# Rules\n', 'CLAUDE.md': '@AGENTS.md\n', 'docs/a.md': 'old a\nnew a\n' }); // moved, not lost (apply re-runs compare)
   approve(to);
   fs.chmodSync(path.join(p, 'docs'), 0o555);
   const r = run(['apply', to, p, '--yes']);
@@ -327,7 +327,7 @@ test('apply: a failure half-way leaves a marker, restore commands and a way to f
   fs.chmodSync(path.join(p, 'docs'), 0o755);
   const res = run(['apply', to, p, '--yes', '--resume']);
   assert.equal(res.code, 0, res.out + res.err);
-  assert.equal(read(p, 'docs/a.md'), 'new a\n');
+  assert.equal(read(p, 'docs/a.md'), 'old a\nnew a\n');
   assert.ok(!fs.existsSync(path.join(bdir, 'APPLYING.json')), 'marker removed when every write is done');
   assert.match(read(bdir, 'SHA256SUMS'), /  docs\/a\.md\n/);
   assert.equal(read(bdir, 'docs/a.md'), 'old a\n', 'the backup is the pre-apply file');
@@ -339,7 +339,7 @@ test('apply: refuses a linked git worktree and names the main checkout', () => {
   const wt = path.join(TMP, `Linked wt ${++n}`);
   git(main, 'worktree', 'add', '-q', '-b', 'feature/x', wt);
   const to = stagingPath();
-  assert.equal(run(['stage', wt, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', wt, '--to', to]).code, 0);
   put(to, { 'AGENTS.md': '# a\n' }); approve(to);
   const r = run(['apply', to, wt, '--yes']);
   assert.equal(r.code, 1, r.out); assert.match(r.last, /linked git worktree of .*Onboard the main checkout/);
@@ -349,7 +349,8 @@ test('apply: refuses a linked git worktree and names the main checkout', () => {
 test('apply: every doctor ERROR line is shown and the full report is kept with the backup', () => {
   const p = put(dir('Doc proj'), { 'CLAUDE.md': '# Rules\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  prep(to);
   fs.mkdirSync(path.join(to, '.claude', 'hooks'), { recursive: true });
   fs.copyFileSync(path.join(KIT, 'templates', 'claude', 'hooks', 'clockwork-doctor.mjs'), path.join(to, '.claude', 'hooks', 'clockwork-doctor.mjs'));
   fs.mkdirSync(path.join(to, '.claude', 'tools'), { recursive: true }); // the doctor reads rows with registry.mjs, installed next to it
@@ -381,7 +382,7 @@ test('discover and census count a .docx/.pdf in docs/ or at the root; removing o
 test('sources: the kit\'s optional stack pointer ("`.claude/rules/stack-other.md` if shipped") is not a missing path; any other missing path is (final round)', () => {
   const p = put(dir('Stack other proj'), { 'README.md': '# s\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   put(to, { 'AGENTS.md': '# A\n| Code rules, stack traps | `.claude/rules/engineering.md` · `.claude/rules/stack-other.md` if shipped |\nFacts: `.claude/FACTS.md`\n', '.claude/rules/engineering.md': '# e\n' });
   const j = run(['sources', to, '--json']).json;
   assert.ok(!j.missingPaths.some((x) => /stack-other/.test(x)), j.missingPaths.join('\n'));
@@ -391,7 +392,7 @@ test('sources: the kit\'s optional stack pointer ("`.claude/rules/stack-other.md
 test('sources: a quote from a .docx is checked against its converted text, never the raw binary (final round)', () => {
   const p = put(dir('Docx proj'), { 'README.md': '# d\n', 'docs/meeting-2026-09-10.docx': 'PK\u0003\u0004 binary word/document.xml \u0000\u0001\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   const rep = '.claude/reports/onboarding-2026-09-30';
   put(to, { [`${rep}/sweep-manifest.md`]: '# Sweep manifest\nk1 · docs/meeting-2026-09-10.docx:3 · TASKS.md · T-5 · "Action: Jan sends the new logo by Friday."\nk2 · meeting-2026-09-10.docx:2 · CLIENT.md · C-3 · "Client (Jan) says the site must be in Dutch and English."\n' });
   const before = run(['sources', to, '--json']);
@@ -412,7 +413,7 @@ test('sources: every Source cell must resolve to a real line of the before-copy;
     'CLAUDE.md': '# Rules\n## Branch Rules\n- never push main\n',
   });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   const rep = '.claude/reports/onboarding-2026-09-30';
   put(to, {
     [`${rep}/originals/CLAUDE.md`]: read(p, 'CLAUDE.md'),
@@ -445,7 +446,7 @@ test('rebase: takes in what changed in the project since stage (re-copy, migrate
   const tasks = '# TASKS\n> **Next free: T-3**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n| T-1 | one | ⬜ OPEN |\n| T-2 | two | ⬜ OPEN |\n';
   const p = put(dir('Rebase proj'), { '.claude/TASKS.md': tasks, 'README.md': '# r\n', 'notes.md': 'line one\nline two\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   assert.equal(run(['census', to, '--out', path.join(to, '.clockwork-onboard', 'census-before.json')]).code, 0);
   assert.equal(run(['migrate', to]).code, 0);
   put(to, { 'AGENTS.md': '# a\n' });
@@ -476,7 +477,7 @@ test('rebase: takes in what changed in the project since stage (re-copy, migrate
 test('rebase: a clash on both sides writes nothing and names the file', () => {
   const p = put(dir('Clash proj'), { 'notes.md': 'line one\nline two\n', 'README.md': '# c\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   fs.writeFileSync(path.join(to, 'notes.md'), 'line one — staging\nline two\n');
   fs.writeFileSync(path.join(p, 'notes.md'), 'line one — project\nline two\n');
   fs.writeFileSync(path.join(p, 'README.md'), '# c2\n');
@@ -517,7 +518,7 @@ test('discover: warns about recent changes, registries in two folders and a root
 });
 
 // ── round 4 (2026-09-30): submodules, more secret names, kit rows in sources, re-apply, v2 sweep mode ─────────
-test('stage: a submodule in staging cannot push, carries no token, runs no hooks, and an absolute pointer stays inside staging', () => {
+test('Fix 8: a submodule\'s history and the token in its config never reach staging; its folder gets an empty repository', () => {
   const remote = path.join(TMP, `sub remote ${++n}.git`);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { env: ENV });
   const src = repo(put(dir('Sub src'), { 'lib.md': '# lib\n' }));
@@ -527,25 +528,15 @@ test('stage: a submodule in staging cannot push, carries no token, runs no hooks
   git(p, 'commit', '-qm', 'sub');
   const mcfg = path.join(p, '.git', 'modules', 'lib', 'config');
   execFileSync('git', ['config', '-f', mcfg, 'remote.origin.url', 'https://dev:ghp_SUBTOKEN77@github.com/x/lib.git'], { env: ENV });
-  execFileSync('git', ['config', '-f', mcfg, '--add', 'remote.origin.pushurl', remote], { env: ENV });
-  fs.writeFileSync(path.join(p, 'lib', '.git'), `gitdir: ${path.join(p, '.git', 'modules', 'lib')}\n`); // old-style absolute pointer
   const to = stagingPath();
-  const r = run(['stage', p, '--to', to, '--json']);
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
   assert.equal(r.code, 0, r.out + r.err);
-  assert.equal(r.json.git.find((g) => g.repo === '.').submodulesSealed, 1);
-  assert.ok(!path.isAbsolute(/^gitdir:\s*(.+)$/m.exec(read(to, 'lib/.git'))[1]), 'the pointer is relative, inside staging');
-  assert.equal(fs.realpathSync(git(path.join(to, 'lib'), 'rev-parse', '--absolute-git-dir')), fs.realpathSync(path.join(to, '.git', 'modules', 'lib')));
-  assert.deepEqual(git(path.join(to, 'lib'), 'remote', 'get-url', '--push', '--all', 'origin').split('\n'), ['no-push://clockwork-onboard-staging-copy']);
-  assert.ok(!read(to, '.git/modules/lib/config').includes('SUBTOKEN77'), 'the token is gone from the submodule config');
-  fs.writeFileSync(path.join(to, '.git', 'modules', 'lib', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch "${path.join(TMP, 'hook-ran')}"\n`, { mode: 0o755 });
-  git(path.join(to, 'lib'), 'commit', '-q', '--allow-empty', '-m', 'probe');
-  assert.ok(!fs.existsSync(path.join(TMP, 'hook-ran')), 'project hooks do not run in staging');
-  assert.notEqual(gitTry(path.join(to, 'lib'), 'push', 'origin', 'HEAD:refs/heads/leak').status, 0);
-  assert.notEqual(gitTry(path.join(to, 'lib'), 'push', remote, 'HEAD:refs/heads/leak2').status, 0);
-  assert.equal(git(remote, 'branch', '--list', 'leak*'), '', 'the real remote received nothing');
+  assert.ok(!fs.existsSync(path.join(to, '.git', 'modules')), 'no submodule repository is copied');
+  assert.equal(r.json.git.find((g) => g.repo === 'lib').emptyRepo, true);
+  assert.equal(fs.realpathSync(git(path.join(to, 'lib'), 'rev-parse', '--absolute-git-dir')), fs.realpathSync(path.join(to, 'lib', '.git')), 'the submodule folder has its own empty repository, inside staging');
+  for (const f of allFiles(to)) assert.ok(!fs.readFileSync(path.join(to, f), 'latin1').includes('SUBTOKEN77'), `${f} carries no token`);
   assert.match(execFileSync('git', ['config', '-f', mcfg, 'remote.origin.url'], { env: ENV, encoding: 'utf8' }), /SUBTOKEN77/, 'the real submodule config is untouched');
 });
-
 test('SECRET: credential files by their common names are never staged; docs and design tokens are', () => {
   for (const s of ['credentials-prod.json', 'gcp-credentials.json', 'config/aws-credentials.yml', 'client_secret_1234.apps.googleusercontent.com.json', 'service_account.json', 'keys/serviceAccount-prod.json', 'deploy_key', 'deploy-key.pub', '.env.production.local', 'id_ed25519', 'server.key', 'cert.pem', '.npmrc', '.netrc'])
     assert.ok(SECRET(s), `${s} is a secret`);
@@ -564,7 +555,7 @@ test('SECRET, final round: MCP configs, local settings, saved tokens, key JSON, 
 test('sources: the kit\'s own rows and unfilled rows are not source problems; a row onboarding wrote still needs file:line', () => {
   const p = put(dir('Kit rows proj'), { 'tokens.css': ':root { --space-s: 8px; }\n', 'README.md': '# k\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   const inst = spawnSync(process.execPath, [path.join(KIT, 'install.mjs'), to, '--stack', 'nextjs', '--project', 'K', '--apply'], { env: ENV, encoding: 'utf8' });
   assert.match(inst.stdout.trim().split('\n').pop(), /^OK/, inst.stdout + inst.stderr);
   const clean = run(['sources', to, '--json']);
@@ -573,12 +564,12 @@ test('sources: the kit\'s own rows and unfilled rows are not source problems; a 
   assert.match(clean.last, /unfilled row\(s\)/);
   const ds = path.join(to, '.claude', 'rules', 'design-system.md');
   const text = fs.readFileSync(ds, 'utf8');
-  const kitRow = text.split('\n').find((l) => /^\| TY-2 /.test(l));
-  fs.writeFileSync(ds, text.replace(kitRow, kitRow.replace('16px', '17px')) + '\n## Project\n| Rule | Value / token | How to measure | Source |\n|---|---|---|---|\n| PX-1 Small gap | 8px | styles() | tokens.css:1 |\n| PX-2 Written by onboarding, no source | 4px | styles() | P1 §8 |\n| MO-9 Hover timing | | forced :hover | decide per project |\n');
+  const kitRow = text.split('\n').find((l) => /^\| CM-3 /.test(l)); // Fix 25: TY-2 is now decided per project; CM-3 (WCAG) ships filled
+  fs.writeFileSync(ds, text.replace(kitRow, kitRow.replace('| 44px |', '| 48px |')) + '\n## Project\n| Rule | Value / token | How to measure | Source |\n|---|---|---|---|\n| PX-1 Small gap | 8px | styles() | tokens.css:1 |\n| PX-2 Written by onboarding, no source | 4px | styles() | P1 §8 |\n| MO-9 Hover timing | | forced :hover | decide per project |\n');
   const r = run(['sources', to, '--json']);
   assert.equal(r.code, 1, r.out);
   const probs = [...r.json.failures, ...r.json.noCite].join('\n');
-  assert.match(probs, /TY-2/, 'a kit row onboarding changed must cite its project source');
+  assert.match(probs, /CM-3/, 'a kit row onboarding changed must cite its project source');
   assert.match(probs, /PX-2/);
   assert.doesNotMatch(probs, /PX-1|MO-9/);
   assert.ok(r.json.unfilled.some((x) => /MO-9/.test(x)), 'an empty "decide per project" value is unfilled, not a problem');
@@ -596,7 +587,7 @@ test('compare --plan with a missing plan refuses cleanly (exit 1), never a stack
 test('stage: a re-stage in the same minute gets a -2 folder instead of a refusal', () => {
   const p = put(dir('Same minute'), { 'README.md': '# s\n' });
   const env = { CLOCKWORK_ONBOARD_NOW: '2026-09-30T12:00:00' };
-  const a = run(['stage', p, '--json'], env), b = run(['stage', p, '--json'], env);
+  const a = run(['stage', '--yes', p, '--json'], env), b = run(['stage', '--yes', p, '--json'], env);
   assert.equal(a.code, 0, a.out); assert.equal(b.code, 0, b.out);
   assert.equal(b.json.staging, `${a.json.staging}-2`);
 });
@@ -617,10 +608,165 @@ test('discover: a project already on Clockwork 2 is onboarded in sweep mode (D16
 test('sources: a manifest quote of a table row (pipes escaped as \\|) matches its source', () => {
   const p = put(dir('Pipe proj'), { 'FINDINGS.md': '# F\n| BDR Sales Agent | pending | AI Sales Researcher |\n' });
   const to = stagingPath();
-  assert.equal(run(['stage', p, '--to', to]).code, 0);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
   put(to, { '.claude/reports/onboarding-2026-09-30/sweep-manifest.md': '# Sweep manifest\nk1 · FINDINGS.md:2 · TASKS.md · T-1 · "\\| BDR Sales Agent \\| pending \\| AI Sales Researcher \\|"\nk2 · FINDINGS.md:2 · TASKS.md · T-2 · "\\| BDR Sales Agent \\| done \\|"\n' });
   const r = run(['sources', to, '--json']);
   const probs = r.json.failures.join('\n');
   assert.doesNotMatch(probs, /sweep-manifest\.md:2:/, probs);
   assert.match(probs, /sweep-manifest\.md:3: quote/, 'a quote that is not in the source still fails');
+});
+
+test('Fix 6: discover reports the version a project runs against this kit\'s, and warns with the upgrade route when it is behind', () => {
+  const p = put(dir('Behind v2'), { 'README.md': '# v2\n' });
+  const inst = spawnSync(process.execPath, [path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--project', 'Behind', '--apply'], { env: ENV, encoding: 'utf8' });
+  assert.match(inst.stdout.trim().split('\n').pop(), /^OK/, inst.stdout + inst.stderr);
+  const kitV = fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim();
+  let r = run(['discover', p, '--json']);
+  assert.deepEqual([r.json.clockwork.installedVersion, r.json.clockwork.kitVersion, r.json.clockwork.behind], [kitV, kitV, false]);
+  assert.ok(!r.json.warnings.some((w) => /upgrades nothing/.test(w)));
+  const mf = path.join(p, '.claude/.clockwork-manifest.json');
+  fs.writeFileSync(mf, JSON.stringify({ ...JSON.parse(fs.readFileSync(mf, 'utf8')), version: '2.1.0' }));
+  r = run(['discover', p, '--json']);
+  assert.equal(r.json.clockwork.behind, true);
+  assert.ok(r.json.warnings.some((w) => w.includes(`runs Clockwork 2.1.0 and this kit is ${kitV}`) && w.includes('/clockwork-sessions:upgrade')), r.json.warnings.join('\n'));
+});
+
+// ── Fix 8 (F-3, F-10, E-20, F-19): the staging copy is announced, cleaned up, history-free and skips more secrets ──
+test('Fix 8: stage without --yes copies nothing and says where, how big and what it leaves out', () => {
+  const p = repo(put(dir('Plan proj'), { 'README.md': '# plan\n', 'docs/a.md': 'x'.repeat(2000), '.env': 'K=1\n' }));
+  const to = stagingPath();
+  const r = run(['stage', p, '--to', to, '--json']);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.ok(!fs.existsSync(to), 'nothing is created');
+  assert.equal(r.json.plan, true);
+  assert.equal(r.json.staging, to);
+  assert.equal(r.json.files, 2);
+  assert.equal(r.json.bytes, 2007);
+  assert.deepEqual(r.json.excluded.secrets.map((x) => x.path), ['.env']);
+  assert.match(r.last, /^OK plan only, nothing copied: 2 files, .* → .*on their yes, run stage again with --yes/);
+  const t = run(['stage', p, '--to', to]);
+  assert.match(t.out, /Would copy 2 files .*\n {2}to .*\n {2}left out as possible secrets \(1\): \.env\n {2}git history is not copied/);
+});
+
+test('Fix 8 (F-10 reproduced): a database config, an app key file, an SQL dump and a committed secret never reach staging', () => {
+  const p = put(dir('F10 proj'), { 'README.md': '# app\n', 'config/database.yml': 'production:\n  password: hunter2-PW\n', 'android/app/google-services.json': '{"api_key":"AIza-KEY"}\n',
+    'db/dump.sql': 'INSERT INTO customers VALUES (1, \'CUSTOMER-ROW\');\n', 'src/password-reset.tsx': 'export const x = 1;\n', 'docs/secrets.md': '# Where secrets live\n' });
+  put(p, { '.env': 'DB_PASSWORD=COMMITTED-SECRET\n' });
+  repo(p);
+  fs.rmSync(path.join(p, '.env')); git(p, 'commit', '-qam', 'remove env'); // gone from the tree, still in history
+  const to = stagingPath();
+  const r = run(['stage', '--yes', p, '--to', to, '--json']);
+  assert.equal(r.code, 0, r.out + r.err);
+  for (const s of ['config/database.yml', 'android/app/google-services.json', 'db/dump.sql']) { assert.ok(!fs.existsSync(path.join(to, s)), `${s} is not staged`); assert.ok(r.json.excluded.secrets.some((x) => x.path === s), `${s} is named`); }
+  for (const kept of ['src/password-reset.tsx', 'docs/secrets.md']) assert.ok(fs.existsSync(path.join(to, kept)), `${kept} is code or documentation and is staged`);
+  assert.notEqual(gitTry(to, 'show', 'HEAD~1:.env').status, 0, 'git history is not in staging');
+  for (const f of allFiles(to)) { const t = fs.readFileSync(path.join(to, f), 'latin1'); for (const v of ['hunter2-PW', 'AIza-KEY', 'CUSTOMER-ROW', 'COMMITTED-SECRET']) assert.ok(!t.includes(v), `${f} carries ${v}`); }
+});
+
+test('Fix 8: SECRET skips password, secret and credential files, dumps, key stores and certificates; code and docs about them stay', () => {
+  for (const s of ['config/database.yml', 'android/app/google-services.json', 'ios/GoogleService-Info.plist', 'db/dump.sql', 'backup.sql.gz', 'data/app.sqlite', 'app.db', 'vault.kdbx',
+    'admin-password.txt', 'passwords.csv', 'my_secret.json', 'config/master.key', 'certs/site.crt', 'private_key.json', 'deploy/.env.staging'])
+    assert.ok(SECRET(s), `${s} is a secret`);
+  for (const d of ['docs/secrets.md', 'src/password-reset.tsx', 'src/PasswordField.vue', 'notes/SecretSanta.md', 'schema.prisma', 'docs/credentials-howto.md'])
+    assert.equal(SECRET(d), null, `${d} is not a secret`);
+});
+
+test('Fix 8: discover --save writes to a new private temp folder each run; stage --discover carries it into staging and removes it', () => {
+  const p = put(dir('Save proj'), { 'README.md': '# s\n' });
+  const a = run(['discover', p, '--save']), b = run(['discover', p, '--save']);
+  const fa = /^OK saved (.+?) · /.exec(a.last)?.[1], fb = /^OK saved (.+?) · /.exec(b.last)?.[1];
+  assert.ok(fa && fb && fa !== fb, `two runs, two files: ${a.last} / ${b.last}`);
+  assert.match(path.basename(path.dirname(fa)), /^clockwork-discover-/);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.dirname(fa)).mode & 0o077, 0, 'readable by this user only');
+  assert.equal(JSON.parse(fs.readFileSync(fa, 'utf8')).project, fs.realpathSync(p));
+  const saved = fs.readFileSync(fa, 'utf8');
+  const to = stagingPath();
+  assert.equal(run(['stage', '--yes', p, '--to', to, '--discover', fa]).code, 0);
+  assert.equal(read(to, '.clockwork-onboard/discover.json'), saved);
+  assert.ok(!fs.existsSync(path.dirname(fa)), 'the temp folder is removed');
+  fs.rmSync(path.dirname(fb), { recursive: true, force: true });
+});
+
+test('Fix 8: clean lists staging copies with their size and removes them only with --yes, and never touches another folder', () => {
+  const home = dir('clean home');
+  const env = { CLOCKWORK_ONBOARD_HOME: home };
+  const p = put(dir('Clean proj'), { 'README.md': '# c\n', 'docs/a.md': 'a\n' });
+  const s1 = run(['stage', '--yes', p], env), s2 = run(['stage', '--yes', p], env);
+  const c1 = s1.last.replace(/^OK staged /, ''), c2 = s2.last.replace(/^OK staged /, '');
+  put(home, { 'not-a-copy/keep.md': 'mine\n' });
+  const d = run(['discover', p, '--json'], env);
+  assert.ok(d.json.warnings.some((w) => /2 earlier staging copy\(ies\).*onboard\.mjs clean/.test(w)), d.json.warnings.join('\n'));
+  const list = run(['clean', '--json'], env);
+  assert.equal(list.code, 0, list.out);
+  assert.deepEqual(list.json.copies.map((c) => c.path).sort(), [c1, c2].sort());
+  assert.ok(fs.existsSync(c1) && fs.existsSync(c2), 'a listing removes nothing');
+  assert.match(list.last, /^OK 2 staging copy\(ies\), .* nothing removed; add --yes/);
+  assert.match(run(['clean', path.join(home, 'not-a-copy'), '--yes'], env).last, /^ERR .*is not a staging copy/);
+  const rm = run(['clean', '--yes'], env);
+  assert.equal(rm.code, 0, rm.out);
+  assert.ok(!fs.existsSync(c1) && !fs.existsSync(c2), 'both copies, read-only before-copy included, are gone');
+  assert.equal(read(home, 'not-a-copy/keep.md'), 'mine\n');
+  assert.ok(fs.existsSync(path.join(p, 'README.md')), 'the project is untouched');
+});
+
+// ── verify-g2 N4, N5: versions compared in order; testable with a kit copy at any VERSION ──────────────────────────
+test('N4, N5: discover says "behind" only for an older project; a newer one is "ahead" and is never offered the upgrade', async () => {
+  const { cmpVersions } = await import(TOOL);
+  assert.deepEqual([cmpVersions('2.5.0', '2.10.0'), cmpVersions('2.10.0', '2.9.9'), cmpVersions('2.5.0', '2.5.0'), cmpVersions('2.5.0', 'unknown'), cmpVersions(null, '2.5.0')], [-1, 1, 0, null, null]);
+  const copy = path.join(TMP, `kit copy ${++n}`);
+  fs.cpSync(KIT, copy, { recursive: true });
+  const p = put(dir('Ahead v2'), { 'README.md': '# a\n' });
+  const inst = spawnSync(process.execPath, [path.join(KIT, 'install.mjs'), p, '--stack', 'other', '--project', 'Ahead', '--apply'], { env: ENV, encoding: 'utf8' });
+  assert.match(inst.stdout.trim().split('\n').pop(), /^OK/, inst.stdout + inst.stderr);
+  const mf = path.join(p, '.claude/.clockwork-manifest.json');
+  const disc = (kitVersion, projectVersion) => {
+    fs.writeFileSync(path.join(copy, 'VERSION'), `${kitVersion}\n`);
+    fs.writeFileSync(mf, JSON.stringify({ ...JSON.parse(fs.readFileSync(mf, 'utf8')), version: projectVersion }));
+    const r = spawnSync(process.execPath, [path.join(copy, 'onboard', 'onboard.mjs'), 'discover', p, '--json'], { env: ENV, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const lines = r.stdout.trim().split('\n');
+    return JSON.parse(lines.slice(0, -1).join('\n'));
+  };
+  let d = disc('2.5.0', '2.7.0');
+  assert.deepEqual([d.clockwork.behind, d.clockwork.ahead], [false, true]);
+  assert.ok(!d.warnings.some((w) => /Offer the upgrade/.test(w)), 'no upgrade offered to a newer project');
+  assert.ok(d.warnings.some((w) => /runs Clockwork 2\.7\.0, newer than this kit \(2\.5\.0\): do not upgrade/.test(w)), d.warnings.join('\n'));
+  d = disc('2.10.0', '2.9.0');
+  assert.deepEqual([d.clockwork.behind, d.clockwork.ahead], [true, false], '2.9.0 is behind 2.10.0 (not a string comparison)');
+  assert.ok(d.warnings.some((w) => /Offer the upgrade first/.test(w)));
+});
+
+// ── verify-g2 N6, N12, N13: wider secret skip, honest size, clean knows every leftover ────────────────────────────
+test('N6: SECRET skips secrets/ and credentials/ folders, env files without the dot, Python and Docker settings; docs stay', () => {
+  for (const s of ['secrets/values.yaml', 'deploy/secrets/prod.json', '.credentials/app.toml', 'env.txt', 'env', 'config/prod.env.json', 'env-staging.yaml', 'local_settings.py', 'app/settings_local.py', 'secrets.py', '.secrets.toml', 'docker-config.json', '.dockercfg'])
+    assert.ok(SECRET(s), `${s} is a secret`);
+  for (const d of ['secrets/README.md', 'docs/env.md', 'environment.yml', 'src/env.ts', 'src/settings.py', 'docs/secrets.md', 'config/env.example.json', 'src/secretsPanel.tsx'])
+    assert.equal(SECRET(d), null, `${d} is not a secret`);
+});
+
+test('N12: the stage plan announces about what staging takes on disk (the files twice, in whole blocks)', () => {
+  const p = repo(put(dir('Size proj'), { 'README.md': '# s\n', ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`docs/n${i}.md`, 'x'.repeat(1000)])) }));
+  const to = stagingPath();
+  const plan = run(['stage', p, '--to', to, '--json']);
+  assert.ok(plan.json.diskBytes >= 2 * plan.json.bytes, 'counts the before-copy');
+  assert.match(run(['stage', p, '--to', to]).out, /Would copy 21 files \(.*\) from .*: about .* on disk, with the read-only before-copy/);
+  assert.equal(run(['stage', '--yes', p, '--to', to]).code, 0);
+  const du = Number(execFileSync('du', ['-sk', to], { encoding: 'utf8' }).split(/\s/)[0]) * 1024;
+  assert.ok(du <= plan.json.diskBytes * 1.5 && du >= plan.json.diskBytes / 3, `announced ${plan.json.diskBytes}, du ${du}`);
+});
+
+test('N13: clean lists and removes a copy made with --to and a discover --save folder that was never staged', () => {
+  const home = dir('clean home 2');
+  const env = { CLOCKWORK_ONBOARD_HOME: home };
+  const p = put(dir('Clean to proj'), { 'README.md': '# c\n' });
+  const to = stagingPath();
+  assert.equal(run(['stage', '--yes', p, '--to', to], env).code, 0);
+  const saved = /^OK saved (.+?) · /.exec(run(['discover', p, '--save'], env).last)?.[1];
+  assert.ok(saved && fs.existsSync(saved));
+  const list = run(['clean'], env);
+  assert.match(list.out, new RegExp(`copy  ${to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(list.out, /temp  .*clockwork-discover-.*discover --save output, never staged/);
+  const rm = run(['clean', '--yes'], env);
+  assert.equal(rm.code, 0, rm.out);
+  assert.ok(!fs.existsSync(to) && !fs.existsSync(path.dirname(saved)), 'both gone');
+  assert.match(run(['clean'], env).out, /no staging copies/);
 });

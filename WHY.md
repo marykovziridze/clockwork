@@ -18,13 +18,13 @@ Each part below exists because something went wrong in a real project. Lesson ID
 
 **session-start hook.** Each session starts knowing where it is (main copy or worktree), how far behind origin it is, which peer sessions are live, and what the doctor found. Work had started stale and blind to peers. L06 (docs-backed: cross-session-messaging, `claude agents --json`), L10, L118.
 
-**guard-bash hook.** In one shared checkout, `git add -A` sweeps and whole-folder deploys reverted other sessions' work four times in one day. A PreToolUse hook (runs before each shell command) stops it; prose did not. In a shared main checkout, `reset --hard`, `clean -f` and a `restore` of any folder or registry file are asked about: they destroy every session's uncommitted work. Overnight it also blocks production deploys (Vercel, gh, `commands.productionDeploy`, deploy scripts) and uploads (e.g. curl, wget, scp, rsync, ssh). guard-edit asks before a code edit in the main checkout while other worktrees exist, or of a file another session claimed. Overnight, every ask is a deny. A seatbelt, not a wall: it misses a command built at run time, and reads a script only if an interpreter runs it (`bash up.sh`, not `./up.sh`). Permissions and auto mode are the other layers. L01, L101, L23, L29 (partly holds; backed by the permissions docs).
+**guard-bash hook.** In one shared checkout, `git add -A` sweeps and whole-folder deploys reverted other sessions' work four times in one day. A PreToolUse hook (runs before each shell command) stops it; prose did not. In a shared main checkout, `reset --hard`, `clean -f` and a `restore` of any folder or registry file are asked about: they destroy every session's uncommitted work. Production commands (Fix 10a): a built-in table of deploy and publish tools, each row citing its CLI page; the project's own patterns, branches and deploy remotes; overnight also a deploy-like word on an unknown tool. By day it asks; overnight it refuses, uploads too (curl, scp, ssh …). guard-edit asks before a code edit in the main checkout while other worktrees exist, or of a file another session claimed. Overnight, every ask is a deny. A seatbelt, not a wall: it misses a command built at run time, reads shell, package.json and make scripts overnight only, python or node ones only for upload signs, and cannot see which environment `kubectl apply` reaches. The boundary is which credentials and network the night can reach. Permissions and auto mode are the other layers. L01, L101, L23, L29 (partly holds; backed by the permissions docs).
 
 **Worktree per session and the claim message.** "One branch per task" does not help when there is one checkout. Each code-editing session gets its own worktree (`claude -w`; docs: worktrees) and tells peers which files it holds. L01, L05, L07, L19.
 
 **prompt-intake hook and intake skill.** v1 asked, in prose, for pasted client material to be logged. It did not happen. Now a hook spots a paste and the skill saves the raw source once, pulls quote-backed items, and routes each to a row. L139-L145, L18.
 
-**verify skill, verifier and checker agents, measure.js.** Builders' screenshots and "done" claims were often wrong, so closure needs a fresh verifier. It checks the browser is really showing the page, runs a check that can fail, and reads rendered values, never class names. L37, L39, L54, L55, L56, L59, L60, L63.
+**verify-task skill, verifier agent, measure.js.** Builders' screenshots and "done" claims were often wrong, so closure needs a fresh verifier. It checks the browser is really showing the page, runs a check that can fail, and reads rendered values, never class names. L37, L39, L54, L55, L56, L59, L60, L63.
 
 **design-system.md as a table.** v1 appended every ruling, so files grew to 45-260 KB, one rule written four times. A table of current rules, each with a number and a method, is rewritten in place. L80, L81, L88, L94. P1 and P2 are two live projects, not named. Project rows ship no spacing numbers (tokens are per project); where the author's design standards and P1/P2 disagree (hover, backplates, OKLCH vs hex) the row says "decide per project" (D14). BAN-1 bans pills and glass unless a row allows it. 2026-10-01, blank is not skip: sourced Baseline floors (M3, WCAG, Apple HIG, installed design skills) hold each unfilled row they back, so a page with no padding cannot pass. Budget 16 KB (project 20/28 KB): loads only for UI files.
 
@@ -32,7 +32,7 @@ Each part below exists because something went wrong in a real project. Lesson ID
 
 **Stack profiles.** v1 assumed Next.js + Supabase + Vercel; a live project was WordPress. Traps now live per stack. L112.
 
-**Overnight skill and overnight.sh.** The old launcher was a one-night script that could not run again. The kit launcher checks power, auto mode and a preview route, keeps the Mac awake, holds a lock, writes a heartbeat log, and starts a plan with a measurable end state and a stop time. Client connectors are denied from `~/.claude/clockwork-overnight-deny.json`, not from the kit file every client repo carries. Plan, ledger and scratch live in `PM/`: `.claude/` is a protected path (docs: permission-modes), prompted by day, classifier-judged at night. L24, L25, L27, L28, L31, L32.
+**Overnight skill and overnight.sh.** The old launcher was a one-night script that could not run again. The kit launcher checks power, auto mode and a preview route, keeps the Mac awake, holds a lock, writes a heartbeat log, and starts a plan with a measurable end state and a stop time. The night loads only the MCP servers `clockwork.json` names; claude.ai connectors are off (an allow-list). Plan, ledger and scratch live in `PM/`: `.claude/` is a protected path (docs: permission-modes), prompted by day, classifier-judged at night. L24, L25, L27, L28, L31, L32.
 
 **Handover and pre-send skills.** Work in flight needs a resume table others can act on. Anything to a client is first checked against its source and against what was already sent. L146, L147, L148. (L33's fixed section list did not hold.)
 
@@ -54,15 +54,16 @@ Each part below exists because something went wrong in a real project. Lesson ID
 - **D10 Builder screenshots are iteration evidence only.** Closure = a fresh verifier AND, for visual work, the user's look. Neither replaces the other. L37, L58.
 - **D11 Placeholder content must be impossible to publish** (flagged in data), not banned by text search. L98.
 - **D12 CLAUDE.md starts with `@AGENTS.md`.** Verified in the memory docs (reading AGENTS.md needs v2.1.277+).
-- **D13 A project may keep `.claude/` gitignored.** `.worktreeinclude` copies the kit into each `claude -w` worktree (without it no hooks run there; tested 2.1.285); tools are called by absolute path. **D15, D16** Live projects move to 2.0 only through `/clockwork-onboard`, which runs in any project.
+- **D13 A project may keep `.claude/` gitignored.** `.worktreeinclude` copies the kit into each `claude -w` worktree (without it no hooks run there; tested 2.1.285); tools are called by absolute path. Env files are not copied by default: the file reaches subagent and overnight worktrees too, `.env.*` takes in `.env.production`, and an old worktree keeps a rotated secret. `--worktree-env` (kept as `worktreeEnv`) adds `.env` and `.env.local` where every worktree needs them. **D15, D16** Live projects move to 2.0 only through `/clockwork-onboard`, which runs in any project.
+- **D17 Solo mode for a project with no client.** `--mode solo` (kept in clockwork.json) installs no CLIENT, MEETING-LOG or APPROVAL-QUEUE and no pre-send skill; decisions are D rows in DECISIONS.md, and OPEN-ASKS holds the user's asks and every call waiting on them. Client wording lives in `templates/solo/` overrides, so kit-managed files stay unedited and upgrade cleanly. `agentModel` pins every kit agent to one alias at install, for a project rule such as "all agents Opus".
 
 ## What changed from v1
 
 | v1 part | Where it went |
 |---|---|
-| project-clockwork-playbook.md (53 KB) | template files under `templates/`; reasons here |
-| Part A folder skeleton, Part B day-0 checklist | `install.mjs` |
-| Part C DOC-MAP / ROUTING / FACTS templates | `templates/registries/` |
+| project-clockwork-playbook.md (53 KB) | template files under `plugin/templates/`; reasons here |
+| Part A folder skeleton, Part B day-0 checklist | `plugin/install.mjs` |
+| Part C DOC-MAP / ROUTING / FACTS templates | `plugin/templates/registries/` |
 | Part C DESIGN-SYSTEM (append-only) | `rules/design-system.md` (table, rewritten in place) |
 | Part D registry conventions, rotation | `rules/registries.md` + `registry.mjs` (mint, rotate, backup) |
 | Part G maintenance | doctor checks + session-start summary |

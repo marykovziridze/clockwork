@@ -1,6 +1,6 @@
 # Sharing a copy safely
 
-Client names, people and your own paths stay out of the kit. Anything that names them lives in one file on your machine: `~/.claude/clockwork-private.json`, or the file `$CLOCKWORK_PRIVATE` points to.
+`publish.mjs` keeps the client names, people and paths you list out of a shared copy. The list lives in one file on your machine: `~/.claude/clockwork-private.json`, or the file `$CLOCKWORK_PRIVATE` points to.
 
 | Key | What it does |
 |---|---|
@@ -18,6 +18,6 @@ node publish.mjs <git remote> --apply            # pushes the kit as one new com
 node publish.mjs <git remote> --fresh --apply    # replaces the remote's history with one commit
 ```
 
-Only committed files go out, so commit first. `publish.mjs` refuses while any published file or file name holds a private term, a private word or your home folder path, and names each file and line. It also refuses when the private file is missing or has no terms, because there would be nothing to check against.
+Only committed files go out, so commit first. It publishes only from the `main` branch (another: `--from <branch>`) and refuses while `CHANGELOG.md` still has a filled `## Unreleased` section, so the version it pushes is the one the changelog describes. `publish.mjs` refuses while any published file or file name holds a private term, a private word or your home folder path, and names each file and line. It also refuses when the private file is missing or has no terms, because there would be nothing to check against.
 
 A force push does not erase history on GitHub: replaced commits stay readable by their ID and through the repository's Activity view. To remove old history completely, delete and recreate the repository, then publish with `--fresh`.

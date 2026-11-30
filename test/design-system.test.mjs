@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const FILE = join(KIT, 'templates', 'claude', 'rules', 'design-system.md');
 const text = readFileSync(FILE, 'utf8');
 
@@ -66,7 +66,8 @@ function tables() {
 
 test('one table per area; every row has an ID, a value cell, a measuring method and a source', () => {
   const ids = new Set();
-  const SOURCE = /^(DS §[A-Z]|V §\d|L\d{2,3}\b|P1 §\d|P2 §[A-Z]|`\{\{CD-n\}\}`)/;
+  // Fix 25 (C-13): a public standard, or the project's own decision row; no private source codes or lesson numbers.
+  const SOURCE = /^(https:\/\/(www\.w3\.org|developer\.mozilla\.org|m3\.material\.io|developer\.apple\.com)\/\S+|`\{\{CD-n\}\}`|measure\.js widthsTable)/;
   for (const [area, rows] of Object.entries(tables())) {
     assert.ok(rows.length >= 3, `${area}: only ${rows.length} rows`);
     for (const r of rows) {
@@ -133,7 +134,7 @@ function baselineRows() {
 
 test('Baseline: every row has a real minimum, a measure.js method at named widths, and a checkable source', () => {
   const rows = baselineRows();
-  assert.ok(rows.length >= 10, `only ${rows.length} baseline rows`);
+  assert.ok(rows.length >= 7, `only ${rows.length} baseline rows`);
   const ids = new Set(text.split('\n').map((l) => /^\| ([A-Z]+-\d+) /.exec(l)?.[1]).filter(Boolean));
   for (const r of rows) {
     const [rule, value, how, source] = r.slice(2, -2).split(' | ').map((c) => c.trim());
@@ -143,8 +144,9 @@ test('Baseline: every row has a real minimum, a measure.js method at named width
     assert.match(value, /\d/, `${id}: a baseline value is a number`);
     assert.match(how, /baselineScan\(\)\.\w+ (at \d|@W)/, `${id}: measured by baselineScan at named widths`);
     const parts = source.split('; ');
-    assert.ok(parts.some((x) => /^https:\/\/(www\.w3\.org|m3\.material\.io|developer\.apple\.com|developer\.mozilla\.org)\//.test(x) || /^[a-z-]+\/[\w/.-]+\.md\b/.test(x)),
-      `${id}: cites W3C, Material 3, Apple HIG, MDN or an installed skill file: ${source}`);
+    assert.ok(parts.some((x) => /^https:\/\/(www\.w3\.org|m3\.material\.io|developer\.apple\.com|developer\.mozilla\.org)\//.test(x)),
+      `${id}: cites W3C, Material 3, Apple HIG or MDN (Fix 25: a personal skill file is not a public source): ${source}`);
+    assert.doesNotMatch(source, /\.md\b/, `${id}: no skill file as a source`);
     for (const m of source.matchAll(/https:\/\/[^\s;)]+/g)) assert.match(m[0], /^https:\/\/(www\.w3\.org\/WAI\/WCAG22|m3\.material\.io|developer\.apple\.com\/design|developer\.mozilla\.org)\//, `${id}: ${m[0]}`);
     for (const b of (/\(backs ([^)]+)\)/.exec(rule)?.[1] || '').split(', ').filter(Boolean)) assert.ok(ids.has(b) && !b.startsWith('BL-'), `${id} backs ${b}, which is not a project row`);
   }

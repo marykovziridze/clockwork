@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const HOOKS = path.join(KIT, 'templates', 'claude', 'hooks');
 const CLEANUP = path.join(KIT, 'templates', 'claude', 'tools', 'cleanup.mjs');
 const CODEX_HOOKS = path.join(KIT, 'templates', 'codex', 'hooks.json');
@@ -29,7 +29,9 @@ function repo() {
   return d;
 }
 const worktree = (main, name) => { const w = path.join(path.dirname(main), `${path.basename(main)}-${name}`); g(main, 'worktree', 'add', '-q', w, '-b', name); return fs.realpathSync(w); };
-const cleanup = (cwd, ...args) => spawnSync(process.execPath, [CLEANUP, ...args], { cwd, encoding: 'utf8', env: GIT_ENV, timeout: 120000 });
+// Fix 18: a worktree with no commit of its own is kept for --unused-hours (24); the older tests use fresh worktrees as
+// "finished" ones, so they waive that wait unless they pass the flag themselves.
+const cleanup = (cwd, ...args) => spawnSync(process.execPath, [CLEANUP, ...(args.includes('--unused-hours') ? [] : ['--unused-hours', '0']), ...args], { cwd, encoding: 'utf8', env: GIT_ENV, timeout: 120000 });
 const line = (out, dir) => out.split('\n').find((l) => l.includes(` ${dir} `)) || '';
 const hasLsof = spawnSync('lsof', ['-v']).error?.code !== 'ENOENT';
 
@@ -195,6 +197,61 @@ describe('cleanup.mjs: which task folders may go', () => {
       assert.ok(!fs.existsSync(served));
       assert.ok(fs.existsSync(busy));
     } finally { sleeper.kill(); server.kill(); }
+  });
+});
+
+// ---------------------------------------------------------------- Fix 18 (cross-check B-5, B-8, claim 65)
+describe('Fix 18: cleanup --apply needs the user; a fresh worktree is not "merged"; clear refusals', () => {
+  const GUARD = path.join(HOOKS, 'guard-bash.mjs');
+  const guard = (command, night) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ session_id: 's', cwd: TMP, tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8',
+    env: { ...GIT_ENV, OVERNIGHT: night ? '1' : '', CLAUDE_PROJECT_DIR: TMP, CLOCKWORK_ROOT: '' } });
+  test('guard-bash asks before cleanup.mjs --apply by day and refuses it overnight; the report alone passes', () => {
+    for (const c of ['node "$CLOCKWORK_TOOLS/cleanup.mjs" --path ../wt --apply', 'node .claude/tools/cleanup.mjs --apply']) {
+      const day = guard(c, false);
+      assert.equal(day.status, 0); assert.equal(JSON.parse(day.stdout).hookSpecificOutput.permissionDecision, 'ask', c);
+      assert.match(JSON.parse(day.stdout).hookSpecificOutput.permissionDecisionReason, /deletes finished worktree folders and stops the dev servers/);
+      assert.equal(guard(c, true).status, 2, `overnight: ${c}`);
+    }
+    for (const c of ['node .claude/tools/cleanup.mjs', 'node .claude/tools/cleanup.mjs --summary']) {
+      assert.equal(guard(c, false).stdout, '', c); assert.equal(guard(c, true).status, 0, c);
+    }
+  });
+  test('a worktree with no commit of its own is kept until --unused-hours; one that committed and was merged may go', () => {
+    const main = repo();
+    const fresh = worktree(main, 't1-fresh');
+    const merged = worktree(main, 't2-merged');
+    fs.writeFileSync(path.join(merged, 'b.txt'), 'b'); g(merged, 'add', 'b.txt'); g(merged, 'commit', '-qm', 'b');
+    g(main, 'merge', '-q', '--ff-only', 't2-merged');
+    const r = cleanup(main, '--idle-minutes', '0', '--unused-hours', '24');
+    assert.match(line(r.stdout, fresh), /^KEEP .*no commit of its own yet, made under an hour ago .*kept until it is 24 h old/);
+    assert.match(line(r.stdout, merged), /^REMOVE .*merged and idle/);
+    // an old one with no commits may go: age its admin folder
+    const admin = g(fresh, 'rev-parse', '--absolute-git-dir');
+    const old = (Date.now() - 48 * 3600000) / 1000;
+    for (const f of ['commondir', 'gitdir', 'HEAD']) { try { fs.utimesSync(path.join(admin, f), old, old); } catch { /* absent */ } }
+    assert.match(line(cleanup(main, '--idle-minutes', '0', '--unused-hours', '24').stdout, fresh), /^REMOVE /);
+  });
+  test('without lsof every folder is kept, and the line says to install lsof', () => {
+    const main = repo();
+    const done = worktree(main, 't1-done');
+    const bin = mk('bin-no-lsof');
+    for (const t of ['git', 'ps', 'find', 'du', 'sleep']) {
+      const p = spawnSync('/usr/bin/which', [t], { encoding: 'utf8' }).stdout.trim();
+      if (p) fs.symlinkSync(p, path.join(bin, t));
+    }
+    const r = spawnSync(process.execPath, [CLEANUP, '--idle-minutes', '0', '--unused-hours', '0'], { cwd: main, encoding: 'utf8', env: { ...GIT_ENV, PATH: bin }, timeout: 120000 });
+    assert.match(line(r.stdout, done), /^KEEP .*lsof is not installed.*Install lsof/);
+  });
+  test('on Windows it refuses with one clear sentence', async () => {
+    const { platformRefusal } = await import(pathToFileURL(CLEANUP).href);
+    assert.match(platformRefusal('win32'), /macOS and Linux only .* git worktree remove <path>/);
+    assert.equal(platformRefusal('darwin'), null); assert.equal(platformRefusal('linux'), null);
+  });
+  test('one answer in AGENTS.md, session start and the docs: --apply only with the user\'s go', () => {
+    const texts = [path.join(KIT, 'templates/AGENTS.md'), path.join(KIT, 'templates/solo/AGENTS.md'), path.join(HOOKS, 'session-start.mjs'), path.join(KIT, '..', 'docs/how-it-works.md')]
+      .map((f) => fs.readFileSync(f, 'utf8'));
+    for (const t of texts) assert.match(t, /user(\\)?'s go|your go/);
+    for (const t of texts.slice(0, 2)) assert.doesNotMatch(t, /cleanup\.mjs" --path <worktree> --apply`/, 'AGENTS.md no longer tells the agent to run --apply after every merge');
   });
 });
 

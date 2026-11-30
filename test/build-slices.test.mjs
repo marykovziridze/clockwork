@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'templates', 'claude', 'workflows', 'build-slices.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(here, '..', 'plugin', 'templates', 'claude', 'workflows', 'build-slices.js'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const body = SRC.replace(/^export const meta = /, 'const meta = ');
 const metaText = SRC.slice(SRC.indexOf('{'), SRC.indexOf('\n}\n') + 2);
@@ -19,6 +19,8 @@ async function run(args, { result = (s) => ({ id: s, branch: `${s.toLowerCase()}
     return result(opts.label.replace('build-', ''), prompt);
   };
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
+  // verify-g3 N3: every run now carries maxAgents (the user's yes); these tests pass a generous one unless they test it.
+  if (args && !('maxAgents' in args)) args = { ...args, maxAgents: 100 };
   const out = await fn(agent, async (t) => Promise.all(t.map((x) => x())), null, () => {}, (m) => logs.push(m), args, budget);
   return { out, calls, maxLive, logs };
 }
@@ -57,4 +59,16 @@ test('a token budget builds what fits and names the rest', async () => {
   assert.equal(calls.length, 2);
   assert.ok(out.problems.some((p) => p.id === 'T-3' && /token budget/.test(p.why)));
   assert.ok(logs.some((l) => /not building T-3/.test(l)));
+});
+
+test('verify-g3 N3: a run refuses before any agent without maxAgents, under the slice count, or over 8 slices; it logs its count', async () => {
+  for (const [args, re] of [[{ base: 'abc', slices: slices(3), maxAgents: undefined }, /starts 3 builder agent\(s\).*pass maxAgents: 3 only after their yes/], [{ base: 'abc', slices: slices(3), maxAgents: 2 }, /starts 3 builder/], [{ base: 'abc', slices: slices(9), maxAgents: 99 }, /9 slices is over one run's maximum of 8/]]) {
+    let n = 0;
+    const body2 = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
+    await assert.rejects(() => body2(async () => { n++; return null; }, async () => [], null, () => {}, () => {}, args, undefined), re);
+    assert.equal(n, 0, 'no agent started');
+  }
+  const { calls, logs } = await run({ base: 'abc', slices: slices(3), maxAgents: 3 });
+  assert.equal(calls.length, 3);
+  assert.match(logs[0], /^build-slices: 3 builder agent\(s\), at most 4 at once, about 0\.6M tokens .*the user accepted 3/);
 });

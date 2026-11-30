@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Clockwork publisher — pushes the kit's committed files to a git remote others can clone, as one commit.
-// Usage: node publish.mjs <remote> [--branch main] [--fresh] [--apply]
+// Usage: node publish.mjs <remote> [--branch main] [--from main] [--fresh] [--apply]
+//   --from    the local branch the kit must be on (default main): a release goes out from that branch only
 //   --fresh   the remote branch gets a new one-commit history (force push), so no older commit stays reachable
 // Default is a DRY RUN: checks and prints, writes nothing. Exit 0 ok · 1 refused · 2 crashed.
 // Refuses unless every published file is free of the private terms and words and of this machine's home folder path.
@@ -10,6 +11,8 @@
 // as the author's name on the LICENSE or the repo's own URL: each is blanked out of a line (case-sensitive) before the
 // check, so the rest of that line is still checked. "live" is what the CLOCKWORK_LIVE=1 tests read (test/private.mjs).
 // Only committed files go out (git archive of HEAD); _archive/ and publishExclude paths never do.
+// Release gate (fix 26): refuses while CHANGELOG.md has a filled "## Unreleased" section (the version would not
+// describe what goes out) or the kit is not on the --from branch. The dry run applies the same gate.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -17,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const KIT = path.dirname(fileURLToPath(import.meta.url));
-const USAGE = 'Usage: node publish.mjs <remote> [--branch main] [--fresh] [--apply]';
+const USAGE = 'Usage: node publish.mjs <remote> [--branch main] [--from main] [--fresh] [--apply]';
 const ALWAYS_EXCLUDED = ['_archive'];
 const PRIVATE_FILE = process.env.CLOCKWORK_PRIVATE || path.join(os.homedir(), '.claude', 'clockwork-private.json');
 
@@ -30,12 +33,13 @@ function git(args, opts = {}) {
 }
 
 function parseArgs(argv) {
-  const o = { remote: null, branch: 'main', fresh: false, apply: false };
+  const o = { remote: null, branch: 'main', from: 'main', fresh: false, apply: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') o.apply = true;
     else if (a === '--fresh') o.fresh = true;
     else if (a === '--branch') { o.branch = argv[++i]; if (!o.branch) fail(`--branch needs a name. ${USAGE}`); }
+    else if (a === '--from') { o.from = argv[++i]; if (!o.from) fail(`--from needs a branch name. ${USAGE}`); }
     else if (a.startsWith('--')) fail(`unknown flag ${a}. ${USAGE}`);
     else if (o.remote) fail(`one remote only. ${USAGE}`);
     else o.remote = a;
@@ -54,6 +58,12 @@ function loadPrivate() {
   const words = (j.privateWords || []).map(String).map((w) => w.trim()).filter(Boolean);
   const allow = (j.publishAllow || []).map(String).filter((a) => a.trim());
   return { terms, words, allow, exclude: (j.publishExclude || []).map((p) => String(p).replace(/^\.\/|\/+$/g, '')).filter(Boolean) };
+}
+
+// The lines under "## Unreleased" in CHANGELOG.md that are not blank (0 when there is no such section or file).
+function unreleasedLines(changelog) {
+  const m = /^## Unreleased[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(changelog);
+  return m ? m[1].split(/\r?\n/).filter((l) => l.trim()).length : 0;
 }
 
 function walk(dir, rel = '') {
@@ -95,9 +105,15 @@ function main() {
   const prefix = path.relative(fs.realpathSync(top), fs.realpathSync(KIT)).split(path.sep).join('/');
   const dirty = git(['status', '--porcelain', '--untracked-files=no', '--', '.'], { cwd: KIT }).stdout.trim();
   if (dirty) fail(`the kit has uncommitted changes; commit them first, so what is published is a commit you have:\n${dirty}`);
+  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: KIT }).stdout.trim();
+  if (branch !== o.from) fail(`the kit is on branch ${branch}, not ${o.from}: a release goes out from ${o.from} (or name this branch with --from ${branch}); nothing published`);
+  let changelog = '';
+  try { changelog = fs.readFileSync(path.join(KIT, 'CHANGELOG.md'), 'utf8'); } catch { /* no changelog: nothing to check */ }
+  const pending = unreleasedLines(changelog);
+  if (pending) fail(`CHANGELOG.md still has a filled "## Unreleased" section (${pending} line(s)): move it under "## <version> (<date>)" and set VERSION first; nothing published`);
   const head = git(['rev-parse', '--short', 'HEAD'], { cwd: KIT }).stdout.trim();
   let version = 'unknown';
-  try { version = fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim() || version; } catch { /* stays unknown */ }
+  for (const v of ['plugin/VERSION', 'VERSION']) { try { version = fs.readFileSync(path.join(KIT, v), 'utf8').trim() || version; break; } catch { /* next */ } } // the plugin folder holds VERSION
 
   // The kit as committed, without the excluded paths.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-publish-'));

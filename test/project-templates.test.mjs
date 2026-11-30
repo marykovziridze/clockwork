@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const T = join(KIT, 'templates');
 const TMP = mkdtempSync(join(tmpdir(), 'cw-b8-'));
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -25,7 +25,7 @@ test('byte and line budgets', () => {
     ['AGENTS.md', 8192, 120], ['CLAUDE.md', 2048, 30],
     ['claude/rules/registries.md', 3072], ['claude/rules/stack-nextjs.md', 5120], ['claude/rules/stack-wordpress.md', 5120], ['claude/rules/engineering.md', 3072],
     ['claude/skills/handover/SKILL.md', 10240], ['claude/skills/pre-send/SKILL.md', 10240],
-    ...['verifier', 'checker', 'builder', 'extractor'].map((a) => [`claude/agents/${a}.md`, 5120]),
+    ...['verifier', 'builder', 'extractor', 'intake-checker'].map((a) => [`claude/agents/${a}.md`, 5120]),
     ...REGISTRIES.map((r) => [`registries/${r}`, 1536]),
   ];
   for (const [rel, maxB, maxL] of limits) {
@@ -52,7 +52,7 @@ test('AGENTS.md Hard rules section is extractable the way session-start.mjs does
   assert.ok(section.length <= 3500, `Hard rules section is ${section.length} chars; the hook truncates at 3500`);
   const rules = section.split('\n').filter((l) => /^\d+\. /.test(l));
   assert.ok(rules.length >= 8, `only ${rules.length} numbered hard rules`);
-  for (const must of ['registry.mjs', 'git add -A', '--no-verify', 'worktree', 'fresh verifier', 'Never invent client content', '&&'])
+  for (const must of ['registry.mjs', 'git add -A', '--no-verify', 'worktree', 'fresh verifier', 'Never invent client content', 'is its own call'])
     assert.ok(section.includes(must), `Hard rules miss "${must}"`);
 });
 
@@ -163,14 +163,17 @@ test('registry headers hold only title, purpose, Last updated and counters; no e
   }
 });
 
-// A relative `node .claude/tools/registry.mjs` fails from a worktree of a project that gitignores .claude/ (D13):
-// every command the templates show uses the absolute tools path session-start exports as $CLOCKWORK_TOOLS.
-test('templates never tell anyone to run registry.mjs by a relative path', () => {
+// Fix 22 (C-9): $CLOCKWORK_TOOLS never reaches a PowerShell command (a variable whose value holds / or \ is not
+// passed), so the templates run the tools as `node .claude/tools/<tool>` from the project or worktree root (any
+// shell). A worktree without .claude/tools (a plain `git worktree add` of a project that gitignores .claude/, D13)
+// uses the absolute path session start prints: AGENTS.md and registries.md say so.
+test('templates run the kit tools as node .claude/tools/<tool>, never through a shell variable, and name the fallback', () => {
   const hits = [];
-  const walk = (rel) => { for (const e of readdirSync(join(T, rel), { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(r); else if (/node\s+"?\.?\/?\.claude\/tools\//.test(read(r))) hits.push(r); } };
+  const walk = (rel) => { for (const e of readdirSync(join(T, rel), { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(r); else if (/\.md$/.test(r) && /\$CLOCKWORK_TOOLS|\$T\//.test(read(r))) hits.push(r); } };
   walk('');
   assert.deepEqual(hits, []);
-  assert.match(read('registries/TASKS.md'), /`node "\$CLOCKWORK_TOOLS\/registry\.mjs"`/);
+  assert.match(read('registries/TASKS.md'), /`node \.claude\/tools\/registry\.mjs`/);
+  for (const f of ['AGENTS.md', 'solo/AGENTS.md', 'claude/rules/registries.md']) assert.match(read(f), /absolute path session start prints/, f);
 });
 test('CLIENT.md line 2 matches the registry.mjs rule: every line, obligations included, goes through the tool', () => {
   const l2 = read('registries/CLIENT.md').split('\n')[1];
@@ -245,7 +248,7 @@ test('integration: every skeleton\'s own Mint command works with registry.mjs, t
 });
 
 test('kit README stays within 4,096 bytes and keeps the hang-proof test command', () => {
-  const readme = readFileSync(join(KIT, 'README.md'), 'utf8');
+  const readme = readFileSync(join(KIT, '..', 'README.md'), 'utf8');
   assert.ok(Buffer.byteLength(readme) <= 4096, `README.md is ${Buffer.byteLength(readme)} bytes`);
   assert.ok(readme.includes('node --test --test-timeout=180000 test/'));
 });

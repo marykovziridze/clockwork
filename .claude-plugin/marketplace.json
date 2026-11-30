@@ -5,8 +5,11 @@
   "plugins": [
     {
       "name": "clockwork-sessions",
-      "source": "./",
+      "source": "./plugin",
       "description": "Run several Claude Code sessions on one project without them overwriting each other's work. /clockwork-sessions:onboard installs it into a project."
     }
-  ]
+  ],
+  "renames": {
+    "clockwork": "clockwork-sessions"
+  }
 }
