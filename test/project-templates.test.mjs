@@ -250,5 +250,5 @@ test('integration: every skeleton\'s own Mint command works with registry.mjs, t
 test('kit README stays within 4,096 bytes and keeps the hang-proof test command', () => {
   const readme = readFileSync(join(KIT, '..', 'README.md'), 'utf8');
   assert.ok(Buffer.byteLength(readme) <= 4096, `README.md is ${Buffer.byteLength(readme)} bytes`);
-  assert.ok(readme.includes('node --test --test-timeout=180000 test/'));
+  assert.ok(readme.includes('node --test --test-timeout=180000 "test/*.test.mjs"'), 'one process per file: the folder form times out on Node 22');
 });
