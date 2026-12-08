@@ -27,7 +27,7 @@ Modes: client (default) and solo (`--mode solo`: no client registries, decisions
 
 ## Install
 
-Needs Claude Code 2.1.295 or later, git and Node.js 22 or later; checks of a web page need a browser MCP server. The offline tests run in CI on macOS and Linux and pass there; on Windows they run but about 100 still fail ([status](docs/status.md)). Overnight: macOS or Linux (Windows: in WSL). Worktree cleanup: macOS or Linux, with `lsof`.
+Needs Claude Code 2.1.295 or later, git and Node.js 22 or later; checks of a web page need a browser MCP server. CI tests pass on macOS and Linux; Windows: about 100 fail. Overnight: macOS or Linux (Windows: in WSL). Worktree cleanup: macOS or Linux, with `lsof`.
 
 Plugin, then `/clockwork-sessions:onboard` in the project:
 
@@ -55,11 +55,11 @@ Codex, Cursor and GitHub Copilot read `AGENTS.md`. `install.mjs --codex` wires t
 
 ## Not proven yet
 
-A real overnight run, parallel `claude -w` sessions, the workflows on a real model, mail or calendar pulls, plugin onboarding end to end, `cleanup.mjs --apply` on a real project, a real Codex session, a real session on Linux or Windows (on Linux only the offline tests have run). [Status](docs/status.md).
+A real overnight run, parallel `claude -w` sessions, the workflows on a real model, mail or calendar pulls, plugin onboarding end to end, `cleanup.mjs --apply` on a real project, a real Codex session, a real session on Linux or Windows. [Status](docs/status.md).
 
 ## Tests
 
-In the kit folder, `node --test --test-timeout=180000 "test/*.test.mjs"` runs every test offline, each file in its own process (CI runs the same command).
+In the kit folder, `node --test --test-timeout=180000 "test/*.test.mjs"` runs every test offline.
 
 ## More
 
