@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
+import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const CLAUDE_DIR = path.join(KIT, 'templates', 'claude');
@@ -603,7 +604,7 @@ describe('session-start', () => {
     assert.match(ctxText(r), /no "## Hard rules" section/);
   });
   // iCloud offload, faked (CLOCKWORK_FAKE_OFFLOADED, honoured by the real registry.mjs offloadState): never read, said.
-  const offMsg = (p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`;
+  const offMsg = platformNote;
   const withRealRegistry = (p) => { fs.copyFileSync(path.join(HOOKS, '..', 'tools', 'registry.mjs'), path.join(p.root, '.claude', 'tools', 'registry.mjs')); return p; };
   test('compact with AGENTS.md offloaded by iCloud (faked): says the hard rules were not re-injected and how to get the file', () => {
     const p = withRealRegistry(project());
@@ -611,7 +612,7 @@ describe('session-start', () => {
     const r = start(p, { source: 'compact', env: { CLOCKWORK_FAKE_OFFLOADED: agents } });
     assert.equal(r.code, 0);
     const t = ctxText(r);
-    assert.match(t, /WARNING: AGENTS\.md is offloaded by iCloud, so its hard rules were NOT re-injected/);
+    assert.match(t, offRe('WARNING: AGENTS\\.md is {W}, so its hard rules were NOT re-injected'));
     assert.equal(t.split(`- ${offMsg(agents)}`).length - 1, 1, `said once:\n${t}`);
     assert.doesNotMatch(t, /no "## Hard rules" section/, 'offloaded is not "no section"');
     assert.match(start(p, { source: 'compact' }).json.hookSpecificOutput.additionalContext, /Re-injected after compaction/, 'control: local file is injected');
@@ -1171,13 +1172,13 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     const { root, cfg } = offProject();
     const r = bash('ls', root, { CLAUDE_PROJECT_DIR: root, CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(r.code, 0);
-    assert.match(r.json.systemMessage, /^clockwork guard-bash: not checked: .*clockwork\.json is offloaded by iCloud .*brctl download .*built-in defaults/);
+    assert.match(r.json.systemMessage, offRe('^clockwork guard-bash: not checked: .*clockwork\\.json is {W} .*{HOW} .*built-in defaults'));
     assert.ok(!r.json.systemMessage.includes('\n'), 'one line');
     assert.equal(r.json.hookSpecificOutput.additionalContext, r.json.systemMessage, 'Claude sees it too, so it can download the file');
     assert.equal(bash('ls', root, { CLAUDE_PROJECT_DIR: root }).stdout, '', 'control: a local clockwork.json is silent');
     const deny = bash('git add -A', root, { CLAUDE_PROJECT_DIR: root, CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(deny.code, 2, 'the checks that need no config still run');
-    assert.match(deny.json.systemMessage, /offloaded by iCloud/, 'and the warning rides along with the decision');
+    assert.match(deny.json.systemMessage, offRe('{W}'), 'and the warning rides along with the decision');
   });
   test('guard-bash overnight, clockwork.json offloaded: production checks fail closed on the built-in defaults; the project patterns it could not read are named', () => {
     const { root, cfg } = offProject();
@@ -1207,13 +1208,13 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     const edit = (file, env = {}) => runHook(EDIT, { session_id: 's', tool_name: 'Edit', cwd: root, tool_input: { file_path: path.join(root, file), old_string: 'a', new_string: 'b' } }, { env: { ...CLEAN_ENV, CLAUDE_PROJECT_DIR: root, ...env }, cwd: root });
     const plain = edit('src/a.css', { CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(plain.code, 0);
-    assert.match(plain.json.systemMessage, /^clockwork guard-edit: not checked: .*clockwork\.json is offloaded by iCloud .*brctl download .*default settings/);
+    assert.match(plain.json.systemMessage, offRe('^clockwork guard-edit: not checked: .*clockwork\\.json is {W} .*{HOW} .*default settings'));
     assert.ok(!plain.json.systemMessage.includes('\n'), 'one line');
     assert.equal(plain.json.hookSpecificOutput, undefined, 'fails open: no decision');
     assert.equal(edit('src/a.css').stdout, '', 'control: silent when the file is local');
     const reg = edit('.claude/TASKS.md', { CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(reg.json.hookSpecificOutput.permissionDecision, 'ask', 'the registry check still runs (default folder .claude)');
-    assert.match(reg.json.systemMessage, /offloaded by iCloud/);
+    assert.match(reg.json.systemMessage, offRe('{W}'));
   });
   test('guard-edit, a rule file offloaded: left out of the path-rules list for a new file and named in the warning', () => {
     const { root } = offProject();
@@ -1223,7 +1224,7 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     const r = write({ CLOCKWORK_FAKE_OFFLOADED: ds });
     assert.doesNotMatch(r.json.hookSpecificOutput.additionalContext, /design-system\.md/);
     assert.match(r.json.hookSpecificOutput.additionalContext, /engineering\.md/);
-    assert.match(r.json.systemMessage, /design-system\.md is offloaded by iCloud .*path rules were not checked/);
+    assert.match(r.json.systemMessage, offRe('design-system\\.md is {W} .*path rules were not checked'));
   });
 });
 

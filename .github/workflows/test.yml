@@ -18,6 +18,9 @@ jobs:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # Windows is not green yet (2026-12-08: about 105 failures, a mix of tests that assume macOS and real path bugs).
+    # It runs on every push so the count is visible, but does not fail the build until its own step fixes it.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:

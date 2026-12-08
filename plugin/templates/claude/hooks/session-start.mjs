@@ -318,7 +318,7 @@ async function main() {
   if (source === 'compact') {
     const hr = hardRules(root, codeDir, warnings);
     const off = !hr && [root, codeDir].some((d) => offloadState(path.join(d, 'AGENTS.md')) === 'offloaded');
-    out.push(hr ? `Re-injected after compaction (AGENTS.md):\n${hr}` : off ? 'WARNING: AGENTS.md is offloaded by iCloud, so its hard rules were NOT re-injected after compaction (see WARNINGS).' : 'WARNING: AGENTS.md has no "## Hard rules" section to re-inject after compaction.');
+    out.push(hr ? `Re-injected after compaction (AGENTS.md):\n${hr}` : off ? `WARNING: AGENTS.md is ${process.platform === 'darwin' ? 'offloaded by iCloud' : 'not stored on this disk (a cloud or sync placeholder)'}, so its hard rules were NOT re-injected after compaction (see WARNINGS).` : 'WARNING: AGENTS.md has no "## Hard rules" section to re-inject after compaction.');
     if (!hr && !off) warnings.push('AGENTS.md has no "## Hard rules" section to re-inject after compaction');
   }
   if (warnings.length) out.push('WARNINGS (checks that did not run or failed):', ...warnings.map((w) => `- ${w}`));

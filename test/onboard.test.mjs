@@ -8,6 +8,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'onboard', 'onboard.mjs');
@@ -456,7 +457,7 @@ test('linked worktrees: a worktree project is staged without its .git pointer; w
 
 // iCloud offload, faked: CLOCKWORK_FAKE_OFFLOADED (registry.mjs offloadState, imported by onboard.mjs) marks paths as
 // offloaded. An offloaded file is never read: not copied, listed, and never counted as lost. No real iCloud here.
-const OFF_NOTE = (p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`;
+const OFF_NOTE = platformNote;
 test('offloaded files (faked): discover lists them, stage does not copy them, compare never counts them as lost', () => {
   const p = caseA();
   put(p, { 'notes/plan.md': '# plan\n- Keep the blue logo.\n' });
@@ -466,11 +467,11 @@ test('offloaded files (faked): discover lists them, stage does not copy them, co
   assert.equal(d.code, 0, d.out + d.err);
   assert.deepEqual([...d.json.offloaded].sort(), ['.claude/ROUTING.md', 'notes/plan.md']);
   for (const x of offPaths) assert.ok(d.json.notChecked.includes(OFF_NOTE(x)), d.json.notChecked.join('\n'));
-  assert.ok(d.json.warnings.some((w) => /2 file\(s\) are offloaded by iCloud and were not read/.test(w)));
+  assert.ok(d.json.warnings.some((w) => offRe('2 file\\(s\\) are {W} and were not read').test(w)));
   const to = path.join(TMP, `staging ${++n}`);
   const s = run(['stage', '--yes', p, '--to', to], OFF);
   assert.equal(s.code, 0, s.out + s.err);
-  assert.match(s.out, /not copied \(offloaded by iCloud, so never read.*\): (\.claude\/ROUTING\.md, notes\/plan\.md|notes\/plan\.md, \.claude\/ROUTING\.md)/);
+  assert.match(s.out, offRe('not copied \\({W}, so never read.*\\): (\\.claude/ROUTING\\.md, notes/plan\\.md|notes/plan\\.md, \\.claude/ROUTING\\.md)'));
   for (const rel of ['notes/plan.md', '.claude/ROUTING.md']) assert.ok(!fs.existsSync(path.join(to, rel)), `${rel} not copied`);
   const man = JSON.parse(read(to, 'staging-manifest.json'));
   assert.deepEqual(man.excluded.offloaded.map((x) => x.path).sort(), ['.claude/ROUTING.md', 'notes/plan.md']);
@@ -482,8 +483,8 @@ test('offloaded files (faked): discover lists them, stage does not copy them, co
   assert.equal(run(['census', to, '--out', a]).code, 0);
   const c = run(['compare', b, a, '--json']);
   assert.ok(!c.json.lost.some((x) => /notes\/plan\.md|ROUTING\.md/.test(`${x.where} ${x.text}`)), JSON.stringify(c.json.lost));
-  assert.ok(c.json.notChecked.some((x) => x.startsWith('notes/plan.md: offloaded by iCloud in the before census')), c.json.notChecked.join('\n'));
-  assert.match(run(['compare', b, a]).out, /NOT CHECKED \(\d+; offloaded by iCloud/);
+  assert.ok(c.json.notChecked.some((x) => offRe('^notes/plan\\.md: {W} in the before census').test(x)), c.json.notChecked.join('\n'));
+  assert.match(run(['compare', b, a]).out, offRe('NOT CHECKED \\(\\d+; {W}'));
   assert.equal(run(['census', p, '--out', b0]).code, 0);
   assert.ok(run(['compare', b0, a, '--json']).json.lost.some((x) => /Keep the blue logo/.test(x.text)), 'control: read locally, the missing line IS lost');
 });
@@ -494,7 +495,7 @@ test('apply with offloaded project files (faked): never reads them; refuses only
   const claude = path.join(p, 'CLAUDE.md');
   let r = run(['apply', to, p], { CLOCKWORK_FAKE_OFFLOADED: claude }); // staging rewrote CLAUDE.md
   assert.equal(r.code, 1, r.out);
-  assert.match(r.last, /^ERR 1 project file\(s\) are offloaded by iCloud, so apply cannot compare them with staging or back them up/);
+  assert.match(r.last, offRe('^ERR 1 project file\\(s\\) are {W}, so apply cannot compare them with staging or back them up'));
   assert.ok(r.last.includes(OFF_NOTE(claude)));
   assert.equal(treeHash(p), snap, 'nothing written');
   r = run(['apply', to, p, '--json'], { CLOCKWORK_FAKE_OFFLOADED: path.join(p, 'keep.md') }); // staging left keep.md alone
@@ -662,10 +663,10 @@ test('coverage: when it cannot check (an old design file iCloud kept out of stag
   put(to, { '.claude/rules/design-system.md': NEW_DS('keep.md:1') });
   const r = run(['coverage', to, '--json']);
   assert.equal(r.code, 1); assert.equal(r.json.required, true);
-  assert.match(r.json.problems.join('\n'), /style-guide\.md: offloaded by iCloud when staged, so it is not in the before-copy .*brctl download .*re-stage/);
+  assert.match(r.json.problems.join('\n'), offRe('style-guide\\.md: {W} when staged, so it is not in the before-copy .*{HOW}.*re-stage'));
   const snap = treeHash(p);
   const a = run(['apply', to, p, '--yes']);
-  assert.equal(a.code, 1); assert.match(a.last, /^ERR design coverage: .*style-guide\.md: offloaded by iCloud/);
+  assert.equal(a.code, 1); assert.match(a.last, offRe('^ERR design coverage: .*style-guide\\.md: {W}'));
   assert.equal(treeHash(p), snap);
   // no before-copy (an older staging copy): the gate cannot run, and says so
   const { p: q, to: qto } = coverageFixture();
