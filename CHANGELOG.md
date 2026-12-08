@@ -4,8 +4,12 @@
 
 **Added**
 - CI on GitHub Actions: the offline tests run on macOS, Linux and Windows on every push. macOS and Linux pass; Windows reports its failures without failing the build.
+- A size limit in CI: no code file over 600 lines (tests 800); the files already larger may only shrink (`dev/check-size.mjs`).
+- A guard reference check: the guard's answers to 3,057 inputs (Bash, PowerShell, Monitor; by day and overnight) are recorded, and CI fails if one changes (`dev/guard-corpus.mjs`).
+- `docs/development.md`: the checks and how the built files are made.
 
 **Changed**
+- `guard-bash.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/onboard/`, 13 parts) by `dev/build.mjs`. Projects still get one file each, the same code: only blank lines and a "GENERATED" line differ.
 - Onboarding and session-start take the offloaded-file wording from `registry.mjs` (`offloadedWords()`), like the other tools. Only macOS ever detects an offloaded file, so users see no change; the tests now run the same on every platform.
 
 **Fixed**

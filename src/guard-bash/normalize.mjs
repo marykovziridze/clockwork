@@ -1,4 +1,4 @@
-// guard-bash source: Normalising commands: wrappers (env, sudo, nohup, npx...), package binaries and inner commands. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Normalising commands: wrappers (env, sudo, nohup, npx...), package binaries and inner commands. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import { TABLE_PROGS } from './production-table.mjs';
 import { RUNNERS, RUNNER_BUILTIN } from './production-verdict.mjs';
 

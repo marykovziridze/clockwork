@@ -1,4 +1,4 @@
-// guard-bash source: Shared context: the registry tool (when it is on this disk), offload checks and branch names. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Shared context: the registry tool (when it is on this disk), offload checks and branch names. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

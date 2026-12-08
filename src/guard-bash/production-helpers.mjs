@@ -1,4 +1,4 @@
-// guard-bash source: Production commands: shared helpers and per-tool safe-subcommand lists. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Production commands: shared helpers and per-tool safe-subcommand lists. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import path from 'node:path';
 import { readSmall } from './guard-paths.mjs';
 

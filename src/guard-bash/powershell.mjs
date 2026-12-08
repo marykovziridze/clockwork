@@ -1,4 +1,4 @@
-// guard-bash source: PowerShell: the same checks for Windows commands, and what is refused by category. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: PowerShell: the same checks for Windows commands, and what is refused by category. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import { parseShell } from './parse-shell.mjs';
 import { SHELLS, progName } from './normalize.mjs';
 import { flatten, keepRedirs } from './flatten.mjs';
