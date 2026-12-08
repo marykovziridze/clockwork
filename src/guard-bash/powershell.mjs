@@ -2,7 +2,6 @@
 import { parseShell } from './parse-shell.mjs';
 import { SHELLS, progName } from './normalize.mjs';
 import { flatten, keepRedirs } from './flatten.mjs';
-import { git } from './git.mjs';
 import { S } from './production-helpers.mjs';
 
 // ---------------------------------------------------------------- PowerShell (cross-check A-1)

@@ -2,12 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { offloadState } from './context.mjs';
-import { R, git } from './git.mjs';
+import { git } from './git.mjs';
 import { PNPM_SAFE, S, YARN_SAFE, posOf, prod, scriptsAt } from './production-helpers.mjs';
 import { PRODUCTION_TABLE, TABLE_PROGS } from './production-table.mjs';
 import { PS_READERS, SHELL_READERS } from './guard-paths.mjs';
 import { evaluate } from './evaluate.mjs';
-import { write } from './main.mjs';
 
 const TABLE_BY_PROG = new Map(PRODUCTION_TABLE.flatMap((r) => r.progs.map((p) => [p, r])));
 // The table's verdict on one command: null (no row), or { cls: 'safe' | 'prod' | 'unknown', why, nightOnly, unverified,

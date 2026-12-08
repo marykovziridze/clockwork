@@ -2,9 +2,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { unreadable } from './flatten.mjs';
-import { prod } from './production-helpers.mjs';
-import { main } from './main.mjs';
 
 // iCloud may offload project files ("dataless": size but no blocks). Reading one waits for a download that can last
 // forever, and this hook runs before EVERY Bash and Monitor call, so one offloaded file would freeze them all. The kit's

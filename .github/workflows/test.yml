@@ -40,10 +40,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - name: Git identity for the corpus project
-        run: |
-          git config --global user.name "clockwork-ci"
-          git config --global user.email "ci@example.invalid"
       - name: The guard gives the recorded answer to every command
         run: node dev/guard-corpus.mjs
 

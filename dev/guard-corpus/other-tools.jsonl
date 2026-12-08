@@ -1,0 +1,24 @@
+{"tool":"PowerShell","command":"git add -A"}
+{"tool":"PowerShell","command":"git stash"}
+{"tool":"PowerShell","command":"git commit -am x"}
+{"tool":"PowerShell","command":"git push --force origin main"}
+{"tool":"PowerShell","command":"vercel --prod"}
+{"tool":"PowerShell","command":"& vercel --prod"}
+{"tool":"PowerShell","command":"npm publish"}
+{"tool":"PowerShell","command":"npm test"}
+{"tool":"PowerShell","command":"Write-Output hello"}
+{"tool":"PowerShell","command":"Get-Content .claude\\TASKS.md"}
+{"tool":"PowerShell","command":"Set-Content .claude\\TASKS.md x"}
+{"tool":"PowerShell","command":"Remove-Item -Recurse .claude\\hooks"}
+{"tool":"PowerShell","command":"Copy-Item x .claude\\settings.json"}
+{"tool":"PowerShell","command":"Start-Process vercel -ArgumentList '--prod'"}
+{"tool":"PowerShell","command":"powershell -Command \"git add -A\""}
+{"tool":"PowerShell","command":"pwsh -c 'git stash'"}
+{"tool":"PowerShell","command":"Invoke-WebRequest -Method Post -Uri https://example.com/api"}
+{"tool":"PowerShell","command":". ./deploy.ps1"}
+{"tool":"PowerShell","command":"if ($true) { git add -A }"}
+{"tool":"PowerShell","command":"[IO.File]::WriteAllText('.claude\\tools\\registry.mjs', 'x')"}
+{"tool":"Monitor","command":"tail -f server.log"}
+{"tool":"Monitor","command":"git add -A"}
+{"tool":"Monitor","command":"vercel --prod"}
+{"tool":"Monitor","ws":"wss://example.com/stream"}

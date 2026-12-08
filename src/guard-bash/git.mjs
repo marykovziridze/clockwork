@@ -3,10 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { unreadable } from './flatten.mjs';
-import { night } from './production-helpers.mjs';
 import { offloadedScript } from './production-verdict.mjs';
 import { viaScript, worktreeForce } from './scripts.mjs';
-import { explain, main, write } from './main.mjs';
 
 // ---------------------------------------------------------------- git helpers
 export function parseGit(args) {

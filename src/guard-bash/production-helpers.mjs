@@ -1,9 +1,6 @@
 // guard-bash source: Production commands: shared helpers and per-tool safe-subcommand lists. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
 import path from 'node:path';
-import { flatten } from './flatten.mjs';
-import { git } from './git.mjs';
 import { readSmall } from './guard-paths.mjs';
-import { explain } from './main.mjs';
 
 // ---------------------------------------------------------------- production commands (Fix 10a)
 // Three sources, from deploy-guard-design.md section 2 (cross-check A-4, A-6):
@@ -21,7 +18,7 @@ import { explain } from './main.mjs';
 // Not caught (stated in WHY.md): a script run by name (./up.sh), a tool with no verb and no row (surge), and which
 // environment a command hits when the text does not say (prisma migrate deploy, kubectl apply, railway up): the
 // night denies those whatever they point at.
-const READ = '2026-11-17';
+export const READ = '2026-11-17';
 export const SAFE = { cls: 'safe' };
 export const prod = (why, more = {}) => ({ cls: 'prod', why, ...more });
 export const night = (why) => prod(why, { nightOnly: true });

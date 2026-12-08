@@ -2,8 +2,8 @@
 import path from 'node:path';
 import { parseShell } from './parse-shell.mjs';
 import { PS_NET_WRITE, PS_OPAQUE_TEXT, opaque } from './powershell.mjs';
-import { flatten, unreadable } from './flatten.mjs';
-import { R, effectiveDir, git, parseGit } from './git.mjs';
+import { flatten } from './flatten.mjs';
+import { R, effectiveDir, parseGit } from './git.mjs';
 import { prod } from './production-helpers.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { INTERP, directUpload, effectWord, inlineDeploy, isDeployScript, offloadedScript, tableVerdict, unknownEffect, uploadingScript } from './production-verdict.mjs';

@@ -41,7 +41,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { offloadNote } from './context.mjs';
 import { psNormalize } from './powershell.mjs';
 import { R, REGTOOL, realp } from './git.mjs';
-import { S, night } from './production-helpers.mjs';
+import { S } from './production-helpers.mjs';
 import { evaluate } from './evaluate.mjs';
 import { configBroken, configOffloaded, configShapeError, ctxFromConfig, loadConfig, resolveRoot } from './config.mjs';
 export { parseShell } from './parse-shell.mjs';
@@ -56,7 +56,7 @@ export { evaluate } from './evaluate.mjs';
 export { OLD_DEFAULT_PATTERNS, configBroken, configOffloaded, configShapeError, ctxFromConfig, deployScriptReport, previewTextsOf, productionPatternsOf } from './config.mjs';
 
 // ---------------------------------------------------------------- main
-export function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? process.stderr : process.stdout).write(text); } }
+function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? process.stderr : process.stdout).write(text); } }
 
 // Codex (CLOCKWORK_HOST=codex) has no "ask": an "ask" makes its hook fail and the command runs unchecked
 // (docs learn.chatgpt.com/docs/hooks, PreToolUse). There every ask becomes a deny that sends the agent to the user.
@@ -169,7 +169,7 @@ export function verdictCommand(command, agentType) {
   return null;
 }
 
-export async function main() {
+async function main() {
   let raw = '';
   if (!process.stdin.isTTY) {
     const got = await readStdin();
@@ -223,7 +223,7 @@ export async function main() {
 
 // `node guard-bash.mjs --explain "<command>"`: the verdict by day and overnight for this project, and the rule that
 // matched, so a user can check a productionPatterns or notProduction entry before a night depends on it.
-export function explain(command) {
+function explain(command) {
   const cwd = process.cwd();
   const cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd);
   const lines = [`command: ${command}`];

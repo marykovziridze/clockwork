@@ -1,10 +1,7 @@
 // guard-bash source: The built-in table of deploy and publish tools (data, with sources). Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
 import path from 'node:path';
-import { base } from './normalize.mjs';
-import { R, git } from './git.mjs';
-import { AWS_READ, AZ_READ, AZ_VF, CARGO_SAFE, COMPOSE_SAFE, DOCKER_SAFE, GCLOUD_READ, GCLOUD_VF, GH_SAFE, KUBE_VF, LOCAL_DOCKER, NPM_SAFE, PNPM_SAFE, READ2, SAFE, VERCEL_LIST, VERCEL_SAFE, VERCEL_VF, YARN_SAFE, hasF, lead, night, posOf, prod, remoteFlag, s3Paths, unv, valF, vercelPath } from './production-helpers.mjs';
+import { AWS_READ, AZ_READ, AZ_VF, CARGO_SAFE, COMPOSE_SAFE, DOCKER_SAFE, GCLOUD_READ, GCLOUD_VF, GH_SAFE, KUBE_VF, LOCAL_DOCKER, NPM_SAFE, PNPM_SAFE, READ, READ2, SAFE, VERCEL_LIST, VERCEL_SAFE, VERCEL_VF, YARN_SAFE, hasF, lead, night, posOf, prod, remoteFlag, s3Paths, unv, valF, vercelPath } from './production-helpers.mjs';
 import { effectIn } from './production-verdict.mjs';
-import { explain } from './main.mjs';
 
 export const PRODUCTION_TABLE = [
   { tool: 'Vercel', progs: ['vercel', 'vc'], src: 'https://vercel.com/docs/cli/deploy (and /promote, /rollback, /redeploy, /alias, /remove, /env, /domains, /dns, /project, /api, /blob, /cache, /certs, /rolling-release; page dates 2026-04-07 to 2026-11-14). `vc`: the deploy page writes "a previous `vc build` execution"; no page lists it as a name', read: READ2,
