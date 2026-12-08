@@ -47,6 +47,12 @@ function treeHash(root) { // every file + its bytes, to prove "wrote nothing"
   while (stack.length) { const rel = stack.pop(); for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) { const r = path.join(rel, e.name); if (e.isDirectory()) stack.push(r); else out.push(`${r}:${sha(fs.readFileSync(path.join(root, r)))}`); } }
   return sha(out.sort().join('\n'));
 }
+// The same walk as a sorted list, so a failed "wrote nothing" check names the file that changed.
+function treeFiles(root) {
+  const out = []; const stack = [''];
+  while (stack.length) { const rel = stack.pop(); for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) { const r = path.join(rel, e.name); if (e.isDirectory()) stack.push(r); else out.push(`${r}:${sha(fs.readFileSync(path.join(root, r)))}`); } }
+  return out.sort();
+}
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 const V1_TASKS = `# TASKS — what we build next
@@ -81,7 +87,7 @@ function caseA() {
 
 test('discover classifies case A, B and C and writes nothing', () => {
   const a = caseA();
-  const before = treeHash(a);
+  const before = treeFiles(a);
   const log = path.join(TMP, 'stub-discover.log');
   const ra = run(['discover', a, '--json'], { STUB_LOG: log, STUB_SESSIONS: JSON.stringify([{ pid: 1, sessionId: 'self-123', cwd: a, kind: 'interactive', name: 'me' }, { pid: 2, sessionId: 'peer-1', cwd: a, kind: 'interactive', name: 'client-a-build' }]) });
   assert.equal(ra.code, 0, ra.out + ra.err);
@@ -98,7 +104,7 @@ test('discover classifies case A, B and C and writes nothing', () => {
   assert.equal(ra.json.git[0].claudeIgnored, true, 'an ignored .claude/ on purpose is reported');
   assert.deepEqual(ra.json.liveSessions.sessions.map((s) => s.name), ['client-a-build'], 'own session filtered out, peer kept');
   assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[0]), ['agents', '--json', '--cwd', a]);
-  assert.equal(treeHash(a), before, 'discover wrote nothing');
+  assert.deepEqual(treeFiles(a), before, 'discover wrote nothing');
 
   const b = put(dir('Client B'), {
     'CLAUDE.md': '# Rules\n- use pnpm\n', 'docs/setup.md': '# Setup\nrun it\n', '.cursor/rules/style.mdc': 'prefer small functions\n',
