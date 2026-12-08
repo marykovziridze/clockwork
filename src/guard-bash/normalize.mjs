@@ -1,0 +1,138 @@
+// guard-bash source: Normalising commands: wrappers (env, sudo, nohup, npx...), package binaries and inner commands. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+import { R } from './git.mjs';
+import { S } from './production-helpers.mjs';
+import { TABLE_PROGS } from './production-table.mjs';
+import { RUNNERS, RUNNER_BUILTIN } from './production-verdict.mjs';
+
+// ---------------------------------------------------------------- normalising commands
+export const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '{', '}', '!']);
+export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+// One normaliser for a program name, on every platform and for both tools (deploy-guard-design.md section 6, verify-g1
+// N10): the last path segment (split on / and \), lower case (default macOS and Windows disks ignore case), one trailing
+// .exe/.cmd/.bat/.com/.ps1 removed (npm writes .cmd and .ps1 shims on Windows), and a name@version suffix removed
+// (npx vercel@latest). Arguments keep their case: flags and branch names are case-sensitive.
+export function progName(s) {
+  let p = String(s).replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
+  const at = p.indexOf('@', 1);
+  if (at > 0) p = p.slice(0, at);
+  return p;
+}
+export const base = progName;
+
+function skipFlags(words, argFlags = new Set()) {
+  let i = 0;
+  while (i < words.length && words[i].s.startsWith('-') && words[i].s.length > 1) {
+    const f = words[i].s; i++;
+    if (f === '--') break;
+    if (argFlags.has(f)) i++;
+  }
+  return words.slice(i);
+}
+
+// Returns the words after the wrapper, or null when the command does not run anything (e.g. `command -v`).
+export function unwrap(prog, words, assigns) {
+  switch (prog) {
+    case 'command': case 'builtin':
+      if (words[0] && (words[0].s === '-v' || words[0].s === '-V')) return null;
+      return skipFlags(words);
+    case 'exec': case 'nohup': case 'setsid': case 'time': case 'caffeinate': case 'unbuffer': case 'coproc':
+      return skipFlags(words);
+    case 'sudo': case 'doas':
+      return skipFlags(words, new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t']));
+    case 'nice': return skipFlags(words, new Set(['-n']));
+    case 'ionice': return skipFlags(words, new Set(['-c', '-n', '-p']));
+    case 'stdbuf': return skipFlags(words, new Set(['-i', '-o', '-e']));
+    case 'watch': return skipFlags(words, new Set(['-n', '-d']));
+    case 'xargs': return skipFlags(words, new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']));
+    case 'timeout': { const r = skipFlags(words, new Set(['-s', '-k'])); return r.slice(1); }
+    case 'env': {
+      let rest = skipFlags(words, new Set(['-u', '-C', '-S', '--unset', '--chdir']));
+      while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
+      return rest;
+    }
+    case 'wsl': case 'wsl.exe': return skipFlags(words, new Set(['-d', '--distribution', '-u', '--user', '--cd']));
+    case 'npx': case 'bunx': case 'pnpx': return pkgBin(skipFlags(words, new Set(['-p', '--package'])));
+    case 'uvx': return skipFlags(words, new Set(['--from', '--with', '-w', '--python', '-p', '--index', '--with-requirements']));
+    case 'uv': { // uv run <cmd>, uv tool run <cmd> (https://docs.astral.sh/uv/reference/cli/)
+      const k = words.findIndex((w) => !w.s.startsWith('-'));
+      if (k >= 0 && words[k].s === 'run') return skipFlags(words.slice(k + 1), new Set(['--with', '-w', '--python', '-p', '--package', '--directory', '--project', '--group', '--extra', '--env-file', '--index']));
+      if (k >= 0 && words[k].s === 'tool' && words[k + 1] && words[k + 1].s === 'run') return skipFlags(words.slice(k + 2), new Set(['--from', '--with', '-w', '--python', '-p']));
+      return undefined;
+    }
+    case 'poetry': case 'pipenv': case 'pdm': case 'pipx': case 'hatch':
+      return words[0] && words[0].s === 'run' ? skipFlags(words.slice(1)) : undefined;
+    case 'bundle': case 'bundler':
+      return words[0] && ['exec', 'ex'].includes(words[0].s) ? skipFlags(words.slice(1)) : undefined;
+    case 'cross-env': case 'dotenv': case 'dotenvx': {
+      let rest = words; if (prog === 'dotenvx' && rest[0] && rest[0].s === 'run') rest = rest.slice(1);
+      rest = skipFlags(rest, new Set(['-e', '-f', '--env-file', '-c', '-v']));
+      while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
+      return rest;
+    }
+    case 'pnpm': case 'npm': case 'yarn': case 'bun': {
+      // the package manager's own options come first (npm --prefix a exec …, pnpm -r --filter x exec …)
+      const vf = new Set(['--prefix', '-C', '--dir', '--cwd', '-w', '--workspace', '--filter', '-F', '--workspace-dir', '--loglevel']);
+      let k = 0; while (k < words.length && words[k].s.startsWith('-')) { if (vf.has(words[k].s)) k++; k++; }
+      const w0 = words[k];
+      if (w0 && ['exec', 'dlx', 'x'].includes(w0.s)) return pkgBin(skipFlags(words.slice(k + 1), new Set(['-p', '--package', '-c', '--call', '--shell-mode'])));
+      // yarn workspace <name> <command…>, yarn workspaces foreach [options] <command…> (yarnpkg.com/cli/workspace,
+      // /cli/workspaces/foreach, read 2026-11-18): the command is a yarn command run in that workspace
+      if (prog === 'yarn' && w0 && w0.s === 'workspace' && words[k + 2]) return [{ s: 'yarn', dyn: false, quoted: false }, ...words.slice(k + 2)];
+      if (prog === 'yarn' && w0 && w0.s === 'workspaces' && words[k + 1] && words[k + 1].s === 'foreach') {
+        const rest = skipFlags(words.slice(k + 2), new Set(['--from', '-j', '--jobs', '--include', '--exclude']));
+        return rest.length ? [{ s: 'yarn', dyn: false, quoted: false }, ...rest] : null;
+      }
+      // `pnpm wrangler deploy`, `yarn netlify deploy`: a table program run through a package manager's bin folder
+      if (prog !== 'npm' && w0 && !w0.dyn && !RUNNERS.has(progName(w0.s)) && TABLE_PROGS.has(progName(w0.s)) && !RUNNER_BUILTIN[prog]?.has(w0.s)) return words.slice(k);
+      return undefined; // not a wrapper
+    }
+    default: return undefined;
+  }
+}
+// npx and friends run a PACKAGE's binary: the package name is not always the program (https://docs.npmjs.com/cli/v11/
+// commands/npx, read 2026-11-18: a single bin entry is used, else the one matching "the unscoped portion of the name").
+// The packages of the table's tools, by name; another scoped package @x/cli runs x.
+const PKG_BIN = { 'netlify-cli': 'netlify', 'firebase-tools': 'firebase', 'aws-cdk': 'cdk', '@railway/cli': 'railway', '@azure/static-web-apps-cli': 'swa', '@aws-amplify/backend-cli': 'ampx',
+  '@changesets/cli': 'changeset', 'eas-cli': 'eas', '@expo/eas-cli': 'eas', 'azure-functions-core-tools': 'func', '@render/cli': 'render', 'heroku-cli': 'heroku', '@pulumi/pulumi': 'pulumi' };
+function pkgBin(words) {
+  if (!words || !words.length || words[0].dyn) return words;
+  const raw = words[0].s, m = /^(@[^/@\s]+\/[^/@\s]+|[^@\s]+)(@.*)?$/.exec(raw);
+  if (!m) return words;
+  const name = m[1].toLowerCase();
+  const bin = PKG_BIN[name] || (/^@([^/]+)\/cli$/.exec(name) || [])[1];
+  return bin ? [{ ...words[0], s: bin }, ...words.slice(1)] : words;
+}
+
+const DOCKER_RUN_VF = new Set(['-v', '--volume', '-w', '--workdir', '-e', '--env', '-p', '--publish', '--name', '--network', '--net', '--entrypoint', '-u', '--user', '--env-file', '--mount', '--platform', '-l', '--label',
+  '--add-host', '--cpus', '-m', '--memory', '--restart', '-h', '--hostname', '--device', '--gpus', '--pull', '--cap-add', '--cap-drop', '--security-opt', '--tmpfs', '--ulimit', '--log-driver', '--log-opt', '--shm-size',
+  '--ipc', '--pid', '--dns', '--link', '--volumes-from', '--cidfile', '--stop-signal', '--stop-timeout', '--expose', '--group-add', '--runtime', '-a', '--attach', '--detach-keys', '-c', '--cpu-shares', '--memory-swap']);
+export function innerCommand(prog, args) {
+  if (prog === 'find') {
+    const k = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a.s));
+    if (k < 0) return null;
+    const end = args.findIndex((a, j) => j > k && (a.s === ';' || a.s === '+' || a.s === '\\;'));
+    return args.slice(k + 1, end < 0 ? undefined : end).filter((a) => a.s !== '{}');
+  }
+  if (prog !== 'docker' && prog !== 'podman') return null;
+  let k = 0;
+  while (k < args.length && args[k].s.startsWith('-')) { if (['-H', '--host', '-c', '--context', '--config', '-l', '--log-level'].includes(args[k].s)) k++; k++; }
+  let sub = args[k] && args[k].s;
+  if (sub === 'container') sub = args[++k] && args[k].s;
+  if (sub === 'compose') { k++; while (k < args.length && args[k].s.startsWith('-')) { if (['-f', '--file', '-p', '--project-name', '--profile', '--env-file'].includes(args[k].s)) k++; k++; } sub = args[k] && args[k].s; if (!['run', 'exec'].includes(sub)) return null; }
+  if (sub !== 'run' && sub !== 'exec') return null;
+  k++;
+  while (k < args.length && args[k].s.startsWith('-')) { if (DOCKER_RUN_VF.has(args[k].s)) k++; k++; }
+  return args.slice(k + 1); // after the image (run) or the container (exec)
+}
+
+export function findDashC(args) {
+  for (let k = 0; k < args.length; k++) {
+    const s = args[k].s;
+    if (s === '--') return undefined;
+    if (/^-[A-Za-z]+$/.test(s) && s.includes('c')) return args[k + 1] ? args[k + 1].s : undefined;
+    if (s === '-o' || s === '+o' || s === '-O' || s === '+O') { k++; continue; }
+    if (!s.startsWith('-') && !s.startsWith('+')) return undefined;
+  }
+  return undefined;
+}
+

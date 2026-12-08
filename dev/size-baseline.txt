@@ -3,7 +3,7 @@
 plugin/install.mjs 870
 plugin/onboard/onboard.mjs 2222
 plugin/templates/claude/hooks/clockwork-doctor.mjs 915
-plugin/templates/claude/hooks/guard-bash.mjs 2611
+plugin/templates/claude/hooks/guard-bash.mjs generated
 plugin/templates/claude/tools/measure.js 630
 plugin/templates/claude/tools/overnight.sh 802
 plugin/templates/claude/tools/registry.mjs 1180
