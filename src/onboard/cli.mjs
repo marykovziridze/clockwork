@@ -38,7 +38,7 @@ import { discover, printDiscover } from './discover.mjs';
 import { clean, stage, track } from './stage.mjs';
 import { census } from './census.mjs';
 import { compare } from './compare.mjs';
-import { OB_SELF, migrate, q } from './migrate.mjs';
+import { OB_SELF, migrate } from './migrate.mjs';
 import { apply, restoreBackup } from './apply.mjs';
 import { designCoverage } from './coverage.mjs';
 import { sources } from './sources.mjs';
@@ -57,7 +57,7 @@ export { sources } from './sources.mjs';
 export { rebase } from './rebase.mjs';
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
-export const out = (s) => console.log(s);
+const out = (s) => console.log(s);
 function printCompare(r) {
   const c = r.counts;
   out(`compare: ${c.beforeFiles} doc files / ${c.beforeIds} IDs before · ${c.afterFiles} / ${c.afterIds} after · ${r.moved} lines moved to another live file · ${r.migrated} rewritten by migrate (originals in migrate-originals.md)`);
@@ -72,7 +72,7 @@ function printCompare(r) {
   show('ACCOUNTED FOR BY THE PLAN ("Archived verbatim")', r.planned, 30);
   if (r.notChecked?.length) { out(`NOT CHECKED (${r.notChecked.length}; ${offloadedWords()}, never read — download each, run census again, then compare):`); for (const x of r.notChecked.slice(0, 60)) out(`  – ${x}`); }
 }
-export function main(argv) {
+function main(argv) {
   const cmd = argv[0];
   const a = parseArgs(argv.slice(1), ['dry-run', 'yes', 'allow-live', 'resume', 'save']);
   const json = (o) => out(JSON.stringify(o, null, 1));

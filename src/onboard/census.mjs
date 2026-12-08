@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ID_RE, MANIFEST, PLAN, cut, dupOf, exists, now, readText, real, refuse, sha, walk } from './common.mjs';
 import { docKind, fileClass, isTextDoc, keyOf, lineHash, normLine, parseRegistry, registryInfo } from './registries.mjs';
-import { out } from './cli.mjs';
 
 // ── census ───────────────────────────────────────────────────────────────────
 export function census(dirArg) {

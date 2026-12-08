@@ -5,7 +5,7 @@ import path from 'node:path';
 import { offloadState } from './context.mjs';
 import { PS_WRITERS } from './powershell.mjs';
 import { git, parseGit } from './git.mjs';
-import { S, known } from './production-helpers.mjs';
+import { S } from './production-helpers.mjs';
 import { INLINE_FLAG } from './production-verdict.mjs';
 import { REGISTRY_FILE } from './git-checks.mjs';
 

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { out } from './cli.mjs';
 
 export class Refusal extends Error {}
 export const refuse = (m) => { throw new Refusal(m); };

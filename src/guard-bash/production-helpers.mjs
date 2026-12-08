@@ -45,13 +45,13 @@ export function posOf(a, valueFlags = []) {
   }
   return out;
 }
-export const lead = (a) => { const out = []; for (const x of a) { if (x.startsWith('-')) break; out.push(x); } return out; };
+const lead = (a) => { const out = []; for (const x of a) { if (x.startsWith('-')) break; out.push(x); } return out; };
 // Fix 10 follow-up (verify-g4 N1): a row answers SAFE only for a sub-command it positively knows as a read, a preview
 // or a dry run. Anything else it returns null for, "not known": overnight that is refused like a production change,
 // by day it asks only when the words hold an effect word (deploy, publish, …). A tool's own global options are skipped
 // before its sub-command is read (N2: gcloud --project=x app deploy, npm --prefix a publish, kubectl --as x apply).
 export const READ2 = '2026-11-18';
-export const known = (s, set) => s !== undefined && set.has(s);
+const known = (s, set) => s !== undefined && set.has(s);
 export const S = (...xs) => new Set(xs);
 export const VERCEL_VF = ['--scope', '-S', '--token', '-t', '--cwd', '-A', '--local-config', '-Q', '--global-config', '--team', '-T', '--environment', '--target', '-e', '--env', '-b', '--build-env', '-m', '--meta', '--regions', '--archive', '-X', '--method', '-F', '-f', '--field', '--raw-field', '-H', '--header', '--input', '--deployment', '--dpl'];
 export const VERCEL_SAFE = S('list', 'ls', 'inspect', 'logs', 'pull', 'link', 'login', 'logout', 'whoami', 'bisect', 'build', 'dev', 'teams', 'switch', 'help', 'curl', 'open', 'init', 'git', 'telemetry', 'mcp', 'httpstat', 'target', 'guidance', 'upgrade',

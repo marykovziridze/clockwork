@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { syncedRoots, syncedRootOf as syncedRootOfShared, claudeSpawn, shellArgs } from './platform.mjs';
 import { DOC_TEXT, MANIFEST, WORKDIR, cut, exists, git, readText, real, redact, refuse, within } from './common.mjs';
 import { q } from './migrate.mjs';
-import { out } from './cli.mjs';
 
 // ── live sessions + sync ─────────────────────────────────────────────────────
 export function liveSessions(project) {

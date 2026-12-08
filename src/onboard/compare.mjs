@@ -1,7 +1,7 @@
 // onboard source: compare: what was lost between two censuses, and the project config. Built into plugin/onboard/onboard.mjs by dev/build.mjs.
 import path from 'node:path';
 import { syncedRoots, syncedRootOf as syncedRootOfShared, claudeSpawn, shellArgs } from './platform.mjs';
-import { exists, kb, now, readText, refuse } from './common.mjs';
+import { exists, kb, readText, refuse } from './common.mjs';
 import { keyOf, registryInfo } from './registries.mjs';
 import { isCopyIn, planAccounted } from './census.mjs';
 import { migrate, q } from './migrate.mjs';

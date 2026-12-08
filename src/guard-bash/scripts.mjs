@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { offloadState } from './context.mjs';
 import { SHELLS, progName } from './normalize.mjs';
-import { unreadable } from './flatten.mjs';
 import { R } from './git.mjs';
 import { S, prod, scriptsAt, valF } from './production-helpers.mjs';
 import { RUNNERS, runnerScript } from './production-verdict.mjs';

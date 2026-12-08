@@ -7,7 +7,6 @@ import { BIG, DOC_TEXT, HEAVY, ID_RE, cut, dupOf, exists, git, kb, now, readText
 import { BACKUP_DIR, docKind, isDesignDoc, isTextDoc, keyOf, parseCounterLine, parseRegistry, registryInfo } from './registries.mjs';
 import { gitFacts, gitRefCopies, installedVersions, liveSessions, stackOf, syncedRootOf } from './sessions.mjs';
 import { clean } from './stage.mjs';
-import { main } from './cli.mjs';
 
 export function discover(projectArg) {
   const root = real(path.resolve(projectArg));

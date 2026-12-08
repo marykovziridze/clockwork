@@ -9,7 +9,7 @@
 - `docs/development.md`: the checks and how the built files are made.
 
 **Changed**
-- `guard-bash.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/onboard/`, 13 parts) by `dev/build.mjs`. Projects still get one file each, the same code: only blank lines and a "GENERATED" line differ.
+- `guard-bash.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/onboard/`, 13 parts) by `dev/build.mjs`. Each still ships as one file (projects get one `guard-bash.mjs`; `onboard.mjs` stays in the kit's `plugin/onboard/`), with the same code: only blank lines and a "GENERATED" line differ.
 - Onboarding and session-start take the offloaded-file wording from `registry.mjs` (`offloadedWords()`), like the other tools. Only macOS ever detects an offloaded file, so users see no change; the tests now run the same on every platform.
 
 **Fixed**

@@ -2,9 +2,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { unreadable } from './flatten.mjs';
-import { offloadedScript } from './production-verdict.mjs';
-import { viaScript, worktreeForce } from './scripts.mjs';
 
 // ---------------------------------------------------------------- git helpers
 export function parseGit(args) {
