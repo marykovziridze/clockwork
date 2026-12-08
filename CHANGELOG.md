@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+- CI on GitHub Actions: the offline tests run on macOS, Linux and Windows on every push. macOS and Linux pass; Windows reports its failures without failing the build.
+
+**Fixed**
+- Linux: `cleanup.mjs` recognises a node dev server that lsof reports as "MainThread", so a merged worktree's server is stopped instead of keeping the folder.
+- Linux and Windows: onboarding and session-start no longer say a file is "offloaded by iCloud"; off macOS they say it is not stored on this disk.
+- The documented test command `node --test test/` timed out on Node 22 (it runs every file as one 3-minute test); CI runs `node --test "test/*.test.mjs"`.
+
 ## 2.6.0 (2026-11-18)
 
 In plain words: this release fixes what an independent cross-check (2026-11-17) found. By day the guard now asks before a production deploy, publish or push to main on many more tools, and overnight it refuses them; the hooks also guard PowerShell commands and Codex in a sub-folder; the kit's own commands work in PowerShell; overnight runs work on Linux (Windows: inside WSL); and the shipped rules carry no one person's taste or set-up. New: solo mode for a project with no client, `install.mjs --remove` and the `/clockwork-sessions:upgrade` skill to upgrade or remove a project, and `onboard.mjs clean` for onboarding's staging copies. PRIVACY.md and the README now list what the code really writes, runs and sends. Windows and Linux are simulated in the tests on macOS; nothing ran on them. Every change, with the finding behind it:
