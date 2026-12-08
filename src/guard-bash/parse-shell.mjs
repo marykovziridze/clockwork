@@ -1,4 +1,4 @@
-// guard-bash source: Shell parser: quotes, heredocs, $(...), backticks, operators; text inside data is never judged. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Shell parser: quotes, heredocs, $(...), backticks, operators; text inside data is never judged. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import { MAX_DEPTH } from './context.mjs';
 
 // ---------------------------------------------------------------- shell parser

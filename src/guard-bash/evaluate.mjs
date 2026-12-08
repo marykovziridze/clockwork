@@ -1,4 +1,4 @@
-// guard-bash source: evaluate(): one command line in, the decision out. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: evaluate(): one command line in, the decision out. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import path from 'node:path';
 import { parseShell } from './parse-shell.mjs';
 import { PS_NET_WRITE, PS_OPAQUE_TEXT, opaque } from './powershell.mjs';

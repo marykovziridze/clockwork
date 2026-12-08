@@ -1,4 +1,4 @@
-// guard-bash source: Git checks: pushes, shared checkouts, discarded work, pure commands and the overnight stop. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Git checks: pushes, shared checkouts, discarded work, pure commands and the overnight stop. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOOKED_SUBS, MAIN_BRANCHES, NIGHT_BRANCHES } from './context.mjs';

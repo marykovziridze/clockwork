@@ -34,7 +34,7 @@
 // Not covered (a seatbelt, not a boundary; the permission system and auto mode are the other layers):
 // `$VAR add -A` (program unknown), git inside `bash script.sh`, `curl ... | sh`, `node -e 'execSync("git ...")'`,
 // git aliases, shell functions, and what a script run by name does (`./up.sh` is not read; `bash up.sh` is: WHY.md).
-// guard-bash source: Hook entry: reads the input, runs evaluate and prints the decision. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Hook entry: reads the input, runs evaluate and prints the decision. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

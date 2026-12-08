@@ -1,7 +1,7 @@
 # Files over the size limit (600 lines; tests 800) and their line count on the day the limit started (2026-12-08).
 # A number may only go down. "generated" marks a file built from smaller sources: edit those, not this file.
 plugin/install.mjs 870
-plugin/onboard/onboard.mjs 2222
+plugin/onboard/onboard.mjs generated
 plugin/templates/claude/hooks/clockwork-doctor.mjs 915
 plugin/templates/claude/hooks/guard-bash.mjs generated
 plugin/templates/claude/tools/measure.js 630

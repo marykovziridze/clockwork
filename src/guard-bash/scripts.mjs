@@ -1,4 +1,4 @@
-// guard-bash source: Scripts run by name: package.json, make targets and shell files, read before they run. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Scripts run by name: package.json, make targets and shell files, read before they run. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

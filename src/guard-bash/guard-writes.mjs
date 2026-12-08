@@ -1,4 +1,4 @@
-// guard-bash source: Writes onto guard files, configured command texts and production patterns. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Writes onto guard files, configured command texts and production patterns. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import path from 'node:path';
 import { parseShell } from './parse-shell.mjs';
 import { SHELLS } from './normalize.mjs';

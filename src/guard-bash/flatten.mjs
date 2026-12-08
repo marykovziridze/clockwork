@@ -1,4 +1,4 @@
-// guard-bash source: Flattening a parsed command line into simple commands, keeping write redirects. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Flattening a parsed command line into simple commands, keeping write redirects. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import os from 'node:os';
 import path from 'node:path';
 import { MAX_DEPTH } from './context.mjs';

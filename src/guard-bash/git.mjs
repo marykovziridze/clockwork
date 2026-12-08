@@ -1,4 +1,4 @@
-// guard-bash source: Git helpers (parsing git arguments, the main checkout and its peers) and the rule texts. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Git helpers (parsing git arguments, the main checkout and its peers) and the rule texts. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';

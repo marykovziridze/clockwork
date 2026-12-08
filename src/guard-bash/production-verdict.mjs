@@ -1,4 +1,4 @@
-// guard-bash source: Production verdicts: the table, effect words, deploy scripts, uploads and remote writes. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build-guard.mjs.
+// guard-bash source: Production verdicts: the table, effect words, deploy scripts, uploads and remote writes. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { offloadState } from './context.mjs';
