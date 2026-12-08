@@ -25,6 +25,26 @@ jobs:
       - name: No code file grows past its size limit
         run: node dev/check-size.mjs
 
+  guard-corpus:
+    name: guard answers / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Git identity for the corpus project
+        run: |
+          git config --global user.name "clockwork-ci"
+          git config --global user.email "ci@example.invalid"
+      - name: The guard gives the recorded answer to every command
+        run: node dev/guard-corpus.mjs
+
   test:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
