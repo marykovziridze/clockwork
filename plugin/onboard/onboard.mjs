@@ -676,7 +676,7 @@ export function discover(projectArg) {
   const rootRepo = gitInfo.find((g) => g.dir === '.' || g.dir === '');
   const subRepos = gitInfo.filter((g) => g.isRepo && g.dir && g.dir !== '.').map((g) => g.dir);
   const warnings = [];
-  if (offloaded.length) warnings.push(`${offloaded.length} file(s) are ${offloadedWords()} and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
+  if (offloaded.length) warnings.push(`${offloaded.length} file(s) are ${offloadedWords()} and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, ${process.platform === 'darwin' ? 'download them first (Finder, or brctl download "<path>")' : 'make them available offline first'}, then run discover again`);
   const ver = installedVersions(root);
   if (v2 && ver.ahead) warnings.push(`this project runs Clockwork ${ver.installedVersion}, newer than this kit (${ver.kitVersion}): do not upgrade or install from this kit, it would roll the project back. Update the plugin first (claude plugin update clockwork-sessions@clockwork) or use a newer kit`);
   if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);

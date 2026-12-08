@@ -126,7 +126,7 @@ test('iCloud conflict copy → ERROR; offloaded placeholder → WARN (never bloc
   const r = run(fixture({ '.claude/TASKS 2.md': 'stale copy', '.claude/.FACTS.md.icloud': '' }));
   assert.ok(has(r.json, 'errors', 'CONFLICT:.claude/TASKS 2.md'));
   assert.ok(has(r.json, 'warns', 'OFFLOADED:.claude/FACTS.md') && !has(r.json, 'errors', 'OFFLOADED:.claude/FACTS.md'));
-  assert.match(r.json.warns.find((w) => w.code === 'OFFLOADED').text, offRe('^not checked: /.+/\\.claude/FACTS\\.md is {W} .*{HOW}.*, then re-run$'));
+  assert.match(r.json.warns.find((w) => w.code === 'OFFLOADED').text, (MAC ? /^not checked: \/.+\/\.claude\/FACTS\.md is offloaded by iCloud — open it in Finder or run `brctl download "\/.+\/\.claude\/FACTS\.md"`, then re-run$/ : offRe('^not checked: /.+/\\.claude/FACTS\\.md is {W} — {HOW}, then re-run$')));
   const root = fixture({}, { git: true });
   writeFileSync(join(root, '.git', 'refs', 'heads', 'main 2'), readFileSync(join(root, '.git', 'refs', 'heads', 'main')));
   assert.ok(has(run(root).json, 'errors', 'GITREF:main 2'), 'duplicate git ref from iCloud');
