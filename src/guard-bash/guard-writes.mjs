@@ -4,7 +4,7 @@ import { parseShell } from './parse-shell.mjs';
 import { SHELLS } from './normalize.mjs';
 import { PS_NET_WRITE } from './powershell.mjs';
 import { flatten } from './flatten.mjs';
-import { effectiveDir, git, parseGit, scanOpts } from './git.mjs';
+import { effectiveDir, parseGit, scanOpts } from './git.mjs';
 import { INLINE_FLAG, INTERP } from './production-verdict.mjs';
 import { GIT_READS, GUARD_CODE_WRITES, PS_READERS, SHELL_READERS, codePaths, findReachesGuard, guardArg, hasVar, holdsGuards, isGuardAbs, patchTouchesGuard, recursiveFlag, spellings } from './guard-paths.mjs';
 

@@ -6,12 +6,11 @@ import { parseShell } from './parse-shell.mjs';
 import { base } from './normalize.mjs';
 import { flatten } from './flatten.mjs';
 import { git } from './git.mjs';
-import { prod, scriptsAt } from './production-helpers.mjs';
+import { scriptsAt } from './production-helpers.mjs';
 import { readSmall } from './guard-paths.mjs';
 import { commandTexts } from './guard-writes.mjs';
 import { RISKY_NAME, SHELL_FILE, scriptBodies } from './scripts.mjs';
 import { evaluate } from './evaluate.mjs';
-import { main } from './main.mjs';
 
 // ---------------------------------------------------------------- root + config (contract section 3)
 // Real path first: git prints real paths (/private/var, not /var), and a mixed pair maps a worktree to nowhere.

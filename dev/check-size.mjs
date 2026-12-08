@@ -13,7 +13,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = path.join(ROOT, 'dev', 'size-baseline.txt');
 const CODE = /\.(mjs|cjs|js|sh)$/;
 const limitOf = (f) => (/(^|\/)test\//.test(f) ? 800 : 600);
-const linesOf = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').split('\n').length - 1;
+// Lines as an editor counts them: a last line without a newline counts too.
+const linesOf = (f) => { const s = fs.readFileSync(path.join(ROOT, f), 'utf8'); const n = s.split('\n').length; return s === '' ? 0 : s.endsWith('\n') ? n - 1 : n; };
 
 const files = execFileSync('git', ['-C', ROOT, 'ls-files'], { encoding: 'utf8' }).split('\n').filter((f) => CODE.test(f));
 const base = new Map();
@@ -30,7 +31,7 @@ for (const f of files) {
   if (b === undefined) problems.push(`${f}: ${n} lines, over the ${limit}-line limit: split it into focused modules`);
   else if (n > b) problems.push(`${f}: ${n} lines, grew past its baseline of ${b}: split it, do not raise the number`);
   else if (n < b) problems.push(`${f}: ${n} lines, shrank from ${b}: lower its number in dev/size-baseline.txt to ${n}`);
-  next.set(f, b === undefined ? n : Math.min(n, b));
+  if (b !== undefined) next.set(f, Math.min(n, b)); // --write never adds a file: a new large file must be split
 }
 for (const f of base.keys()) if (!files.includes(f)) problems.push(`${f}: listed in dev/size-baseline.txt but not in the repo: remove its line`);
 
@@ -39,6 +40,8 @@ if (process.argv.includes('--write')) {
   const body = [...next].filter(([f, v]) => v === 'generated' || v > limitOf(f)).sort(([a], [b]) => a.localeCompare(b)).map(([f, v]) => `${f} ${v}`);
   fs.writeFileSync(BASELINE, [...head, ...body, ''].join('\n'));
   console.log(`wrote ${body.length} entries`);
+  const added = problems.filter((p) => / over the \d+-line limit: split it/.test(p));
+  if (added.length) { for (const p of added) console.log(`SIZE ${p}`); process.exit(1); }
 } else if (problems.length) {
   for (const p of problems) console.log(`SIZE ${p}`);
   process.exit(1);

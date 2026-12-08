@@ -3,13 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { offloadState } from './context.mjs';
-import { base } from './normalize.mjs';
 import { PS_WRITERS } from './powershell.mjs';
 import { git, parseGit } from './git.mjs';
 import { S, known } from './production-helpers.mjs';
 import { INLINE_FLAG } from './production-verdict.mjs';
 import { REGISTRY_FILE } from './git-checks.mjs';
-import { write } from './main.mjs';
 
 // Hard rule 3: registry files are written only by registry.mjs (under its lock). A shell write onto one (redirect,
 // sed -i, perl -i, awk -i inplace, tee, cp/rsync/dd onto it, mv from or onto it, rm, inline python/node code that

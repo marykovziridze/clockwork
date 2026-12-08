@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Guard reference check: runs guard-bash, as Claude Code runs it (a hook process fed JSON on stdin), on every command in
-// dev/guard-corpus/commands.jsonl, by day and overnight, inside one fixed project with Clockwork installed. Each answer
-// (exit code, decision, full text) is reduced to a short hash and compared with dev/guard-corpus/expected.jsonl.
-// Any difference means the guard's behaviour changed. A refactor must change nothing; a deliberate change re-records.
+// dev/guard-corpus/commands.jsonl (Bash) and other-tools.jsonl (PowerShell, Monitor), by day and overnight, inside one
+// fixed project with Clockwork installed. Each answer (exit code, stdout, stderr) is reduced to a short hash and compared
+// with dev/guard-corpus/expected.jsonl, recorded on macOS; linux.jsonl lists the answers Linux gives differently by design.
+// A difference means the guard answers one of these inputs differently: a refactor must change none, and a deliberate
+// change re-records. Not covered: the overnight Agent and Workflow launch cap (it needs a night's limits file).
 // Usage: node dev/guard-corpus.mjs            compare with expected.jsonl (exit 1 on any difference)
-//        node dev/guard-corpus.mjs --write    record expected.jsonl from the current guard
+//        node dev/guard-corpus.mjs --write    record expected.jsonl from the current guard (macOS only)
 //        [--guard <file>]                     the guard file to run (default: the template in plugin/)
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +21,10 @@ const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.a
 const GUARD = path.resolve(arg('--guard') || path.join(ROOT, 'plugin/templates/claude/hooks/guard-bash.mjs'));
 const WRITE = process.argv.includes('--write');
 const POOL = Math.max(2, Math.min(8, os.cpus().length - 1));
+const TIMEOUT_MS = 20000;
+const jsonl = (f) => fs.readFileSync(path.join(DIR, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+if (WRITE && process.platform !== 'darwin') { console.log('CORPUS record expected.jsonl on macOS only: the Linux differences are kept in linux.jsonl'); process.exit(1); }
 
 // Inputs no test file should hold verbatim: the parser's depth and size limits.
 const GENERATED = [
@@ -26,6 +32,8 @@ const GENERATED = [
   Array.from({ length: 12 }).reduce((c) => `bash -c ${JSON.stringify(c)}`, 'git add -A'),
   'echo ' + 'x'.repeat(300000),
 ];
+const inputs = [...jsonl('commands.jsonl').map((command) => ({ tool: 'Bash', command })), ...GENERATED.map((command) => ({ tool: 'Bash', command })), ...jsonl('other-tools.jsonl')];
+const label = (x) => `${x.tool === 'Bash' ? '' : `${x.tool}: `}${JSON.stringify(x.command ?? x.ws)}`;
 
 function fixture() {
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-guard-corpus-')));
@@ -46,53 +54,73 @@ function fixture() {
   return { top, P, WT, HOME };
 }
 
-function runGuard(command, night, fx) {
+const fill = (s, fx) => (typeof s === 'string' ? s.split('{P}').join(fx.P).split('{WT}').join(fx.WT) : s);
+const clean = (s, fx) => s.split(fx.WT).join('{WT}').split(fx.P).join('{P}').split(fx.HOME).join('{HOME}');
+
+function runGuard(x, night, fx) {
   const env = { PATH: process.env.PATH, HOME: fx.HOME, CLAUDE_PROJECT_DIR: fx.P, LANG: 'C' };
   if (night) env.OVERNIGHT = '1';
-  const input = JSON.stringify({ session_id: 'corpus', cwd: fx.P, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+  const toolInput = x.ws ? { ws: x.ws } : { command: fill(x.command, fx) };
+  const input = JSON.stringify({ session_id: 'corpus', cwd: fx.P, hook_event_name: 'PreToolUse', tool_name: x.tool, tool_input: toolInput });
   return new Promise((done) => {
     const p = spawn(process.execPath, [GUARD], { cwd: fx.P, env });
-    let out = '';
-    p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
-    p.on('close', (code) => done({ code, out: out.split(fx.WT).join('{WT}').split(fx.P).join('{P}').split(fx.HOME).join('{HOME}') }));
+    const out = [], err = [];
+    let failure = null;
+    const timer = setTimeout(() => { failure = `no answer within ${TIMEOUT_MS / 1000} s`; p.kill('SIGKILL'); }, TIMEOUT_MS);
+    p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => err.push(d));
+    p.on('error', (e) => { failure = `could not start: ${e.message}`; });
+    p.stdin.on('error', () => { /* the guard exited before reading all input: its answer still counts */ });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      const stdout = clean(Buffer.concat(out).toString('utf8'), fx), stderr = clean(Buffer.concat(err).toString('utf8'), fx);
+      done({ code: failure ? `failed: ${failure}` : code, stdout, stderr });
+    });
     p.stdin.end(input);
   });
 }
 
-const decision = (r) => (/"permissionDecision":"(deny|ask|allow)"/.exec(r.out)?.[1] || (/"systemMessage"/.test(r.out) ? 'warn' : r.out.trim() ? 'other' : 'pass'));
-const hash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+const decision = (r) => (/"permissionDecision":"(deny|ask|allow)"/.exec(r.stdout)?.[1] || (/"systemMessage"/.test(r.stdout) ? 'warn' : (r.stdout + r.stderr).trim() ? 'other' : 'pass'));
+const hash = (r) => crypto.createHash('sha256').update(`${r.stdout}\0${r.stderr}`).digest('hex').slice(0, 16);
 
-const commands = [...fs.readFileSync(path.join(DIR, 'commands.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)), ...GENERATED];
 const fx = fixture();
-const jobs = commands.flatMap((c, i) => [0, 1].map((night) => ({ i, night, command: c.split('{P}').join(fx.P).split('{WT}').join(fx.WT) })));
-const results = new Array(jobs.length);
-let next = 0;
-await Promise.all(Array.from({ length: POOL }, async () => {
-  while (next < jobs.length) { const k = next++; const j = jobs[k]; const r = await runGuard(j.command, j.night, fx); results[k] = { c: j.i, n: j.night, x: r.code, d: decision(r), h: hash(r.out), out: r.out }; }
-}));
-fs.rmSync(fx.top, { recursive: true, force: true });
+const results = [];
+try {
+  const jobs = inputs.flatMap((x, i) => [0, 1].map((night) => ({ i, night, x })));
+  let next = 0;
+  await Promise.all(Array.from({ length: POOL }, async () => {
+    while (next < jobs.length) {
+      const k = next++; const j = jobs[k];
+      const r = await runGuard(j.x, j.night, fx);
+      results[k] = { c: j.i, n: j.night, x: r.code, d: decision(r), h: hash(r), text: (r.stdout + r.stderr).slice(0, 300) };
+    }
+  }));
+} finally {
+  fs.rmSync(fx.top, { recursive: true, force: true });
+}
 
 const EXPECTED = path.join(DIR, 'expected.jsonl');
-const lines = results.map(({ out, ...r }) => JSON.stringify(r));
 if (WRITE) {
-  fs.writeFileSync(EXPECTED, lines.join('\n') + '\n');
+  fs.writeFileSync(EXPECTED, results.map(({ text, ...r }) => JSON.stringify(r)).join('\n') + '\n');
   const count = (d) => results.filter((r) => r.d === d).length;
-  console.log(`wrote ${results.length} answers (${commands.length} commands, day and night): deny ${count('deny')}, ask ${count('ask')}, warn ${count('warn')}, pass ${count('pass')}, other ${count('other')}`);
+  console.log(`wrote ${results.length} answers (${inputs.length} inputs, day and night): deny ${count('deny')}, ask ${count('ask')}, warn ${count('warn')}, pass ${count('pass')}, other ${count('other')}`);
 } else {
-  const want = fs.readFileSync(EXPECTED, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  // expected.jsonl is recorded on macOS. Where Linux answers differ by design, linux.jsonl gives the Linux decision.
+  const want = jsonl('expected.jsonl');
+  // Linux: file names are case-sensitive, so some answers differ by design; linux.jsonl names them by their input.
   if (process.platform === 'linux') {
-    for (const o of fs.readFileSync(path.join(DIR, 'linux.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))) {
-      const k = want.findIndex((w) => w.c === o.c && w.n === o.n);
-      if (k >= 0) want[k] = { ...want[k], x: o.x, d: o.d, h: null };
+    for (const o of jsonl('linux.jsonl')) {
+      const i = inputs.findIndex((x) => x.tool === (o.tool || 'Bash') && x.command === o.command);
+      const k = want.findIndex((w) => w.c === i && w.n === o.n);
+      if (i < 0 || k < 0) { console.log(`CORPUS linux.jsonl names an input that is not in the corpus: ${JSON.stringify(o.command)}`); process.exit(1); }
+      want[k] = { ...want[k], x: o.x, d: o.d, h: null };
     }
   }
-  const diffs = results.filter((r, k) => !want[k] || want[k].x !== r.x || (want[k].h === null ? want[k].d !== r.d : want[k].h !== r.h));
+  const differs = (r, w) => !w || w.c !== r.c || w.n !== r.n || w.x !== r.x || (w.h === null ? w.d !== r.d : w.h !== r.h);
+  const diffs = results.filter((r, k) => differs(r, want[k]));
   if (want.length !== results.length) console.log(`CORPUS expected ${want.length} answers, got ${results.length}`);
   for (const r of diffs.slice(0, 20)) {
     const w = want[results.indexOf(r)];
-    console.log(`CHANGED ${r.n ? 'night' : 'day'} ${JSON.stringify(commands[r.c]).slice(0, 160)}\n  was ${w?.d} exit ${w?.x}, now ${r.d} exit ${r.x}: ${r.out.slice(0, 300)}`);
+    console.log(`CHANGED ${r.n ? 'night' : 'day'} ${label(inputs[r.c]).slice(0, 160)}\n  was ${w?.d} exit ${w?.x}, now ${r.d} exit ${r.x}: ${r.text}`);
   }
   if (diffs.length || want.length !== results.length) { console.log(`${diffs.length} of ${results.length} answers differ`); process.exit(1); }
-  console.log(`OK all ${results.length} guard answers match (${commands.length} commands, day and night)`);
+  console.log(`OK all ${results.length} guard answers match (${inputs.length} inputs, day and night)`);
 }
