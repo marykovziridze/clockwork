@@ -69,4 +69,6 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run every offline test
-        run: node --test --test-timeout=180000 "test/*.test.mjs"
+        # CI machines are slower than a laptop: overnight.test.mjs takes about 100 s locally and passed 180 s on a busy
+        # macOS runner (2026-12-08), so each test file gets 6 minutes here.
+        run: node --test --test-timeout=360000 "test/*.test.mjs"
