@@ -1172,7 +1172,7 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     const { root, cfg } = offProject();
     const r = bash('ls', root, { CLAUDE_PROJECT_DIR: root, CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(r.code, 0);
-    assert.match(r.json.systemMessage, offRe('^clockwork guard-bash: not checked: .*clockwork\\.json is {W} .*{HOW} .*built-in defaults'));
+    assert.match(r.json.systemMessage, offRe('^clockwork guard-bash: not checked: .*clockwork\\.json is {W} .*{HOW}.*built-in defaults'));
     assert.ok(!r.json.systemMessage.includes('\n'), 'one line');
     assert.equal(r.json.hookSpecificOutput.additionalContext, r.json.systemMessage, 'Claude sees it too, so it can download the file');
     assert.equal(bash('ls', root, { CLAUDE_PROJECT_DIR: root }).stdout, '', 'control: a local clockwork.json is silent');
@@ -1208,7 +1208,7 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     const edit = (file, env = {}) => runHook(EDIT, { session_id: 's', tool_name: 'Edit', cwd: root, tool_input: { file_path: path.join(root, file), old_string: 'a', new_string: 'b' } }, { env: { ...CLEAN_ENV, CLAUDE_PROJECT_DIR: root, ...env }, cwd: root });
     const plain = edit('src/a.css', { CLOCKWORK_FAKE_OFFLOADED: cfg });
     assert.equal(plain.code, 0);
-    assert.match(plain.json.systemMessage, offRe('^clockwork guard-edit: not checked: .*clockwork\\.json is {W} .*{HOW} .*default settings'));
+    assert.match(plain.json.systemMessage, offRe('^clockwork guard-edit: not checked: .*clockwork\\.json is {W} .*{HOW}.*default settings'));
     assert.ok(!plain.json.systemMessage.includes('\n'), 'one line');
     assert.equal(plain.json.hookSpecificOutput, undefined, 'fails open: no decision');
     assert.equal(edit('src/a.css').stdout, '', 'control: silent when the file is local');
