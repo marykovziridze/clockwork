@@ -121,6 +121,8 @@ export function offloadState(p, st = null) {
 export const offloadNote = (p) => (process.platform === 'darwin'
   ? `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`
   : `not checked: ${p} is not stored on this disk (a cloud or sync placeholder) — make it available offline, then re-run`);
+// The same platform wording inside longer messages: macOS names iCloud; elsewhere a generic sync placeholder.
+export const offloadedWords = () => (process.platform === "darwin" ? "offloaded by iCloud" : "not stored on this disk (a cloud or sync placeholder)");
 const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 function parseArgs(argv) {

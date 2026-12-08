@@ -117,7 +117,10 @@ export function processes() {
   if (ps.missing || !ps.ok) { processGap = 'ps is not available, so it cannot tell which process started which: install procps (Debian/Ubuntu: sudo apt install procps)'; return null; }
   const info = new Map();
   for (const l of ps.out.split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(l); if (m) info.set(Number(m[1]), { ppid: Number(m[2]), args: m[3] }); }
-  return list.map((p) => ({ ...p, cwd: real(p.name), ports: ports.get(p.pid) || null, ppid: info.get(p.pid)?.ppid || 0, args: info.get(p.pid)?.args || '' }));
+  // Linux can report node by its thread name ("MainThread", seen in CI 2026-12-08): the program in ps args then names it.
+  const exe = (args) => path.basename((args || "").split(/\s+/)[0] || "");
+  const named = (p) => (SERVER_CMD.test(p.cmd) || !SERVER_CMD.test(exe(info.get(p.pid)?.args)) ? p.cmd : exe(info.get(p.pid)?.args));
+  return list.map((p) => ({ ...p, cmd: named(p), cwd: real(p.name), ports: ports.get(p.pid) || null, ppid: info.get(p.pid)?.ppid || 0, args: info.get(p.pid)?.args || '' }));
 }
 // This process and its parents (the shell and the agent that ran us) never count as "in use".
 function ancestors() {

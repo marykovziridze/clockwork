@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
 
 const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TPL = path.join(KIT, 'templates');
@@ -414,7 +415,7 @@ test('a client ask with a date keeps it in the row ("due YYYY-MM-DD"), and the d
 test('offloaded files (faked): start/hash refuse with the download message; an offloaded older source is skipped, said on stderr', () => {
   const root = fs.realpathSync(tmpProject());
   try {
-    const off = (p) => `not checked: ${p} is offloaded by iCloud — open it in Finder or run \`brctl download "${p}"\`, then re-run`;
+    const off = platformNote;
     const runOff = (args, fake) => {
       const e = Object.assign({}, process.env, { CLOCKWORK_FAKE_OFFLOADED: fake }); delete e.CLOCKWORK_ROOT;
       const r = spawnSync(process.execPath, [path.join(root, '.claude', 'skills', 'intake', 'intake.mjs'), ...args], { cwd: root, env: e, encoding: 'utf8' });

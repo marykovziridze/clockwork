@@ -40,7 +40,7 @@ const refuse = (m) => { throw new Refusal(m); };
 // ── shared formats ───────────────────────────────────────────────────────────
 // Imported from the kit's registry.mjs (it runs nothing on import), so onboarding reads rows and counters exactly as
 // the kit tools will: one row rule (registry.mjs rowIdOf/countsAsRow; the doctor uses the same rule).
-import { ROW_RE, COUNTER_RE, rowIdOf, rowIdsOf, countsAsRow, offloadState, offloadNote } from '../templates/claude/tools/registry.mjs';
+import { ROW_RE, COUNTER_RE, rowIdOf, rowIdsOf, countsAsRow, offloadState, offloadNote, offloadedWords } from '../templates/claude/tools/registry.mjs';
 export { ROW_RE, COUNTER_RE };
 // Any ID mention; same boundaries as clockwork-doctor.mjs idRe().
 const ID_RE = /(?<![A-Za-z0-9])([A-Z]+)-(\d+)(?!\d)/g;
@@ -676,7 +676,7 @@ export function discover(projectArg) {
   const rootRepo = gitInfo.find((g) => g.dir === '.' || g.dir === '');
   const subRepos = gitInfo.filter((g) => g.isRepo && g.dir && g.dir !== '.').map((g) => g.dir);
   const warnings = [];
-  if (offloaded.length) warnings.push(`${offloaded.length} file(s) are offloaded by iCloud and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
+  if (offloaded.length) warnings.push(`${offloaded.length} file(s) are ${offloadedWords()} and were not read; stage will not copy them (listed under NOT CHECKED). If they matter, download them first (Finder, or brctl download "<path>"), then run discover again`);
   const ver = installedVersions(root);
   if (v2 && ver.ahead) warnings.push(`this project runs Clockwork ${ver.installedVersion}, newer than this kit (${ver.kitVersion}): do not upgrade or install from this kit, it would roll the project back. Update the plugin first (claude plugin update clockwork-sessions@clockwork) or use a newer kit`);
   if (v2 && ver.behind) warnings.push(`this project runs Clockwork ${ver.installedVersion} and this kit is ${ver.kitVersion}: onboarding sweeps documents but upgrades nothing. Offer the upgrade first: /clockwork-sessions:upgrade (plugin), or node "<kit>/install.mjs" "<project>" (a dry run), then the same with --apply on the user's yes`);
@@ -1028,12 +1028,12 @@ export function compare(before, after, planText = null) {
   for (const [n, c] of [['before', before], ['after', after]]) if (!c || c.version !== 1 || !c.files || !c.ids) refuse(`${n} is not an onboard.mjs census JSON`);
   const lost = [], backupOnly = [], reportOnly = [], planned = [], moved = [], migrated = [], notChecked = [];
   const { ranges: acc, ids: planIds } = planAccounted(planText);
-  // A file offloaded by iCloud in either census was never read: nothing in it is compared, and nothing in it counts
+  // A file offloaded (iCloud or another sync placeholder) in either census was never read: nothing in it is compared, and nothing in it counts
   // as lost. Every such file is named under NOT CHECKED instead.
   const offB = Object.keys(before.files).filter((f) => before.files[f].offloaded), offA = Object.keys(after.files).filter((f) => after.files[f].offloaded);
   const skip = new Set([...offB, ...offA]);
-  for (const f of offB) notChecked.push(`${f}: offloaded by iCloud in the before census, never read — its lines and IDs were not counted`);
-  for (const f of offA.filter((x) => !offB.includes(x))) notChecked.push(`${f}: offloaded by iCloud in the after census, not read — its lines and IDs were not compared`);
+  for (const f of offB) notChecked.push(`${f}: ${offloadedWords()} in the before census, never read — its lines and IDs were not counted`);
+  for (const f of offA.filter((x) => !offB.includes(x))) notChecked.push(`${f}: ${offloadedWords()} in the after census, not read — its lines and IDs were not compared`);
   if (offA.length) notChecked.push(`${offA.length} file(s) were not read in the after census: a line or ID listed as LOST may sit in one of them`);
   const inPlan = (f, ln) => acc.some((a) => a.file === f && ln >= a.from && ln <= a.to);
   // A file made during onboarding that only keeps a copy of an original is not live: no agent reads it. That is an
@@ -1547,8 +1547,8 @@ export function apply(stagingArg, projectArg, { yes = false, allowLive = false, 
   }
   // A path staging would overwrite that did not exist (or was not staged) at stage time was created by someone since.
   const offAtStage = new Set((man.excluded?.offloaded || []).map((x) => x.path));
-  for (const x of writes) if (!x.isNew && !man.files[x.rel] && !/(^|\/)\.clockwork-backups\//.test(x.rel)) changed.push(`${x.rel} (${offAtStage.has(x.rel) ? 'offloaded by iCloud when staged, so staging never saw it' : 'created in the project after staging'})`);
-  if (offloaded.length) refuse(`${offloaded.length} project file(s) are offloaded by iCloud, so apply cannot compare them with staging or back them up: ${offloaded.slice(0, 5).map(offloadNote).join('; ')}${offloaded.length > 5 ? ` … (${offloaded.length - 5} more)` : ''}. Nothing written.`);
+  for (const x of writes) if (!x.isNew && !man.files[x.rel] && !/(^|\/)\.clockwork-backups\//.test(x.rel)) changed.push(`${x.rel} (${offAtStage.has(x.rel) ? `${offloadedWords()} when staged, so staging never saw it` : 'created in the project after staging'})`);
+  if (offloaded.length) refuse(`${offloaded.length} project file(s) are ${offloadedWords()}, so apply cannot compare them with staging or back them up: ${offloaded.slice(0, 5).map(offloadNote).join('; ')}${offloaded.length > 5 ? ` … (${offloaded.length - 5} more)` : ''}. Nothing written.`);
   if (changed.length) refuse(`the real project changed since staging (${changed.length} file(s): ${changed.slice(0, 8).join(', ')}${changed.length > 8 ? ' …' : ''}). Take the changes in with: onboard.mjs rebase ${q(st)} ${q(proj)} (then re-run the checks), or re-stage. Nothing written.`);
   // 3. nobody else working in it
   const live = liveSessions(proj);
@@ -1657,7 +1657,7 @@ export function designCoverage(stagingArg) {
   // An old design file iCloud had offloaded at stage time was never copied, so none of its lines can be checked.
   let man = null; try { man = JSON.parse(readText(path.join(root, MANIFEST))); } catch { /* no manifest: nothing known */ }
   const notStaged = (man?.excluded?.offloaded || []).map((x) => x.path).filter((r) => isDesignDoc(r) && !skipOld(r) && r !== DS);
-  for (const r of notStaged) res.problems.push(`${r}: offloaded by iCloud when staged, so it is not in the before-copy and none of its lines can be checked. Download it in the project (${offloadNote(path.join(man.project || '', r)).replace(/^not checked: /, '')}) and re-stage`);
+  for (const r of notStaged) res.problems.push(`${r}: ${offloadedWords()} when staged, so it is not in the before-copy and none of its lines can be checked. Download it in the project (${offloadNote(path.join(man.project || '', r)).replace(/^not checked: /, '')}) and re-stage`);
   // the coverage file(s) written by the condense job
   const rows = [];
   for (const d of reportsDirs(root, reg)) {
@@ -2000,7 +2000,7 @@ function printCompare(r) {
   show('ONLY IN BACKUPS / CONFLICT COPIES (kept verbatim, not live — check these)', r.backupOnly);
   show('ONLY IN THE ARCHIVE, named by the plan (kept verbatim — check these)', r.reportOnly);
   show('ACCOUNTED FOR BY THE PLAN ("Archived verbatim")', r.planned, 30);
-  if (r.notChecked?.length) { out(`NOT CHECKED (${r.notChecked.length}; offloaded by iCloud, never read — download each, run census again, then compare):`); for (const x of r.notChecked.slice(0, 60)) out(`  – ${x}`); }
+  if (r.notChecked?.length) { out(`NOT CHECKED (${r.notChecked.length}; ${offloadedWords()}, never read — download each, run census again, then compare):`); for (const x of r.notChecked.slice(0, 60)) out(`  – ${x}`); }
 }
 function main(argv) {
   const cmd = argv[0];
@@ -2053,7 +2053,7 @@ function main(argv) {
         out(`  before-copy (read-only): ${path.join(m.staging, m.pristine)}`);
         if (m.excluded.secrets.length) out(`  not copied (secrets): ${m.excluded.secrets.map((s) => s.path).join(', ')}`);
         if (m.excluded.big.length) out(`  not copied (over 5 MB): ${m.excluded.big.map((s) => `${s.path} ${kb(s.bytes)}`).join(', ')}`);
-        if (m.excluded.offloaded.length) out(`  not copied (offloaded by iCloud, so never read — download each, then re-stage if it matters): ${m.excluded.offloaded.map((s) => s.path).join(', ')}`);
+        if (m.excluded.offloaded.length) out(`  not copied (${offloadedWords()}, so never read — download each, then re-stage if it matters): ${m.excluded.offloaded.map((s) => s.path).join(', ')}`);
         if (m.excluded.folders.length) out(`  folders skipped: ${m.excluded.folders.slice(0, 20).map((s) => s.rel).join(', ')}${m.excluded.folders.length > 20 ? ' …' : ''}`);
         out(`  manifest: ${path.join(m.staging, MANIFEST)}`);
       }
@@ -2182,8 +2182,8 @@ function main(argv) {
         out(`${r.unchanged} file(s) already identical — not touched`);
         for (const x of r.notRemoved) out(`NOT REMOVED ${x} — gone from staging, but apply never deletes; remove it by hand after checking`);
         for (const x of r.symlinksNotApplied) out(`NOT APPLIED ${x} — symlink or non-file; do it by hand`);
-        for (const x of r.notCopiedOffloaded) out(`NOT COPIED ${x} — offloaded by iCloud at stage time, never read; left as it is in the project`);
-        for (const x of r.notCheckedOffloaded) out(`NOT CHECKED ${x} — offloaded by iCloud now; staging did not change it, so it was not written`);
+        for (const x of r.notCopiedOffloaded) out(`NOT COPIED ${x} — ${offloadedWords()} at stage time, never read; left as it is in the project`);
+        for (const x of r.notCheckedOffloaded) out(`NOT CHECKED ${x} — ${offloadedWords()} now; staging did not change it, so it was not written`);
         if (r.backup) out(`backup: ${r.backup}/ (SHA256SUMS, CREATED.txt${exists(path.join(r.project, r.backup, PLAN)) ? `, ${PLAN}` : ''})`);
         if (r.doctor?.ran) out(`doctor (exit ${r.doctor.exit}; full report: ${r.doctor.full}):\n${r.doctor.errors.length ? `${r.doctor.errors.join('\n')}\n…\n` : ''}${r.doctor.tail}`); else if (r.doctor) out(`doctor NOT RUN: ${r.doctor.why}`);
       }

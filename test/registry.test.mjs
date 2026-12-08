@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
+import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
 
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw registry test '));
@@ -499,19 +500,20 @@ test('a visual close after the user\'s look: the bare call is refused with the e
 
 // iCloud offload, faked: CLOCKWORK_FAKE_OFFLOADED makes offloadState treat those paths as offloaded (the real rule,
 // size > 0 with 0 blocks, is checked on a stats object). No real iCloud file is ever touched here.
-const OFFLOAD_MSG = /^ERR not checked: (\/.+) is offloaded by iCloud — open it in Finder or run `brctl download "\1"`, then re-run$/;
+const OFFLOAD_MSG = MAC ? /^ERR not checked: (\/.+) is offloaded by iCloud — open it in Finder or run `brctl download "\1"`, then re-run$/ : offRe('^ERR not checked: (/.+) is {W} — {HOW}, then re-run$');
 test('offloadState: size with no blocks = offloaded; folders, missing files and fakes', async () => {
   const { offloadState, offloadNote } = await import(new URL(`file://${TOOL}`).href);
   const root = project();
   assert.equal(offloadState(tasks(root)), 'local');
   assert.equal(offloadState(path.join(root, 'nope.md')), 'missing');
   assert.equal(offloadState(path.join(root, '.claude')), 'local', 'a folder is never "offloaded"');
-  assert.equal(offloadState('/x', { isFile: () => true, size: 10, blocks: 0 }), 'offloaded');
+  assert.equal(offloadState('/x', { isFile: () => true, size: 10, blocks: 0 }), MAC ? 'offloaded' : 'local', 'size with no blocks means offloaded on macOS only (offload-platform.test.mjs)');
   assert.equal(offloadState('/x', { isFile: () => true, size: 0, blocks: 0 }), 'local', 'an empty file is not offloaded');
   const prev = process.env.CLOCKWORK_FAKE_OFFLOADED;
   process.env.CLOCKWORK_FAKE_OFFLOADED = tasks(root);
   try { assert.equal(offloadState(tasks(root)), 'offloaded'); } finally { if (prev === undefined) delete process.env.CLOCKWORK_FAKE_OFFLOADED; else process.env.CLOCKWORK_FAKE_OFFLOADED = prev; }
-  assert.equal(offloadNote('/a b/T.md'), 'not checked: /a b/T.md is offloaded by iCloud — open it in Finder or run `brctl download "/a b/T.md"`, then re-run');
+  if (MAC) assert.equal(offloadNote('/a b/T.md'), 'not checked: /a b/T.md is offloaded by iCloud — open it in Finder or run `brctl download "/a b/T.md"`, then re-run');
+  else assert.equal(offloadNote('/a b/T.md'), 'not checked: /a b/T.md is not stored on this disk (a cloud or sync placeholder) — make it available offline, then re-run');
 });
 
 test('offloaded TASKS.md (faked): every write refuses with the download message and leaves the file alone; check fails', () => {
@@ -527,7 +529,7 @@ test('offloaded TASKS.md (faked): every write refuses with the download message 
   assert.equal(sha(tasks(root)), before, 'nothing written');
   const c = run(root, ['check'], OFF);
   assert.equal(c.code, 1);
-  assert.match(c.out, /^not checked: .+\/\.claude\/TASKS\.md is offloaded by iCloud/m);
+  assert.match(c.out, offRe('^not checked: .+/\\.claude/TASKS\\.md is {W}', 'm'));
   assert.match(c.last, /^ERR check incomplete: 1 offloaded file\(s\) not checked \(TASKS\.md\)/);
   assert.equal(run(root, ['mint', 'T', '--title', 'x']).last, 'OK T-3', 'control: works once the file is local');
 });
