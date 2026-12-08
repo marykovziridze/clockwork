@@ -37,4 +37,4 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run every offline test
-        run: node --test --test-timeout=180000 test/
+        run: node --test --test-timeout=180000 "test/*.test.mjs"
