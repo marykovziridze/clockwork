@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   size:
-    name: file sizes
+    name: file sizes and build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,6 +24,8 @@ jobs:
           node-version: '22'
       - name: No code file grows past its size limit
         run: node dev/check-size.mjs
+      - name: guard-bash.mjs is built from src/guard-bash and each module imports what it uses
+        run: node dev/build-guard.mjs --check
 
   guard-corpus:
     name: guard answers / ${{ matrix.os }}
