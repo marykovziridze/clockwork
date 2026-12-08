@@ -3,11 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncedRoots, syncedRootOf as syncedRootOfShared, claudeSpawn, shellArgs } from './platform.mjs';
-import { MANIFEST, PRISTINE, WORKDIR, cut, exists, kb, now, readText, real, walk } from './common.mjs';
+import { MANIFEST, PRISTINE, WORKDIR, cut, exists, readText, real, walk } from './common.mjs';
 import { BACKUP_DIR, cellsOf, isDesignDoc } from './registries.mjs';
 import { loadConfig } from './compare.mjs';
 import { COVERAGE } from './apply.mjs';
-import { out } from './cli.mjs';
 
 export function contentLines(text) {
   const L = text.split('\n'), out = [];

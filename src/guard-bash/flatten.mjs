@@ -19,7 +19,7 @@ export function keepRedirs(c, ctx, res, state) {
 }
 // A command the guard cannot read (its program is a variable, or it is nested past MAX_DEPTH): by day nothing changes;
 // overnight it is denied, because what cannot be read cannot be cleared (deploy-guard-design.md section 6.3, verify-g1 N8).
-export const unreadable = (why, c, state) => ({ prog: '', args: [], argw: [], sep: c ? c.sep : null, assigns: [], vdir: state.vdir, redirs: [], unreadable: why });
+const unreadable = (why, c, state) => ({ prog: '', args: [], argw: [], sep: c ? c.sep : null, assigns: [], vdir: state.vdir, redirs: [], unreadable: why });
 export function flatten(cmds, ctx, res, state, depth) {
   if (depth > MAX_DEPTH) { res.push(unreadable(`it is nested more than ${MAX_DEPTH} levels deep`, cmds[0], state)); return; }
   for (const c of cmds) {

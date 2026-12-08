@@ -1,7 +1,6 @@
 // onboard source: Reading registries: kinds of doc files, counter lines, rows and normalised lines. Built into plugin/onboard/onboard.mjs by dev/build.mjs.
 import path from 'node:path';
 import { DOC_BIN, DOC_TEXT, ID_RE, REG_BASE, STUB_RE, dupOf, sha } from './common.mjs';
-import { q } from './migrate.mjs';
 
 export function registryInfo(base) {
   let b = base, conflict = false;

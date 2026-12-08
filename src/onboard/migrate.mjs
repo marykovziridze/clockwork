@@ -7,7 +7,6 @@ import { DEFAULT_PREFIXES, ID_RE, MANIFEST, OWNER_SECTIONS, PLAN, VOID_DUP, WORK
 import { cellsOf, fileClass, isTextDoc, normLine, parseRegistry, registryInfo } from './registries.mjs';
 import { duplicatesOf } from './discover.mjs';
 import { CD_TABLE, COLLISION, MINT_SECTION, canonCounter, headingCore, loadConfig, statusKey, titleKey } from './compare.mjs';
-import { out } from './cli.mjs';
 
 // One live registry file → its migrated text. Pure (no fs): migrate and rebase both use it.
 // ctx: { idPrefixes, allMax, archiveRows (Map key → archive line, same folder) }; results are pushed into sink.

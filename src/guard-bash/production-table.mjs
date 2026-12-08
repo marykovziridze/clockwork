@@ -1,6 +1,6 @@
 // guard-bash source: The built-in table of deploy and publish tools (data, with sources). Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import path from 'node:path';
-import { AWS_READ, AZ_READ, AZ_VF, CARGO_SAFE, COMPOSE_SAFE, DOCKER_SAFE, GCLOUD_READ, GCLOUD_VF, GH_SAFE, KUBE_VF, LOCAL_DOCKER, NPM_SAFE, PNPM_SAFE, READ, READ2, SAFE, VERCEL_LIST, VERCEL_SAFE, VERCEL_VF, YARN_SAFE, hasF, lead, night, posOf, prod, remoteFlag, s3Paths, unv, valF, vercelPath } from './production-helpers.mjs';
+import { AWS_READ, AZ_READ, AZ_VF, CARGO_SAFE, COMPOSE_SAFE, DOCKER_SAFE, GCLOUD_READ, GCLOUD_VF, GH_SAFE, KUBE_VF, LOCAL_DOCKER, NPM_SAFE, PNPM_SAFE, READ, READ2, SAFE, VERCEL_LIST, VERCEL_SAFE, VERCEL_VF, YARN_SAFE, hasF, night, posOf, prod, remoteFlag, s3Paths, unv, valF, vercelPath } from './production-helpers.mjs';
 import { effectIn } from './production-verdict.mjs';
 
 export const PRODUCTION_TABLE = [

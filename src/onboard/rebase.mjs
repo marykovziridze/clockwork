@@ -8,7 +8,6 @@ import { SECRET, registryInfo } from './registries.mjs';
 import { census } from './census.mjs';
 import { loadConfig } from './compare.mjs';
 import { transformRegistry } from './migrate.mjs';
-import { out } from './cli.mjs';
 
 // ── rebase ───────────────────────────────────────────────────────────────────
 // The real project moved on while onboarding ran (a live session minted C-147). Instead of a full redo: files

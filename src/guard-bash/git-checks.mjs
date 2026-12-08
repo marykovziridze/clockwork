@@ -4,7 +4,6 @@ import path from 'node:path';
 import { HOOKED_SUBS, MAIN_BRANCHES, NIGHT_BRANCHES } from './context.mjs';
 import { WRITE_REDIR } from './flatten.mjs';
 import { EXCLUDE_ONLY, R, SWEEP, effectiveDir, git, isLong, isNoVerify, mainCheckoutWithPeers, parseGit, realp, scanOpts } from './git.mjs';
-import { night } from './production-helpers.mjs';
 import { INTERP } from './production-verdict.mjs';
 import { cmdText } from './guard-writes.mjs';
 import { resolveRoot } from './config.mjs';

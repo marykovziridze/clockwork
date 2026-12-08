@@ -6,12 +6,15 @@
 // The modules' imports of each other are kept exact by this script (--check fails on a missing or unused one), so each
 // module states what it uses. They are not loaded one by one: some refer to each other in both directions, which works
 // in one file and not as separate modules. Imports of files outside the module set (TOP, or a line kept in a module)
-// are written as the built file needs them, relative to its folder.
+// are written as the built file needs them, relative to its folder, and are not checked: only names the modules declare.
+// The built text must pass node --check.
 // Usage: node dev/build.mjs [<target>…]                 write the built files (targets: guard-bash, onboard; default all)
 //        node dev/build.mjs --check [<target>…]         fail if a built file is out of date or an import list is wrong
 //        node dev/build.mjs --fix-imports [<target>…]   rewrite each module's imports and exports to match what it uses
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stripComments } from './strip-comments.mjs';
 
@@ -66,7 +69,7 @@ function build(name, t, mode) {
       if (!headerDone && l.startsWith(MARK)) { headerDone = true; if (m.name === ENTRY) preamble = m.lines.slice(0, k); return; }
       if (TOP.includes(l)) return;
       const i = INTERNAL.exec(l);
-      if (i) { if (i[1] === 'import') for (const n of i[2].split(',').map((s) => s.trim())) imported.set(n, i[3]); return; }
+      if (i && ORDER.includes(i[3])) { if (i[1] === 'import') for (const n of i[2].split(',').map((s) => s.trim())) imported.set(n, i[3]); return; }
       if (m.name === ENTRY && !headerDone) return;
       const d = DECL.exec(l);
       body.push(d && d[1] && !PUBLIC.has(d[2]) ? l.slice('export '.length) : l);
@@ -74,7 +77,9 @@ function build(name, t, mode) {
     if (!headerDone) problems.push(`${m.name}.mjs has no "${MARK}" line`);
     // exact imports: every name declared in another module and used here, and nothing else
     const text = stripComments(body.join('\n'));
-    m.uses = [...owner].filter(([n, o]) => o !== m.name && new RegExp(`(?<![\\w$.])${n.replace('$', '\\$')}(?![\\w$])`).test(text));
+    // A use: the name as code, not an object key ("name:" outside a ?: choice) and not a name the module declares itself.
+    const own = new Set([...text.matchAll(/\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)].map((x) => x[1]));
+    m.uses = [...owner].filter(([n, o]) => o !== m.name && !own.has(n) && [...text.matchAll(new RegExp(`(?<![\\w$.])${n.replace('$', '\\$')}(?![\\w$])(\\s*:)?`, 'g'))].some((x) => !x[1] || /\?[^:]*$/.test(text.slice(Math.max(0, x.index - 80), x.index))));
     for (const [n, o] of m.uses) if (imported.get(n) !== o) problems.push(`${m.name}.mjs uses ${n} but does not import it from './${o}.mjs'`);
     for (const [n, o] of imported) {
       if (owner.get(n) !== o) problems.push(`${m.name}.mjs imports ${n} from './${o}.mjs', which does not declare it`);
@@ -94,6 +99,8 @@ function build(name, t, mode) {
     if (d && d[1] && !usedElsewhere.has(d[2])) problems.push(`${m.name}.mjs: ${d[2]} is exported but no other module uses it`);
   }
 
+  const structural = problems.filter((p) => /not in its ORDER|is declared in .* and /.test(p));
+  if (mode === 'fix' && structural.length) return { ok: false, msg: structural.map((p) => `BUILD ${name}: ${p}`).join('\n') };
   if (mode === 'fix') {
     const rank = (o) => ORDER.indexOf(o);
     for (const m of mods) {
@@ -108,6 +115,13 @@ function build(name, t, mode) {
     }
     return { ok: true, msg: `rewrote the imports and exports of ${mods.length} modules in src/${name}` };
   }
+  if (!problems.length) {
+    const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-build-')), path.basename(t.out));
+    fs.writeFileSync(tmp, built);
+    const r = spawnSync(process.execPath, ['--check', tmp], { encoding: 'utf8' });
+    fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+    if (r.status !== 0) problems.push(`the built file is not valid JavaScript: ${(r.stderr || '').trim().split('\n').slice(0, 5).join(' | ')}`);
+  }
   if (problems.length) return { ok: false, msg: problems.map((p) => `BUILD ${name}: ${p}`).join('\n') };
   const OUT = path.join(ROOT, t.out);
   if (mode === 'check') {
@@ -119,12 +133,15 @@ function build(name, t, mode) {
   return { ok: true, msg: `wrote ${t.out} from ${ORDER.length} modules (${built.split('\n').length - 1} lines)` };
 }
 
+const FLAGS = ['--check', '--fix-imports'];
+const bad = process.argv.slice(2).filter((a) => a.startsWith('--') && !FLAGS.includes(a));
+if (bad.length || FLAGS.every((f) => process.argv.includes(f))) { console.log(`BUILD unknown or conflicting option ${bad.join(' ') || '--check with --fix-imports'}: use --check or --fix-imports, or neither`); process.exit(1); }
 const mode = process.argv.includes('--check') ? 'check' : process.argv.includes('--fix-imports') ? 'fix' : 'write';
 const names = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 for (const n of names) if (!TARGETS[n]) { console.log(`BUILD unknown target ${n}: ${Object.keys(TARGETS).join(', ')}`); process.exit(1); }
 let failed = false;
 for (const n of names.length ? names : Object.keys(TARGETS)) {
-  if (!fs.existsSync(path.join(ROOT, 'src', n))) continue;
+  if (!fs.existsSync(path.join(ROOT, 'src', n))) { console.log(`BUILD src/${n}/ is missing: ${TARGETS[n].out} would no longer be built or checked`); failed = true; continue; }
   const r = build(n, TARGETS[n], mode);
   console.log(r.msg);
   if (!r.ok) failed = true;
