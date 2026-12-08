@@ -80,7 +80,14 @@ if (WRITE) {
   console.log(`wrote ${results.length} answers (${commands.length} commands, day and night): deny ${count('deny')}, ask ${count('ask')}, warn ${count('warn')}, pass ${count('pass')}, other ${count('other')}`);
 } else {
   const want = fs.readFileSync(EXPECTED, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const diffs = results.filter((r, k) => !want[k] || want[k].x !== r.x || want[k].h !== r.h);
+  // expected.jsonl is recorded on macOS. Where Linux answers differ by design, linux.jsonl gives the Linux decision.
+  if (process.platform === 'linux') {
+    for (const o of fs.readFileSync(path.join(DIR, 'linux.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))) {
+      const k = want.findIndex((w) => w.c === o.c && w.n === o.n);
+      if (k >= 0) want[k] = { ...want[k], x: o.x, d: o.d, h: null };
+    }
+  }
+  const diffs = results.filter((r, k) => !want[k] || want[k].x !== r.x || (want[k].h === null ? want[k].d !== r.d : want[k].h !== r.h));
   if (want.length !== results.length) console.log(`CORPUS expected ${want.length} answers, got ${results.length}`);
   for (const r of diffs.slice(0, 20)) {
     const w = want[results.indexOf(r)];
