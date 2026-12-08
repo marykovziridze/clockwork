@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
+import { offloadNote as platformNote } from './offload-words.mjs';
 
 const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TPL = path.join(KIT, 'templates');

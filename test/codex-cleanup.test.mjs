@@ -13,7 +13,7 @@ const HOOKS = path.join(KIT, 'templates', 'claude', 'hooks');
 const CLEANUP = path.join(KIT, 'templates', 'claude', 'tools', 'cleanup.mjs');
 const CODEX_HOOKS = path.join(KIT, 'templates', 'codex', 'hooks.json');
 const { patchFiles } = await import(pathToFileURL(path.join(HOOKS, 'guard-edit.mjs')).href);
-const { parseWorktrees, parseLsof, classifyProcesses } = await import(pathToFileURL(CLEANUP).href);
+const { parseWorktrees, parseLsof, classifyProcesses, serverName } = await import(pathToFileURL(CLEANUP).href);
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-codex-cleanup-'));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -153,6 +153,14 @@ describe('cleanup.mjs: which task folders may go', () => {
     const r = cleanup(main, '--idle-minutes', '0', '--apply');
     assert.match(line(r.stdout, gone), /^KEEP .*its folder is gone/);
     assert.match(g(main, 'worktree', 'list', '--porcelain'), /t2-gone/, 'git still lists it: nothing was pruned');
+  });
+  test('serverName: only a thread name ("MainThread") is replaced by the program; a script keeps its own name', () => {
+    assert.equal(serverName('MainThread', '/usr/bin/node'), 'node');
+    assert.equal(serverName('MainThread', '/opt/My Tools/node'), 'node', 'a path with a space');
+    assert.equal(serverName('jupyter-lab', '/usr/bin/python3'), 'jupyter-lab', 'a shebang tool is not renamed to its interpreter');
+    assert.equal(serverName('MainThread', '/usr/bin/code'), 'MainThread', 'not a dev server program: name kept');
+    assert.equal(serverName('MainThread', ''), 'MainThread', 'program unknown: name kept');
+    assert.equal(serverName('node', ''), 'node');
   });
   test('classifyProcesses: dev servers and their npm/sh wrappers may be stopped; shells, agents and other listeners keep the folder', () => {
     const procs = [

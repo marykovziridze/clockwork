@@ -8,7 +8,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
+import { offloadNote as platformNote, re as offRe } from './offload-words.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'onboard', 'onboard.mjs');

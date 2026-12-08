@@ -5,9 +5,11 @@
 **Added**
 - CI on GitHub Actions: the offline tests run on macOS, Linux and Windows on every push. macOS and Linux pass; Windows reports its failures without failing the build.
 
+**Changed**
+- Onboarding and session-start take the offloaded-file wording from `registry.mjs` (`offloadedWords()`), like the other tools. Only macOS ever detects an offloaded file, so users see no change; the tests now run the same on every platform.
+
 **Fixed**
 - Linux: `cleanup.mjs` recognises a node dev server that lsof reports as "MainThread", so a merged worktree's server is stopped instead of keeping the folder.
-- Linux and Windows: onboarding and session-start no longer say a file is "offloaded by iCloud"; off macOS they say it is not stored on this disk.
 - The documented test command `node --test test/` timed out on Node 22 (it runs every file as one 3-minute test); CI runs `node --test "test/*.test.mjs"`.
 
 ## 2.6.0 (2026-11-18)
