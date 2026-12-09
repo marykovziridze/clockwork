@@ -28,7 +28,7 @@ Task ID and closure criterion · base sha to build on · write-list (the only fi
 6. **Commit by explicit path** as soon as a piece works (`git add <paths>`; never `-A`, `.`, `-a`, `--no-verify`, `git stash`).
 7. **Run the project's real build**, then lint and test. `tsc --noEmit` is not the build. Report exactly which ran.
 8. Your screenshots are for iterating, not proof.
-9. **Hand over.** Set the row to BUILT: `node .claude/tools/registry.mjs status T-<n> "🔧 BUILT" --attempt <a>` (<a>: the attempt your brief names; overnight a status move without it is refused) and `append T-<n> --text "sha <sha7> · build ok · lint ok · test not set up"`. Clean up scratch files and servers you started.
+9. **Hand over.** Set the row to BUILT: `node .claude/tools/registry.mjs status T-<n> "🔧 BUILT"` and `append T-<n> --text "sha <sha7> · build ok · lint ok · test not set up"`. Clean up scratch files and servers you started.
 
 ## Return exactly this
 ```
