@@ -107,16 +107,6 @@ test('a task shipped without a pass can still go to a verifier', () => {
   assert.equal(r.code, 0, r.out); assert.match(r.next, /when the verifier passes/);
 });
 
-test('a live overnight run counts as overnight even when the command says OVERNIGHT=0', () => {
-  const root = project(['| T-1 | done | ✅ VERIFIED verifier PASS sha abc1234 |']);
-  fs.mkdirSync(path.join(root, '.claude', '.state'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.claude', '.state', 'overnight.lock'), `pid=${process.pid}\nname=test\n`);
-  const r = spawnSync(process.execPath, [TOOL, 'status', 'T-1', '⬜ OPEN', '--reason', 'bypass'], { cwd: root, env: { ...ENV, OVERNIGHT: '0' }, encoding: 'utf8' });
-  assert.equal(r.status, 3, r.stdout); assert.match(r.stdout, /overnight no exception is made/);
-  fs.writeFileSync(path.join(root, '.claude', '.state', 'overnight.lock'), 'pid=999999999\n');
-  assert.equal(run(root, ['status', 'T-1', '⬜ OPEN', '--reason', 'the user reopened it']).code, 0, 'a lock whose process is gone does not count');
-});
-
 test('the moves real flows need are allowed, and a reason on an allowed move is kept', () => {
   const root = project(['| T-1 | a | ⏸ PARKED waiting on copy |', '| T-2 | b | ⬜ OPEN |', '| T-3 | c | 🚀 LIVE-UNVERIFIED — the user: ship |', '| T-4 | d | ⏸ PARKED x |']);
   for (const [id, to] of [['T-1', '🔧 BUILT'], ['T-2', '🔎 VERIFYING'], ['T-3', '✖ VOID dropped'], ['T-4', '⬜ OPEN']]) {

@@ -362,6 +362,9 @@ function unwrap(prog, words, assigns) {
     case 'xargs': return skipFlags(words, new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']));
     case 'timeout': { const r = skipFlags(words, new Set(['-s', '-k'])); return r.slice(1); }
     case 'env': {
+      // env -u NAME removes a variable and env -i removes all of them: recorded as "NAME=" so the overnight check below
+      // sees OVERNIGHT go (cmdChangesNight in evaluate.mjs).
+      words.forEach((w, k) => { if ((w.s === '-u' || w.s === '--unset') && words[k + 1]) assigns.push(`${words[k + 1].s}=`); else if (/^--unset=/.test(w.s)) assigns.push(`${w.s.slice(8)}=`); else if (/^(-i|--ignore-environment|-)$/.test(w.s)) assigns.push('OVERNIGHT='); });
       let rest = skipFlags(words, new Set(['-u', '-C', '-S', '--unset', '--chdir']));
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;
@@ -748,6 +751,7 @@ const R = {
   cleanup: (t) => `"${t}" deletes finished worktree folders and stops the dev servers running in them. Only the user decides when that happens (AGENTS.md): approve only if the user asked for it in this session. Without --apply it only reports.`,
   stopped: (t) => `Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so "${t}" does not start. Start no new work: save what you have (git add <file> && git commit), update the registry rows with registry.mjs, and run the handover skill. Reading, \`date\`, git status/log/diff/add/commit/fetch, registry.mjs and the doctor still run.`,
   launchCap: (cap, n, cost = 1) => `Blocked during an overnight run: this night's launch cap of ${cap} agents is used up or this launch would pass it (${n} counted so far${cost > 1 ? `; this workflow starts up to ${cost}, its maxAgents` : ''}; counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
+  nightVar: (t) => `Blocked during an overnight run: "${t}" changes or removes OVERNIGHT, which marks the night for Clockwork's rules (registry.mjs refuses a move outside its table overnight). Run the command without it; a move the table refuses is left for the user in the handover.`,
   selfKill: (why) => `Blocked during an overnight run: this command would end ${why}, which the overnight launcher runs to enforce the stop time and keep the machine awake. The night's own helpers are not the night's to stop. If something is wrong with them, queue it for the user: ${REGTOOL} mint A --title "…".`,
   worktreeForce: (t) => `"${t}" deletes a worktree folder with its uncommitted work, without any of cleanup.mjs's checks (merged, idle, no live process). Only the user decides when a worktree goes (AGENTS.md): approve only if the user asked for it in this session. Otherwise run node .claude/tools/cleanup.mjs (it only reports) and show the user its lines.`,
   viaScript: (label, inner) => `${label} runs ${inner}`,
@@ -2153,6 +2157,11 @@ function worktreeForce(e, g, ctx) {
   return null;
 }
 
+// A command that sets or removes OVERNIGHT: an inline or env assignment (env -u and env -i included, see unwrap), or
+// export / unset / declare / typeset / readonly / local naming it.
+const NIGHT_VAR = /^OVERNIGHT(=|$)/;
+const changesNight = (e) => (e.assigns || []).some((x) => NIGHT_VAR.test(x))
+  || (['export', 'unset', 'declare', 'typeset', 'readonly', 'local'].includes(e.prog) && e.args.some((x) => NIGHT_VAR.test(x)));
 export function evaluate(command, ctx) {
   const res = [];
   const state = { vdir: null, values: [] };
@@ -2273,6 +2282,8 @@ export function evaluate(command, ctx) {
     if (INTERP.has(e.prog.replace(/[\d.]+$/, '')) && /(^|[\\/])cleanup\.mjs$/.test(e.args.find((a) => !a.startsWith('-')) || '') && e.args.includes('--apply')) {
       findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text)}` } : { ask: R.cleanup(text) });
     }
+    // The night is marked by OVERNIGHT=1; the night may not change or remove it (registry.mjs and the guards read it).
+    if (ctx.overnight && changesNight(e)) findings.push({ deny: R.nightVar(text) });
     // Fix 10b follow-up (verify-g4 N12): the night's own stop clock and caffeinate are not the night's to end
     const kp = ctx.overnight && killsNightHelper(e, ctx, command);
     if (kp) findings.push({ deny: R.selfKill(kp) });

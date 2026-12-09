@@ -44,6 +44,9 @@ export function unwrap(prog, words, assigns) {
     case 'xargs': return skipFlags(words, new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']));
     case 'timeout': { const r = skipFlags(words, new Set(['-s', '-k'])); return r.slice(1); }
     case 'env': {
+      // env -u NAME removes a variable and env -i removes all of them: recorded as "NAME=" so the overnight check below
+      // sees OVERNIGHT go (cmdChangesNight in evaluate.mjs).
+      words.forEach((w, k) => { if ((w.s === '-u' || w.s === '--unset') && words[k + 1]) assigns.push(`${words[k + 1].s}=`); else if (/^--unset=/.test(w.s)) assigns.push(`${w.s.slice(8)}=`); else if (/^(-i|--ignore-environment|-)$/.test(w.s)) assigns.push('OVERNIGHT='); });
       let rest = skipFlags(words, new Set(['-u', '-C', '-S', '--unset', '--chdir']));
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;

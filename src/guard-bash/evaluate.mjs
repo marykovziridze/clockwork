@@ -12,6 +12,11 @@ import { afterStopOK, isErrexit, isPure, prodBranchSet, pushInfo } from './git-c
 import { killsNightHelper, prodEnvMigrate, viaScript, worktreeForce } from './scripts.mjs';
 import { escRe } from './config.mjs';
 
+// A command that sets or removes OVERNIGHT: an inline or env assignment (env -u and env -i included, see unwrap), or
+// export / unset / declare / typeset / readonly / local naming it.
+const NIGHT_VAR = /^OVERNIGHT(=|$)/;
+const changesNight = (e) => (e.assigns || []).some((x) => NIGHT_VAR.test(x))
+  || (['export', 'unset', 'declare', 'typeset', 'readonly', 'local'].includes(e.prog) && e.args.some((x) => NIGHT_VAR.test(x)));
 export function evaluate(command, ctx) {
   const res = [];
   const state = { vdir: null, values: [] };
@@ -132,6 +137,8 @@ export function evaluate(command, ctx) {
     if (INTERP.has(e.prog.replace(/[\d.]+$/, '')) && /(^|[\\/])cleanup\.mjs$/.test(e.args.find((a) => !a.startsWith('-')) || '') && e.args.includes('--apply')) {
       findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text)}` } : { ask: R.cleanup(text) });
     }
+    // The night is marked by OVERNIGHT=1; the night may not change or remove it (registry.mjs and the guards read it).
+    if (ctx.overnight && changesNight(e)) findings.push({ deny: R.nightVar(text) });
     // Fix 10b follow-up (verify-g4 N12): the night's own stop clock and caffeinate are not the night's to end
     const kp = ctx.overnight && killsNightHelper(e, ctx, command);
     if (kp) findings.push({ deny: R.selfKill(kp) });
