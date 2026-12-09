@@ -17,6 +17,9 @@
 //        (a second claim adds to the first; --replace-claim drops the earlier files) · release --session <name> · claims
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
+//   … night [--write] [--json]  the morning report of the latest overnight launch: done, parked, failed or not finished,
+//        never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
+//        <registryDir>/reports/NIGHT-<date>.md (never overwritten). Overnight, every command on a task is journalled for it.
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
 //   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
@@ -132,7 +135,7 @@ export const offloadedWords = () => (process.platform === "darwin" ? "offloaded 
 const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json']);
+  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json', 'write']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { out._.push(a); continue; }
@@ -1155,6 +1158,269 @@ function cmdClaims(ctx) {
   return `claims ${all.length}`;
 }
 
+// ---------- the night: journal, marks, report ----------
+// Rule: the morning report never depends on the night session writing anything. It is worked out from files that
+// the launcher, this tool and the hooks wrote as things happened:
+//   .claude/.state/overnight-limits.json   overnight.sh, at launch: startEpoch, stopEpoch, the plan and ledger paths.
+//                                          A night exists for the report as soon as this file has a startEpoch.
+//   .claude/.state/night/<startEpoch>.jsonl  the journal: one appended line per event (below)
+//   .claude/.state/night/tick, activity/<hash>   marks: files whose time says "a tool call happened just now"
+//   the plan's "## Bucket 1"               what was planned: every task ID in it
+//   the ledger                              the night's own words for a FLAGGED item (shown, never read as state)
+// The limits file holds the latest launch only; an earlier night's report survives when it was saved (--write).
+const stateDir = (root) => path.join(root, '.claude', '.state');
+const nightDir = (root) => path.join(stateDir(root), 'night');
+const journalFile = (root, start) => path.join(nightDir(root), `${start}.jsonl`);
+function launchOf(root) {
+  try {
+    const f = path.join(stateDir(root), 'overnight-limits.json');
+    if (offloadState(f) !== 'local') return null;
+    const j = JSON.parse(fs.readFileSync(f, 'utf8')), start = Number(j.startEpoch);
+    if (!Number.isInteger(start) || start <= 0) return null;
+    return { start, stop: Number(j.stopEpoch) > 0 ? Number(j.stopEpoch) : 0, plan: typeof j.plan === 'string' ? j.plan : '', ledger: typeof j.ledger === 'string' ? j.ledger : '' };
+  } catch { return null; }
+}
+// Marks and journal lines are written only for a night that can still be running: up to 12 hours past its stop time.
+// OVERNIGHT=1 set by hand next to an old limits file then adds nothing to that old night.
+const nightOpen = (l) => !!l && Date.now() / 1000 <= (l.stop || l.start) + 12 * 3600;
+
+// Activity marks (set by both guards on every call overnight). A mark is a file's time, set with no read-then-write,
+// so hooks running at the same moment cannot damage it. `tick`: the night is awake. `activity/<hash of the checkout's
+// real path>`: a call was made from inside that checkout (a builder's worktree). Never throws; false = nothing set.
+export function nightMark(root, cwd = '') {
+  try {
+    if (!nightOpen(launchOf(root))) return false;
+    const dir = nightDir(root);
+    fs.mkdirSync(path.join(dir, 'activity'), { recursive: true });
+    const touch = (f) => { const t = new Date(); try { fs.utimesSync(f, t, t); } catch { fs.closeSync(fs.openSync(f, 'a')); } };
+    touch(path.join(dir, 'tick'));
+    let top = cwd ? real(cwd) : '';
+    while (top && !exists(path.join(top, '.git'))) { const up = path.dirname(top); top = up === top ? '' : up; }
+    if (top) touch(path.join(dir, 'activity', sha(top).slice(0, 16)));
+    return true;
+  } catch { return false; }
+}
+
+// One journal line. `e.k` says who wrote it:
+//   'reg'     this tool, for a command on a task run with OVERNIGHT=1: id, cmd, exit, why (error code), text (the
+//             status or note given), last (the last output line)
+//   'guard'   guard-bash or guard-edit refused a call: tool, what (the command or file), why, agent
+//   'denied'  Claude Code itself refused a call (the PermissionDenied hook): tool, what, why
+// Parallel writers need no lock: each line is one write of under 512 bytes (the smallest PIPE_BUF) to a file opened
+// for appending, so lines never mix. Long fields are cut to fit, and key-shaped strings are masked, because a refused
+// command is copied into the report. Never throws; false = not written (no night, or the disk refused).
+const MAX_LINE = 500;
+const KEYISH = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|((?:authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)?\s*|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?\s*[=: ]\s*["']?))[^\s"'&]{6,}/gi;
+const cut = (s, n) => { const c = [...String(s ?? '').replace(/\s+/g, ' ').trim()]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : c.join(''); };
+function whatOf(root, tool, input) {
+  const i = input && typeof input === 'object' ? input : {};
+  if (typeof i.command === 'string') return i.command;
+  const f = i.file_path || i.notebook_path;
+  if (typeof f === 'string') { const rel = path.relative(root, f); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : f; }
+  if (tool === 'Agent' || tool === 'Task') return `${i.subagent_type || 'agent'}: ${i.description || ''}`;
+  if (tool === 'Workflow') return String(i.name || i.scriptPath || '');
+  try { return JSON.stringify(i); } catch { return ''; }
+}
+export function nightJournal(root, e) {
+  try {
+    const l = launchOf(root);
+    if (!nightOpen(l) || !e || !e.k) return false;
+    const line = { t: Math.floor(Date.now() / 1000), k: String(e.k) };
+    for (const k of ['id', 'cmd', 'tool', 'agent']) if (e[k]) line[k] = cut(e[k], 40);
+    if (Number.isInteger(e.exit)) line.exit = e.exit;
+    const what = e.what ?? (e.tool ? whatOf(root, e.tool, e.input) : '');
+    // the project's own path and the home folder are left out: a line is copied into a report that may be committed
+    const tidy = (v) => [[root + path.sep, ''], [real(root) + path.sep, ''], [root, '.'], [real(root), '.'], [os.homedir(), '~']].reduce((x, [from, to]) => (from.length > 1 ? x.split(from).join(to) : x), String(v)).replace(KEYISH, (m, lead) => `${lead || ''}<hidden>`);
+    for (const [k, v, n] of [['what', what, 200], ['why', e.why, 200], ['text', e.text, 200], ['last', e.last, 120]]) if (v) line[k] = cut(tidy(v), n);
+    let text = JSON.stringify(line);
+    while (Buffer.byteLength(text) > MAX_LINE) {
+      const k = ['what', 'why', 'text', 'last'].filter((x) => line[x]).sort((a, b) => line[b].length - line[a].length)[0];
+      if (!k || [...line[k]].length < 8) return false;
+      line[k] = cut(line[k], Math.floor([...line[k]].length * 0.7)); text = JSON.stringify(line);
+    }
+    const file = journalFile(root, l.start);
+    if (offloadState(file) === 'offloaded') return false; // a write could wait on the download for ever
+    fs.mkdirSync(nightDir(root), { recursive: true });
+    fs.appendFileSync(file, text + '\n');
+    return true;
+  } catch { return false; }
+}
+const READS = new Set(['show']);
+const taskPrefix = (cfg, prefix) => !!cfg?.idPrefixes?.T && (prefix === 'T' || cfg.idPrefixes[prefix] === cfg.idPrefixes.T);
+// Called by the command line after every command: overnight, a command that names a task row leaves a journal line.
+function journalCommand(ctx, a, out) {
+  if (process.env.OVERNIGHT !== '1' || !ctx.root || !ctx.cfg) return;
+  const id = [a._[1], typeof out.result === 'string' ? out.result : ''].find((x) => /^[A-Z]+-\d+$/.test(x || ''));
+  if (!id || !taskPrefix(ctx.cfg, id.split('-')[0])) return;
+  nightJournal(ctx.root, { k: 'reg', id, cmd: a._[0], exit: out.exit, why: out.code, text: a._[0] === 'append' ? a.text ?? a._.slice(2).join(' ') : a._[2], last: out.last });
+}
+
+// ---------- reading the night back ----------
+const p2 = (n) => String(n).padStart(2, '0');
+const ymd = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
+const hm = (s) => { const d = new Date(s * 1000); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+const span = (secs) => { const m = Math.max(0, Math.round(secs / 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+const many = (n, one, more = `${one}S`) => `${n} ${n === 1 ? one : more}`;
+const localText = (f) => { try { return offloadState(f) === 'local' ? fs.readFileSync(f, 'utf8') : null; } catch { return null; } };
+function readJournal(root, start) {
+  const out = { lines: [], bad: 0 };
+  for (const l of (localText(journalFile(root, start)) || '').split('\n')) {
+    if (!l.trim()) continue;
+    try { const j = JSON.parse(l); if (j && Number.isFinite(j.t) && typeof j.k === 'string') out.lines.push(j); else out.bad++; } catch { out.bad++; }
+  }
+  return out;
+}
+// "Planned" = every task ID in the plan's "## Bucket 1" section, in order. ids: null when the plan could not be read.
+function planOf(root, cfg, l) {
+  const file = l.plan ? path.resolve(root, l.plan) : path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md');
+  const text = localText(file);
+  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${path.relative(root, file) || file}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
+  const lines = text.split(/\r?\n/), from = lines.findIndex((x) => /^##\s+Bucket 1\b/i.test(x));
+  const ids = [];
+  for (let i = from + 1; from >= 0 && i < lines.length && !/^##\s/.test(lines[i]); i++) for (const m of lines[i].matchAll(ID_TOKEN_RE)) if (taskPrefix(cfg, m[1]) && !ids.includes(`${m[1]}-${Number(m[2])}`)) ids.push(`${m[1]}-${Number(m[2])}`);
+  const ledger = l.ledger || /^\s*(?:-\s+)?Ledger\s*:\s*(\S.*?)\s*$/im.exec(text)?.[1] || '';
+  return { ids, ledger, note: ids.length ? '' : "The plan names no task IDs in Bucket 1, so 'never reached' cannot be listed." };
+}
+// The ledger's FLAGGED lines of this night: `| <date HH:MM> | <ID> | <result> | retries <n> |` with FLAGGED in the result.
+function flaggedOf(root, ledger, start) {
+  const out = { lines: [], undated: 0 };
+  const text = localText(path.resolve(root, ledger || 'PM/overnight/OVERNIGHT-LEDGER.md'));
+  for (const row of (text || '').split(/\r?\n/)) {
+    const c = row.startsWith('|') ? cellsOf(row).map((x) => x.text.trim()) : [];
+    if (c.length < 3 || !/\bFLAGGED\b/.test(c[2])) continue;
+    const m = /(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)(?:\s*([+-]\d\d:\d\d))?/.exec(c[0]);
+    const at = m ? (m[6] ? Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00${m[6]}`) : new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]).getTime()) / 1000 : NaN;
+    if (!Number.isFinite(at)) { out.undated++; continue; }
+    if (at >= start - 60) out.lines.push({ id: c[1] || '—', line: `${hm(at)} ${cut(c[2], 200)}` });
+  }
+  return out;
+}
+function rowsOf(root, cfg) {
+  const ctx = { root, cfg }, name = cfg.idPrefixes.T, rows = new Map();
+  if (!name) return rows;
+  for (const f of [archiveOf(name), name]) for (const x of readReg(ctx, f, { mustExist: false }).p.rows) if (x.full) for (const k of x.keys) rows.set(k, (statusOf(x.text)?.text || '').trim());
+  return rows;
+}
+
+// One task's state for the report. LIMIT of this version: the tool keeps no state per task yet (no attempts, no count
+// of failed checks, no stored question), so the state is read from the task's ROW as it is now, plus what the journal
+// saw this night. A row closed or parked this night is told from one closed or parked before it by the journal's own
+// `status` lines. When the tool keeps a state file per task, this function is the one place that reads it instead.
+// ev: this task's journal lines. Returns { state: 'done' | 'parked' | 'unfinished' | 'never' | 'minted', line }.
+function taskState(row, ev) {
+  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), last = writes.at(-1);
+  const cls = row === undefined ? 'missing' : classify(row), word = cls === 'missing' ? 'no row in the task registry' : `row is ${cls}`;
+  const set = (mark) => ok.some((e) => e.cmd === 'status' && String(e.text || '').startsWith(mark));
+  const shaAt = /\bsha ([0-9a-f]{7,40})\b/i.exec(row || '')?.[1], at = shaAt ? ` at ${shaAt}` : '';
+  const verdict = /((?:[\w.~-]+\/)*reports\/[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md)/i.exec(row || '')?.[1];
+  if (cls === 'VERIFIED') return { state: 'done', line: set('✅') ? `verified${at}${verdict ? ` · ${verdict}` : ''}` : 'already ✅ VERIFIED before this night' };
+  if (!writes.length) return { state: 'never', line: cls === 'OPEN' ? '' : `no record this night · ${word}` };
+  if (ok.length && /verifier PASS/i.test(row || '') && /look\b.{0,12}\bowed/i.test(row)) return { state: 'done', line: 'passed the check · your look still owed' };
+  // the question is the text the row was parked with this night (a row keeps its older status text after it)
+  const parkedWith = ok.filter((e) => e.cmd === 'status' && String(e.text || '').startsWith('⏸')).at(-1)?.text;
+  if (cls === 'PARKED' && ok.length) return { state: 'parked', line: cut((parkedWith || row).replace(/^⏸️?\s*PARKED\s*[—–:·-]*\s*/u, ''), 200) || 'parked with no reason in the row' };
+  if (cls === 'OPEN' && writes.every((e) => e.cmd === 'mint')) return { state: 'minted', line: '' };
+  const blocks = ok.filter((e) => e.cmd === 'status' && /\bBLOCK\b/.test(e.text || '')).length;
+  let line = cls === 'BUILT' ? `not finished: built${at}, not checked`
+    : cls === 'VERIFYING' ? `not finished: its check was started${at}, no verdict recorded`
+      : cls === 'OPEN' && blocks ? `failed ${many(blocks, 'check', 'checks')} this night, not rebuilt since · ${word}`
+        : `not finished: ${word}${last.text ? ` · last: ${last.cmd} "${cut(last.text, 80)}"` : ''}`;
+  if (last.exit !== 0) line += ` · its last command was refused (exit ${last.exit}): ${cut(last.last, 120)}`;
+  return { state: 'unfinished', line };
+}
+
+// The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
+// read (the plan, the ledger, the task registry, a journal line) becomes a note in the report, not an error.
+//   exists false: no launch on record. Otherwise: start, stop, date, over (the stop time has passed or the window is
+//   gone), lastActivity, planned (IDs, or null), done/parked/unfinished/never/minted ([{ id, line }]), flagged, guard,
+//   denied, notes, text (what `registry.mjs night` prints), brief (the lines a day session's start shows), saved.
+// opts.save: true writes <registryDir>/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is over.
+export function nightReport(root, opts = {}) {
+  const l = launchOf(root);
+  if (!l) return { exists: false, text: 'No night on record here: overnight.sh has not launched one (or an older Clockwork did, which wrote no start time).' };
+  let cfg = opts.cfg;
+  if (!cfg) { try { cfg = loadConfig(root); } catch { cfg = Object.assign({}, DEFAULTS); } }
+  const now = Date.now() / 1000, notes = [];
+  const journal = readJournal(root, l.start), plan = planOf(root, cfg, l), flag = flaggedOf(root, plan.ledger, l.start);
+  let rows = new Map();
+  try { rows = rowsOf(root, cfg); } catch (e) { notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
+  const byId = new Map();
+  for (const e of journal.lines) if (e.k === 'reg' && e.id) byId.set(e.id, [...(byId.get(e.id) || []), e]);
+  const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], parked: [], unfinished: [], never: [], minted: [], notes };
+  const ids = [...(plan.ids || []), ...[...byId.keys()].filter((id) => !(plan.ids || []).includes(id))];
+  for (const id of ids) {
+    const ev = byId.get(id) || [], inPlan = (plan.ids || []).includes(id);
+    if (!inPlan && ev.every((e) => READS.has(e.cmd))) continue; // only read this night, and not planned: nothing to say
+    const s = taskState(rows.get(id), ev);
+    r[s.state].push({ id, line: s.line + (inPlan || s.state === 'minted' ? '' : `${s.line ? ' · ' : ''}not in the plan's Bucket 1`) });
+  }
+  r.flagged = flag.lines;
+  r.guard = journal.lines.filter((e) => e.k === 'guard');
+  r.denied = journal.lines.filter((e) => e.k === 'denied');
+  let tick = 0; try { tick = fs.statSync(path.join(nightDir(root), 'tick')).mtimeMs / 1000; } catch { /* no call was marked */ }
+  r.lastActivity = Math.max(journal.lines.length ? Math.max(...journal.lines.map((e) => e.t)) : 0, tick >= l.start ? tick : 0) || null;
+  r.over = (l.stop > 0 && now >= l.stop) || !exists(path.join(stateDir(root), 'overnight.lock'));
+  const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
+  const allDone = !!plan.ids?.length && r.done.length >= plan.ids.length && !r.unfinished.length && !r.parked.length;
+  if (plan.note) notes.unshift(plan.note);
+  if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working. ${plan.ids?.length ? 'Every planned task is listed under never reached. ' : ''}Look at ${log}.`);
+  else if (end - r.lastActivity > 30 * 60 && !allDone) {
+    notes.unshift(`${now >= l.stop && l.stop ? `Last activity ${hm(r.lastActivity)}, ${span(l.stop - r.lastActivity)} before the stop time: the window probably stopped.` : `Last activity ${hm(r.lastActivity)}, ${span(now - r.lastActivity)} ago, with the stop time still ahead: the window may have stopped.`}`
+      + `${journal.lines.at(-1)?.k === 'denied' ? ' Its last recorded events are refusals by Claude Code: it was probably waiting at a prompt.' : ''} Look at ${log}.`);
+  }
+  if (journal.bad) notes.push(`${many(journal.bad, 'journal line', 'journal lines')} could not be read and ${journal.bad === 1 ? 'is' : 'are'} left out.`);
+  if (flag.undated) notes.push(`${many(flag.undated, 'FLAGGED ledger line has', 'FLAGGED ledger lines have')} no readable time and ${flag.undated === 1 ? 'is' : 'are'} not shown: see the ledger.`);
+  const head = `Night ${r.date} ${hm(l.start)} → ${l.stop ? hm(l.stop) : 'no stop time'}${r.over ? '' : ' (still running)'}${r.lastActivity ? ` · last activity ${hm(r.lastActivity)}` : ''} · ${plan.ids ? `${plan.ids.length} planned` : 'plan not read'}`;
+  const out = [head, ...notes];
+  const section = (title, list, fmt = (x) => `  ${x.id}${x.line ? `  ${x.line}` : ''}`, max = 40) => {
+    if (!list.length) return;
+    out.push(title, ...list.slice(0, max).map(fmt));
+    if (list.length > max) out.push(`  … and ${list.length - max} more: ${path.relative(root, journalFile(root, l.start))}`);
+  };
+  const refused = (withTool) => (e) => `  ${hm(e.t)}  ${withTool || (e.tool && e.tool !== 'Bash') ? `${e.tool || 'tool'}: ` : ''}${cut(e.what, 90)}${e.why ? ` — ${cut(String(e.why).replace(/^Blocked(?: during an overnight run)?:\s*/, ''), 110)}` : ''}`;
+  section(`DONE (${r.done.length})`, r.done);
+  section(`PARKED — needs your answer (${r.parked.length})`, r.parked);
+  section(`FAILED OR NOT FINISHED (${r.unfinished.length})`, r.unfinished);
+  section(`NEVER REACHED (${r.never.length})`, r.never);
+  section(`FLAGGED BY THE NIGHT, in its own words (${r.flagged.length})`, r.flagged);
+  section(`THE GUARD REFUSED ${many(r.guard.length, 'COMMAND')}`, r.guard, refused(false), 20);
+  section(`CLAUDE CODE REFUSED ${many(r.denied.length, 'ACTION')} (the window waits for a person after 3 in a row or 20 in total)`, r.denied, refused(true), 20);
+  section(`TASK ROWS THE NIGHT ADDED (${r.minted.length})`, r.minted);
+  out.push('Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.');
+  r.text = out.join('\n');
+  const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
+  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
+    ...notes.slice(0, 2), ...r.parked.slice(0, 8).map((x) => `PARKED ${x.id}: ${x.line}`)];
+  r.saved = null;
+  if (opts.save === true || (opts.save === 'over' && r.over)) { try { r.saved = saveNight(root, cfg, r); } catch (e) { r.saveError = e.message; } }
+  r.brief.push(`Full report: node .claude/tools/registry.mjs night${r.saved ? ` (saved: ${r.saved.path})` : ''}`);
+  return r;
+}
+
+// <registryDir>/reports/NIGHT-<date>.md, never overwritten: a night that already has its file keeps it (the file names
+// its launch), and a second launch on the same date gets NIGHT-<date>-<HHMM>.md.
+function saveNight(root, cfg, r) {
+  const dir = path.join(root, cfg.registryDir || '.claude', 'reports'), mark = `Launch: ${r.start}`;
+  const body = `# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`; this file is not updated afterwards.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of [`NIGHT-${r.date}.md`, `NIGHT-${r.date}-${hm(r.start).replace(':', '')}.md`]) {
+    const file = path.join(dir, name), rel = path.relative(root, file);
+    try { fs.writeFileSync(file, body, { flag: 'wx' }); return { path: rel, wrote: true }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    if ((localText(file) || '').includes(mark)) return { path: rel, wrote: false };
+  }
+  throw new Error(`reports/NIGHT-${r.date}*.md exist for other launches; reports are never overwritten`);
+}
+
+// night [--write] [--json]: the report for the latest launch. --write also saves it (see saveNight).
+function cmdNight(ctx, a) {
+  const r = nightReport(ctx.root, { cfg: ctx.cfg, save: !!a.write });
+  if (a.json) return r;
+  for (const line of r.text.split('\n')) say(line);
+  if (r.saved) say(r.saved.wrote ? `saved ${r.saved.path}` : `already saved: ${r.saved.path} (a saved report is never overwritten)`);
+  if (r.saveError) say(`WARN: the report was not saved (${r.saveError})`);
+  return r.exists ? `night ${r.date}` : 'night none';
+}
+
 // ---------- main ----------
 // ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
 function cmdNow() {
@@ -1201,7 +1467,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  moves: cmdMoves };
+  moves: cmdMoves, night: cmdNight };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -1220,21 +1486,26 @@ function denied(ctx, e) {
 function main() {
   const ctx = { lock: null };
   const json = process.argv.includes('--json');
-  let command = '';
+  let command = '', a = { _: [] };
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
+  // Overnight, a command on a task leaves one line in the night's journal (night.mjs); a line that cannot be written
+  // changes nothing here.
+  const journal = (out) => { try { journalCommand(ctx, a, out); } catch { /* best effort */ } };
   const done = (result) => {
     const exit = 0;
     if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
+    journal({ exit, result, last: `OK ${typeof result === 'string' ? result : command}` });
   };
   const fail = (code, message, exit) => {
     if (json) say(JSON.stringify({ ok: false, command, error: { code, message }, exit }));
     else say(`ERR ${message}`);
     process.exitCode = exit;
+    journal({ exit, code, last: `ERR ${message}` });
   };
   try {
-    const a = parseArgs(process.argv.slice(2));
+    a = parseArgs(process.argv.slice(2));
     command = a._[0] || '';
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);

@@ -17,6 +17,9 @@
 //        (a second claim adds to the first; --replace-claim drops the earlier files) · release --session <name> · claims
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
+//   … night [--write] [--json]  the morning report of the latest overnight launch: done, parked, failed or not finished,
+//        never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
+//        <registryDir>/reports/NIGHT-<date>.md (never overwritten). Overnight, every command on a task is journalled for it.
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
 //   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
@@ -43,12 +46,14 @@ import { cmdDedupe } from './dedupe.mjs';
 import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
 import { cmdLine, cmdList, cmdReport, cmdShow } from './views.mjs';
 import { cmdClaim, cmdClaims, cmdRelease } from './claims.mjs';
+import { cmdNight, journalCommand } from './night.mjs';
 export { COUNTER_RE, ROW_RE } from './defs.mjs';
 export { offloadNote, offloadState, offloadedWords } from './helpers.mjs';
 export { loadConfig, resolveRoot } from './config.mjs';
 export { cellsOf, classify, countsAsRow, isPointer, isVoidDuplicate, parse, rowIdOf, rowIdsOf, statusOf } from './parse.mjs';
 export { VERDICT_LINE_RE, VERDICT_PATH_RE, verdictFound } from './status.mjs';
 export { claimDir, claimPath, claimsHolding, liveClaims, overlaps, worktreeRoots } from './claims.mjs';
+export { nightJournal, nightMark, nightReport } from './night.mjs';
 
 // ---------- main ----------
 // ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
@@ -96,7 +101,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  moves: cmdMoves };
+  moves: cmdMoves, night: cmdNight };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -115,21 +120,26 @@ function denied(ctx, e) {
 function main() {
   const ctx = { lock: null };
   const json = process.argv.includes('--json');
-  let command = '';
+  let command = '', a = { _: [] };
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
+  // Overnight, a command on a task leaves one line in the night's journal (night.mjs); a line that cannot be written
+  // changes nothing here.
+  const journal = (out) => { try { journalCommand(ctx, a, out); } catch { /* best effort */ } };
   const done = (result) => {
     const exit = 0;
     if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
+    journal({ exit, result, last: `OK ${typeof result === 'string' ? result : command}` });
   };
   const fail = (code, message, exit) => {
     if (json) say(JSON.stringify({ ok: false, command, error: { code, message }, exit }));
     else say(`ERR ${message}`);
     process.exitCode = exit;
+    journal({ exit, code, last: `ERR ${message}` });
   };
   try {
-    const a = parseArgs(process.argv.slice(2));
+    a = parseArgs(process.argv.slice(2));
     command = a._[0] || '';
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
