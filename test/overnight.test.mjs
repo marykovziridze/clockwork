@@ -528,6 +528,10 @@ test('Fix 10b: at the stop time new work is refused in code, and after the grace
   const state = path.join(fx.project, '.claude/.state');
   const limits = JSON.parse(fs.readFileSync(path.join(state, 'overnight-limits.json'), 'utf8'));
   assert.equal(limits.launchCap, 40);
+  // the launch record the morning report is keyed on (registry.mjs night): start time, plan, ledger
+  assert.deepEqual(Object.keys(limits), ['launchCap', 'stopEpoch', 'startEpoch', 'plan', 'ledger']);
+  assert.ok(limits.startEpoch >= now && limits.startEpoch <= now + 60 && limits.stopEpoch === now + 2);
+  assert.equal(limits.plan, fs.realpathSync(fx.plan)); assert.equal(path.basename(limits.ledger), 'OVERNIGHT-LEDGER.md');
   const logPath = path.join(state, fs.readdirSync(state).find((f) => f.endsWith('.log')));
   assert.ok(await waitFor(() => fs.existsSync(path.join(state, 'overnight-stop')), 20000), 'stop file written at the stop time');
   assert.ok(await waitFor(() => /STOP GRACE OVER: the keep-awake helper ended/.test(fs.readFileSync(logPath, 'utf8')), 20000), fs.readFileSync(logPath, 'utf8'));
