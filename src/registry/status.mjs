@@ -66,11 +66,12 @@ export function cmdStatus(ctx, a) {
   VERDICT_PATH_RE.lastIndex = 0;
   return editStatus(ctx, a, (s) => {
     const cls = classify(s);
-    if (gated && !['BUILT', 'VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT or 🔎 VERIFYING: the builder sets BUILT, then a fresh verifier closes it`);
+    if (gated && !['BUILT', 'VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
     const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
-    return task ? judgeTaskMove(ctx, a, a._[1], s, built) : built;
+    if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
+    return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });
 }
 

@@ -7,6 +7,8 @@
 //   node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
 //        [--section "## Open"] [--file TASKS.md] [--opened today|YYYY-MM-DD|none] [--claim-branch <b>]
 //   … next T · append T-12 --text "…" (or append T-12 "…") · status T-12 "✅ VERIFIED …" · backup --reason <slug>
+//   … status on a task row follows the table `moves` prints; another move needs --reason "<why>" (written into the
+//        row) and is refused overnight. --reason on an allowed move is written into the row too.
 //   … rotate TASKS.md [--dry-run] [--keep-recent 20] · check
 //   … show T-12 · list [T] [--status BUILT]            read-only, always the main copy (a worktree copy is stale)
 //   … line FACTS.md --section "## Facts" --text "…" [--replace "<exact old line>"]   files without IDs
@@ -22,7 +24,8 @@
 //   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
 //   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
 //        overwritten) and leaves "· history reports/T-12-history.md"; status/append over rowBudget name this command
-// Exit 0 ok · 1 refused/invalid · 2 crash. Last stdout line: "OK <ID>" or "ERR <reason>".
+// Exit 0 ok · 1 refused/invalid · 2 crash · 3 only the user can unblock it · 4 lock busy, run it again. A NEXT: line may
+// name the one next command. Last stdout line: "OK <ID>" or "ERR <reason>"; with --json, one JSON object instead.
 // registry source: The command line: shell-neutral helpers and the subcommand switch. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -107,15 +110,15 @@ function denied(ctx, e) {
 }
 // Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
 // is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message }, exit }.
-// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (the write may have happened: a task parked for them)
-// · 4 busy (the registry lock is held): run it again in a moment.
+// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (nothing was written: a move outside the table
+// overnight) · 4 busy (the registry lock is held): run it again in a moment.
 function main() {
   const ctx = { lock: null };
   const json = process.argv.includes('--json');
-  const command = process.argv[2] || '';
+  let command = '';
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
   const done = (result) => {
-    const exit = ctx.exitCode || 0;
+    const exit = 0;
     if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
@@ -127,6 +130,7 @@ function main() {
   };
   try {
     const a = parseArgs(process.argv.slice(2));
+    command = a._[0] || '';
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
     if (NO_ROOT.has(a._[0])) { done(fn(ctx, a)); return; }
