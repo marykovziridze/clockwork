@@ -32,6 +32,7 @@ function project(rows = ['| T-1 | one | ⬜ OPEN |', '| T-2 | two | ⬜ OPEN |',
   fs.mkdirSync(path.join(root, 'PM', 'overnight'), { recursive: true });
   fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ clockworkVersion: '2.7.0', project: 'Test', registryDir: '.claude', siteDir: '.' }));
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), `# TASKS\n> **ID counter — next free: \`T-9\`**\n\n## Open\n\n| ID | Task | Status |\n|---|---|---|\n${rows.join('\n')}\n`);
+  fs.writeFileSync(path.join(root, 'PM', 'overnight', 'OVERNIGHT-LEDGER.md'), '# Overnight ledger\n\n| When | ID | Result | Retries |\n|---|---|---|---|\n');
   fs.writeFileSync(path.join(root, '.claude', 'OPEN-ASKS.md'), '# OPEN-ASKS\n> **ID counter — next free: `A-3`**\n\n## Open\n\n| ID | Ask | Status |\n|---|---|---|\n| A-1 | an ask | ⬜ OPEN |\n');
   return root;
 }
@@ -163,10 +164,11 @@ test('the report: done, parked, failed or not finished, never reached, with what
   assert.equal(r.code, 0, r.out);
   // the last activity is the last command's own minute, which may be one later than this test's
   assert.equal(r.out.replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned
-DONE (3)
+DONE (2)
   T-1  verified at abc1234 · ${file}
-  T-5  already ✅ VERIFIED before this night
   T-6  passed the check · your look still owed
+ALREADY VERIFIED BEFORE THE NIGHT (1)
+  T-5
 PARKED — needs your answer (1)
   T-2  Failed 2 checks. Reopen with a changed brief, or void it?
 FAILED OR NOT FINISHED (2)
@@ -182,7 +184,7 @@ OK night ${ymd(start)}
 `);
   const j = JSON.parse(reg(root, ['night', '--json']).last);
   assert.equal(j.ok, true); assert.equal(j.result.exists, true);
-  assert.deepEqual([j.result.done, j.result.parked, j.result.unfinished, j.result.never, j.result.minted].map((l) => l.map((x) => x.id)), [['T-1', 'T-5', 'T-6'], ['T-2'], ['T-3', 'T-4'], ['T-7', 'T-8'], ['T-9']]);
+  assert.deepEqual([j.result.done, j.result.already, j.result.parked, j.result.unfinished, j.result.never, j.result.minted].map((l) => l.map((x) => x.id)), [['T-1', 'T-6'], ['T-5'], ['T-2'], ['T-3', 'T-4'], ['T-7', 'T-8'], ['T-9']]);
   assert.deepEqual(j.result.planned, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8']);
   assert.equal(j.result.text + `\nOK night ${ymd(start)}\n`, r.out);
 });
@@ -239,7 +241,7 @@ test('a night that finished everything early is not called quiet; a night with i
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
   backdate(root, start, [{ t: start + 900, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
-  assert.equal(r.notes.length, 0, r.text); assert.equal(r.over, true);
+  assert.deepEqual(r.notes, [], r.text); assert.equal(r.over, true);
   assert.deepEqual(r.done, [{ id: 'T-1', line: 'verified at abc1234 · .claude/reports/T-1-verify-abc1234.md' }]);
   const live = project();
   launch(live); fs.writeFileSync(state(live, 'overnight.lock'), 'pid=1\n');
@@ -315,12 +317,139 @@ test('--write saves reports/NIGHT-<date>.md once and never overwrites; a second 
   const want = hm(second) === hm(start) && ymd(second) === ymd(start) ? null : ymd(second) === ymd(start) ? `.claude/reports/NIGHT-${ymd(second)}-${hm(second).replace(':', '')}.md` : `.claude/reports/NIGHT-${ymd(second)}.md`;
   if (want) { assert.deepEqual(r.saved, { path: want, wrote: true }); assert.equal(fs.readFileSync(file, 'utf8'), body); }
   assert.equal(nightReport(root).saved, null, 'reading the report saves nothing');
-  // 'over': only once the night is over (session start saves this way)
+});
+
+test('review 3: session start\'s save waits until the night is settled: the window gone, or 30 minutes past the stop time', () => {
+  // the stop time passed 10 minutes ago and the window is still open, closing its last task: not saved yet
+  const closing = project();
+  launch(closing, { startAgo: 3600, stopIn: -600 }); fs.writeFileSync(state(closing, 'overnight.lock'), 'pid=1\n');
+  let r = nightReport(closing, { save: 'over' });
+  assert.deepEqual([r.over, r.settled, r.saved], [true, false, null]);
+  assert.ok(!fs.existsSync(path.join(closing, '.claude', 'reports')), 'nothing was saved while the window may still work');
+  assert.match(sessionStart(closing), /The last night \(launched [^\n]*\n(?:[^\n]*\n)*?Full report: node \.claude\/tools\/registry\.mjs night\n/, 'shown, without "(saved: …)"');
+  // the window closes: its lock is released, and the report is saved with what the night did last
+  reg(closing, ['status', 'T-1', '🔧 BUILT sha abc1234'], { night: true });
+  fs.rmSync(state(closing, 'overnight.lock'));
+  r = nightReport(closing, { save: 'over' });
+  assert.deepEqual([r.settled, r.saved.wrote], [true, true]);
+  assert.match(fs.readFileSync(path.join(closing, r.saved.path), 'utf8'), /T-1 {2}not finished: built at abc1234, not checked/);
+  // a window left open all morning: saved once 30 minutes have passed since the stop time
+  const open = project();
+  launch(open, { startAgo: 3 * 3600, stopIn: -31 * 60 }); fs.writeFileSync(state(open, 'overnight.lock'), 'pid=1\n');
+  assert.equal(nightReport(open, { save: 'over' }).saved.wrote, true);
+  // before the stop time, with the window open: never
   const live = project();
   launch(live); fs.writeFileSync(state(live, 'overnight.lock'), 'pid=1\n');
-  assert.equal(nightReport(live, { save: 'over' }).saved, null);
-  fs.rmSync(state(live, 'overnight.lock'));
-  assert.equal(nightReport(live, { save: 'over' }).saved.wrote, true);
+  assert.deepEqual([nightReport(live, { save: 'over' }).settled, nightReport(live, { save: 'over' }).saved], [false, null]);
+});
+
+// ---------------------------------------------------------------- review fixes
+test('review 1: an ID typed with leading zeros is the same task as its row and its plan line', () => {
+  const root = project(['| T-007 | seven | ⬜ OPEN |', '| T-8 | eight | ⬜ OPEN |']);
+  const start = launch(root, { bucket: ['- T-007: seven', '- T-08: eight'] });
+  assert.equal(reg(root, ['status', 'T-007', '🔧 BUILT sha abc1234'], { night: true }).code, 0);
+  assert.equal(reg(root, ['status', 'T-08', '🔧 BUILT sha def5678'], { night: true }).code, 0);
+  assert.deepEqual(journalOf(root, start).map((l) => l.id), ['T-7', 'T-8'], 'journalled in the one spelling');
+  // a line an earlier version wrote, with the ID as typed
+  fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify({ t: now(), k: 'reg', id: 'T-0008', cmd: 'status', exit: 0, text: '🔎 VERIFYING', last: 'OK T-0008' }) + '\n');
+  const r = nightReport(root);
+  assert.deepEqual(r.planned, ['T-7', 'T-8']);
+  assert.deepEqual(r.unfinished.map((x) => [x.id, x.line]), [['T-7', 'not finished: built at abc1234, not checked'], ['T-8', 'not finished: built at def5678, not checked']]);
+  assert.deepEqual(r.never, []); assert.doesNotMatch(r.text, /no row in the task registry|not in the plan/);
+});
+
+test('review 2: `next T` and `list` touch no task; a mint is journalled under the ID it made', () => {
+  const root = project();
+  const start = launch(root);
+  assert.equal(reg(root, ['next', 'T'], { night: true }).last, 'OK T-9');
+  reg(root, ['list', 'T'], { night: true });
+  assert.deepEqual(journalOf(root, start), [], 'the next free ID is not a task anyone worked on');
+  assert.equal(reg(root, ['mint', 'T', '--title', 'found on the way'], { night: true }).last, 'OK T-9');
+  assert.equal(reg(root, ['next', 'T'], { night: true }).last, 'OK T-10');
+  assert.deepEqual(journalOf(root, start).map((l) => [l.id, l.cmd]), [['T-9', 'mint']]);
+  // lines an earlier version wrote for `next` are read as reads
+  fs.appendFileSync(state(root, 'night', `${start}.jsonl`), [{ t: now(), k: 'reg', id: 'T-9', cmd: 'next', exit: 0, last: 'OK T-9' }, { t: now(), k: 'reg', id: 'T-10', cmd: 'next', exit: 0, last: 'OK T-10' }].map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const r = nightReport(root);
+  assert.deepEqual(r.minted, [{ id: 'T-9', line: '' }]);
+  assert.deepEqual(r.unfinished, []); assert.doesNotMatch(r.text, /T-10/);
+});
+
+test('review 4: "everything planned is done" is asked of each planned task, not of a count', () => {
+  // two tasks closed this night that the plan does not name, and the one planned task never reached: still quiet
+  const root = project(['| T-1 | one | ⬜ OPEN |', '| T-2 | two | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-3 | three | ✅ VERIFIED verifier PASS sha def5678 |']);
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
+  backdate(root, start, ['T-2', 'T-3'].map((id) => ({ t: start + 600, k: 'reg', id, cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: `OK ${id}` })));
+  const r = nightReport(root);
+  assert.deepEqual([r.done.length, r.never.map((x) => x.id)], [2, ['T-1']]);
+  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 7 h 50 min before the stop time: the window probably stopped\./);
+  // every planned task closed, one of them before the night began: nothing is left, so no such note
+  const done = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ✅ VERIFIED verifier PASS sha def5678 |']);
+  const s2 = launch(done, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
+  backdate(done, s2, [{ t: s2 + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: 'OK T-1' }]);
+  assert.deepEqual(nightReport(done).notes, []);
+});
+
+test('review 5: a planned task verified before the night is listed apart and is not counted as done', () => {
+  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |']);
+  launch(root, { bucket: ['- T-1', '- T-2'] });
+  reg(root, ['append', 'T-1', '--text', 'a note from the night'], { night: true });
+  const r = nightReport(root);
+  assert.deepEqual([r.done, r.already], [[], [{ id: 'T-1', line: '' }]]);
+  assert.match(r.text, /planned\nALREADY VERIFIED BEFORE THE NIGHT \(1\)\n {2}T-1\nNEVER REACHED \(1\)\n {2}T-2\n/); assert.doesNotMatch(r.text, /DONE/);
+  assert.match(r.brief[0], /: 0 done \(1 more verified before it\) · 0 parked · /);
+});
+
+test('review 6: a ledger that is missing or cannot be read is said, with a path inside the project only', () => {
+  const root = project();
+  launch(root);
+  fs.rmSync(path.join(root, 'PM', 'overnight', 'OVERNIGHT-LEDGER.md'));
+  let r = nightReport(root);
+  assert.ok(r.notes.includes('The ledger (PM/overnight/OVERNIGHT-LEDGER.md) does not exist, so no FLAGGED line of the night can be shown.'), r.text);
+  fs.mkdirSync(path.join(root, 'PM', 'overnight', 'OVERNIGHT-LEDGER.md')); // there, but not a file that can be read
+  r = nightReport(root);
+  assert.ok(r.notes.includes("The ledger (PM/overnight/OVERNIGHT-LEDGER.md) could not be read, so the night's FLAGGED lines are not shown."), r.text);
+  // a ledger and a plan outside the project: named by file name, never by an absolute path
+  const out = project();
+  launch(out);
+  const limits = JSON.parse(fs.readFileSync(state(out, 'overnight-limits.json'), 'utf8'));
+  fs.writeFileSync(state(out, 'overnight-limits.json'), JSON.stringify({ ...limits, plan: path.join(TMP, 'elsewhere', 'PLAN.md'), ledger: path.join(TMP, 'elsewhere', 'LEDGER.md') }));
+  r = nightReport(out);
+  assert.match(r.text, /The plan \(PLAN\.md\) could not be read/); assert.match(r.text, /The ledger \(LEDGER\.md\) does not exist/);
+  assert.ok(!r.text.includes(TMP) && !r.text.includes('..'), r.text);
+});
+
+test('review 7: a journal of 200,000 lines is read without an error', () => {
+  const root = project();
+  const start = launch(root, { startAgo: 3600 });
+  fs.mkdirSync(state(root, 'night'), { recursive: true });
+  const line = (i) => JSON.stringify({ t: start + (i % 3000), k: 'guard', tool: 'Bash', what: 'x', why: 'y' });
+  fs.writeFileSync(state(root, 'night', `${start}.jsonl`), Array.from({ length: 200000 }, (_, i) => line(i)).join('\n') + '\n');
+  const r = nightReport(root);
+  assert.equal(r.guard.length, 200000); assert.equal(r.lastActivity, start + 2999);
+  assert.match(r.text, /THE GUARD REFUSED 200000 COMMANDS\n/);
+});
+
+test('review 8: only the project\'s own path is shortened; a folder whose name merely starts the same is left as it is', () => {
+  const root = project();
+  const start = launch(root);
+  const home = os.homedir();
+  const tidied = (what) => { nightJournal(root, { k: 'guard', tool: 'Bash', what, why: `${root}/src/a.js is refused` }); return journalOf(root, start).at(-1); };
+  assert.equal(tidied(`cp ${root}/a.txt ${root}-backup/a.txt`).what, `cp a.txt ${root}-backup/a.txt`);
+  assert.equal(tidied(`ls ${root} && ls "${root}/"`).what, 'ls . && ls "./"');
+  assert.equal(tidied(`cat ${root}.old`).what, `cat ${root}.old`);
+  assert.equal(tidied(`cat ${home}/.npmrc ${home}-old/x`).what, `cat ~/.npmrc ${home}-old/x`);
+  assert.equal(tidied('ls').why, 'src/a.js is refused');
+});
+
+test('review 9: a night with no stop time on record gets its own wording when it goes quiet', () => {
+  const root = project();
+  const start = launch(root, { startAgo: 3 * 3600 });
+  fs.writeFileSync(state(root, 'overnight-limits.json'), JSON.stringify({ launchCap: 5, startEpoch: start, plan: path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md') }));
+  backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }]);
+  const r = nightReport(root);
+  assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned$/);
+  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record: the window may have stopped\. Look at /);
+  assert.doesNotMatch(r.text, /stop time still ahead/);
 });
 
 // ---------------------------------------------------------------- the hooks that write

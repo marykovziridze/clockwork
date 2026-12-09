@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DEFAULTS, ID_TOKEN_RE, say } from './defs.mjs';
-import { exists, offloadState, real, sha } from './helpers.mjs';
+import { exists, keyOf, offloadState, real, sha } from './helpers.mjs';
 import { archiveOf, loadConfig } from './config.mjs';
 import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
 
@@ -59,6 +59,7 @@ export function nightMark(root, cwd = '') {
 // for appending, so lines never mix. Long fields are cut to fit, and key-shaped strings are masked, because a refused
 // command is copied into the report. Never throws; false = not written (no night, or the disk refused).
 const MAX_LINE = 500;
+const SAVE_GRACE = 30 * 60;
 const KEYISH = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|((?:authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)?\s*|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?\s*[=: ]\s*["']?))[^\s"'&]{6,}/gi;
 const cut = (s, n) => { const c = [...String(s ?? '').replace(/\s+/g, ' ').trim()]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : c.join(''); };
 function whatOf(root, tool, input) {
@@ -79,7 +80,10 @@ export function nightJournal(root, e) {
     if (Number.isInteger(e.exit)) line.exit = e.exit;
     const what = e.what ?? (e.tool ? whatOf(root, e.tool, e.input) : '');
     // the project's own path and the home folder are left out: a line is copied into a report that may be committed
-    const tidy = (v) => [[root + path.sep, ''], [real(root) + path.sep, ''], [root, '.'], [real(root), '.'], [os.homedir(), '~']].reduce((x, [from, to]) => (from.length > 1 ? x.split(from).join(to) : x), String(v)).replace(KEYISH, (m, lead) => `${lead || ''}<hidden>`);
+    // (only as a whole path: /x/app inside /x/app-backup is another folder and is left alone)
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sep = esc(path.sep);
+    const strip = (x, dir, to) => (dir.length > 1 ? x.replace(new RegExp(`${esc(dir)}(?:${sep}(?=[^\\s"'])|(?![\\w.~-]))`, 'g'), (m) => (to === '.' && m.endsWith(path.sep) ? '' : m.endsWith(path.sep) ? to + path.sep : to)) : x);
+    const tidy = (v) => [[root, '.'], [real(root), '.'], [os.homedir(), '~']].reduce((x, [dir, to]) => strip(x, dir, to), String(v)).replace(KEYISH, (m, lead) => `${lead || ''}<hidden>`);
     for (const [k, v, n] of [['what', what, 200], ['why', e.why, 200], ['text', e.text, 200], ['last', e.last, 120]]) if (v) line[k] = cut(tidy(v), n);
     let text = JSON.stringify(line);
     while (Buffer.byteLength(text) > MAX_LINE) {
@@ -94,12 +98,18 @@ export function nightJournal(root, e) {
     return true;
   } catch { return false; }
 }
-const READS = new Set(['show']);
+// Commands that only read (they never make a task "reached"), and the ones that act on the task row they name.
+// `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
+const READS = new Set(['show', 'next', 'list']);
+const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe']);
+// One spelling per ID, the one rows and the plan use: T-007 and T-07 are T-7.
+const idKey = (id) => { const m = /^([A-Z]+)-(\d+)$/.exec(String(id || '')); return m ? keyOf(m[1], m[2]) : ''; };
 const taskPrefix = (cfg, prefix) => !!cfg?.idPrefixes?.T && (prefix === 'T' || cfg.idPrefixes[prefix] === cfg.idPrefixes.T);
-// Called by the command line after every command: overnight, a command that names a task row leaves a journal line.
+// Called by the command line after every command: overnight, a command that acts on a task row (or mints one) leaves
+// a journal line.
 export function journalCommand(ctx, a, out) {
   if (process.env.OVERNIGHT !== '1' || !ctx.root || !ctx.cfg) return;
-  const id = [a._[1], typeof out.result === 'string' ? out.result : ''].find((x) => /^[A-Z]+-\d+$/.test(x || ''));
+  const id = idKey(ON_A_ROW.has(a._[0]) ? a._[1] : a._[0] === 'mint' && typeof out.result === 'string' ? out.result : '');
   if (!id || !taskPrefix(ctx.cfg, id.split('-')[0])) return;
   nightJournal(ctx.root, { k: 'reg', id, cmd: a._[0], exit: out.exit, why: out.code, text: a._[0] === 'append' ? a.text ?? a._.slice(2).join(' ') : a._[2], last: out.last });
 }
@@ -110,6 +120,8 @@ const ymd = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${
 const hm = (s) => { const d = new Date(s * 1000); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const span = (secs) => { const m = Math.max(0, Math.round(secs / 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
 const many = (n, one, more = `${one}S`) => `${n} ${n === 1 ? one : more}`;
+// A path for the report: relative inside the project, only the file's name outside it (never an absolute path).
+const relOf = (root, f) => { const r = path.relative(root, f); return r && !r.startsWith('..') && !path.isAbsolute(r) ? r : path.basename(f); };
 const localText = (f) => { try { return offloadState(f) === 'local' ? fs.readFileSync(f, 'utf8') : null; } catch { return null; } };
 function readJournal(root, start) {
   const out = { lines: [], bad: 0 };
@@ -123,7 +135,7 @@ function readJournal(root, start) {
 function planOf(root, cfg, l) {
   const file = l.plan ? path.resolve(root, l.plan) : path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md');
   const text = localText(file);
-  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${path.relative(root, file) || file}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
+  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
   const lines = text.split(/\r?\n/), from = lines.findIndex((x) => /^##\s+Bucket 1\b/i.test(x));
   const ids = [];
   for (let i = from + 1; from >= 0 && i < lines.length && !/^##\s/.test(lines[i]); i++) for (const m of lines[i].matchAll(ID_TOKEN_RE)) if (taskPrefix(cfg, m[1]) && !ids.includes(`${m[1]}-${Number(m[2])}`)) ids.push(`${m[1]}-${Number(m[2])}`);
@@ -132,8 +144,9 @@ function planOf(root, cfg, l) {
 }
 // The ledger's FLAGGED lines of this night: `| <date HH:MM> | <ID> | <result> | retries <n> |` with FLAGGED in the result.
 function flaggedOf(root, ledger, start) {
-  const out = { lines: [], undated: 0 };
-  const text = localText(path.resolve(root, ledger || 'PM/overnight/OVERNIGHT-LEDGER.md'));
+  const out = { lines: [], undated: 0, note: '' };
+  const file = path.resolve(root, ledger || 'PM/overnight/OVERNIGHT-LEDGER.md'), text = localText(file);
+  if (text === null) out.note = offloadState(file) === 'missing' ? `The ledger (${relOf(root, file)}) does not exist, so no FLAGGED line of the night can be shown.` : `The ledger (${relOf(root, file)}) could not be read, so the night's FLAGGED lines are not shown.`;
   for (const row of (text || '').split(/\r?\n/)) {
     const c = row.startsWith('|') ? cellsOf(row).map((x) => x.text.trim()) : [];
     if (c.length < 3 || !/\bFLAGGED\b/.test(c[2])) continue;
@@ -155,14 +168,15 @@ function rowsOf(root, cfg) {
 // of failed checks, no stored question), so the state is read from the task's ROW as it is now, plus what the journal
 // saw this night. A row closed or parked this night is told from one closed or parked before it by the journal's own
 // `status` lines. When the tool keeps a state file per task, this function is the one place that reads it instead.
-// ev: this task's journal lines. Returns { state: 'done' | 'parked' | 'unfinished' | 'never' | 'minted', line }.
+// ev: this task's journal lines. Returns { state: 'done' | 'already' (✅ VERIFIED before the night: not this night's
+// work, so not counted as done) | 'parked' | 'unfinished' | 'never' | 'minted', line }.
 function taskState(row, ev) {
   const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), last = writes.at(-1);
   const cls = row === undefined ? 'missing' : classify(row), word = cls === 'missing' ? 'no row in the task registry' : `row is ${cls}`;
   const set = (mark) => ok.some((e) => e.cmd === 'status' && String(e.text || '').startsWith(mark));
   const shaAt = /\bsha ([0-9a-f]{7,40})\b/i.exec(row || '')?.[1], at = shaAt ? ` at ${shaAt}` : '';
   const verdict = /((?:[\w.~-]+\/)*reports\/[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md)/i.exec(row || '')?.[1];
-  if (cls === 'VERIFIED') return { state: 'done', line: set('✅') ? `verified${at}${verdict ? ` · ${verdict}` : ''}` : 'already ✅ VERIFIED before this night' };
+  if (cls === 'VERIFIED') return set('✅') ? { state: 'done', line: `verified${at}${verdict ? ` · ${verdict}` : ''}` } : { state: 'already', line: '' };
   if (!writes.length) return { state: 'never', line: cls === 'OPEN' ? '' : `no record this night · ${word}` };
   if (ok.length && /verifier PASS/i.test(row || '') && /look\b.{0,12}\bowed/i.test(row)) return { state: 'done', line: 'passed the check · your look still owed' };
   // the question is the text the row was parked with this night (a row keeps its older status text after it)
@@ -181,9 +195,10 @@ function taskState(row, ev) {
 // The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
 // read (the plan, the ledger, the task registry, a journal line) becomes a note in the report, not an error.
 //   exists false: no launch on record. Otherwise: start, stop, date, over (the stop time has passed or the window is
-//   gone), lastActivity, planned (IDs, or null), done/parked/unfinished/never/minted ([{ id, line }]), flagged, guard,
+//   gone), settled, lastActivity, planned (IDs, or null), done/already/parked/unfinished/never/minted ([{ id, line }]), flagged, guard,
 //   denied, notes, text (what `registry.mjs night` prints), brief (the lines a day session's start shows), saved.
-// opts.save: true writes <registryDir>/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is over.
+// opts.save: true writes <registryDir>/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is
+// settled (a saved report is never replaced, so one saved while the window still works would stay stale).
 export function nightReport(root, opts = {}) {
   const l = launchOf(root);
   if (!l) return { exists: false, text: 'No night on record here: overnight.sh has not launched one (or an older Clockwork did, which wrote no start time).' };
@@ -194,8 +209,8 @@ export function nightReport(root, opts = {}) {
   let rows = new Map();
   try { rows = rowsOf(root, cfg); } catch (e) { notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
   const byId = new Map();
-  for (const e of journal.lines) if (e.k === 'reg' && e.id) byId.set(e.id, [...(byId.get(e.id) || []), e]);
-  const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], parked: [], unfinished: [], never: [], minted: [], notes };
+  for (const e of journal.lines) { const id = e.k === 'reg' ? idKey(e.id) : ''; if (id) byId.set(id, [...(byId.get(id) || []), e]); }
+  const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], already: [], parked: [], unfinished: [], never: [], minted: [], notes };
   const ids = [...(plan.ids || []), ...[...byId.keys()].filter((id) => !(plan.ids || []).includes(id))];
   for (const id of ids) {
     const ev = byId.get(id) || [], inPlan = (plan.ids || []).includes(id);
@@ -207,16 +222,24 @@ export function nightReport(root, opts = {}) {
   r.guard = journal.lines.filter((e) => e.k === 'guard');
   r.denied = journal.lines.filter((e) => e.k === 'denied');
   let tick = 0; try { tick = fs.statSync(path.join(nightDir(root), 'tick')).mtimeMs / 1000; } catch { /* no call was marked */ }
-  r.lastActivity = Math.max(journal.lines.length ? Math.max(...journal.lines.map((e) => e.t)) : 0, tick >= l.start ? tick : 0) || null;
-  r.over = (l.stop > 0 && now >= l.stop) || !exists(path.join(stateDir(root), 'overnight.lock'));
+  r.lastActivity = journal.lines.reduce((m, e) => (e.t > m ? e.t : m), tick >= l.start ? tick : 0) || null;
+  // over: the stop time has passed or the window is gone. settled: nothing more will change, so the report may be
+  // saved for good: the window is gone (its lock is released), or SAVE_GRACE has passed since the stop time (a window
+  // still closing tasks at the stop time keeps its lock).
+  const locked = exists(path.join(stateDir(root), 'overnight.lock'));
+  r.over = (l.stop > 0 && now >= l.stop) || !locked;
+  r.settled = !locked || (l.stop > 0 && now >= l.stop + SAVE_GRACE);
   const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
-  const allDone = !!plan.ids?.length && r.done.length >= plan.ids.length && !r.unfinished.length && !r.parked.length;
+  // nothing planned is left: every planned task was closed this night, or was closed before it began
+  const closed = new Set([...r.done, ...r.already].map((x) => x.id));
+  const allDone = !!plan.ids?.length && plan.ids.every((id) => closed.has(id));
   if (plan.note) notes.unshift(plan.note);
   if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working. ${plan.ids?.length ? 'Every planned task is listed under never reached. ' : ''}Look at ${log}.`);
   else if (end - r.lastActivity > 30 * 60 && !allDone) {
-    notes.unshift(`${now >= l.stop && l.stop ? `Last activity ${hm(r.lastActivity)}, ${span(l.stop - r.lastActivity)} before the stop time: the window probably stopped.` : `Last activity ${hm(r.lastActivity)}, ${span(now - r.lastActivity)} ago, with the stop time still ahead: the window may have stopped.`}`
+    notes.unshift(`${now >= l.stop && l.stop ? `Last activity ${hm(r.lastActivity)}, ${span(l.stop - r.lastActivity)} before the stop time: the window probably stopped.` : `Last activity ${hm(r.lastActivity)}, ${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}: the window may have stopped.`}`
       + `${journal.lines.at(-1)?.k === 'denied' ? ' Its last recorded events are refusals by Claude Code: it was probably waiting at a prompt.' : ''} Look at ${log}.`);
   }
+  if (flag.note) notes.push(flag.note);
   if (journal.bad) notes.push(`${many(journal.bad, 'journal line', 'journal lines')} could not be read and ${journal.bad === 1 ? 'is' : 'are'} left out.`);
   if (flag.undated) notes.push(`${many(flag.undated, 'FLAGGED ledger line has', 'FLAGGED ledger lines have')} no readable time and ${flag.undated === 1 ? 'is' : 'are'} not shown: see the ledger.`);
   const head = `Night ${r.date} ${hm(l.start)} → ${l.stop ? hm(l.stop) : 'no stop time'}${r.over ? '' : ' (still running)'}${r.lastActivity ? ` · last activity ${hm(r.lastActivity)}` : ''} · ${plan.ids ? `${plan.ids.length} planned` : 'plan not read'}`;
@@ -228,6 +251,7 @@ export function nightReport(root, opts = {}) {
   };
   const refused = (withTool) => (e) => `  ${hm(e.t)}  ${withTool || (e.tool && e.tool !== 'Bash') ? `${e.tool || 'tool'}: ` : ''}${cut(e.what, 90)}${e.why ? ` — ${cut(String(e.why).replace(/^Blocked(?: during an overnight run)?:\s*/, ''), 110)}` : ''}`;
   section(`DONE (${r.done.length})`, r.done);
+  section(`ALREADY VERIFIED BEFORE THE NIGHT (${r.already.length})`, r.already);
   section(`PARKED — needs your answer (${r.parked.length})`, r.parked);
   section(`FAILED OR NOT FINISHED (${r.unfinished.length})`, r.unfinished);
   section(`NEVER REACHED (${r.never.length})`, r.never);
@@ -238,10 +262,10 @@ export function nightReport(root, opts = {}) {
   out.push('Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
-  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
+  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done${r.already.length ? ` (${r.already.length} more verified before it)` : ''} · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
     ...notes.slice(0, 2), ...r.parked.slice(0, 8).map((x) => `PARKED ${x.id}: ${x.line}`)];
   r.saved = null;
-  if (opts.save === true || (opts.save === 'over' && r.over)) { try { r.saved = saveNight(root, cfg, r); } catch (e) { r.saveError = e.message; } }
+  if (opts.save === true || (opts.save === 'over' && r.settled)) { try { r.saved = saveNight(root, cfg, r); } catch (e) { r.saveError = e.message; } }
   r.brief.push(`Full report: node .claude/tools/registry.mjs night${r.saved ? ` (saved: ${r.saved.path})` : ''}`);
   return r;
 }
