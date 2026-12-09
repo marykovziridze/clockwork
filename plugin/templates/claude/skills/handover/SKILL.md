@@ -21,8 +21,7 @@ Commit finished work now, by explicit path (a work-in-progress commit is fine). 
 
 ## 2. Registry rows first
 The handover points at IDs; it does not restate them.
-- Each task you touched: `node .claude/tools/registry.mjs status T-<n> "<marker> <one evidence line>" --attempt <a>` or `append T-<n> --text "…" --attempt <a>` (<a>: the row's `[attempt a]`; overnight a write without it is refused).
-- Rows whose status says `needs the user:` (parked after failed checks) go under "Waiting on the user", each with its question.
+- Each task you touched: `node .claude/tools/registry.mjs status T-<n> "<marker> <one evidence line>"` or `append T-<n> --text "…"`.
 - New findings, owed follow-ups and out-of-scope defects: mint rows now (`mint T`, `mint C`, `mint A`; solo mode has no C).
 - Verified client-facing work: a `Q` row in APPROVAL-QUEUE (solo mode: none).
 - Run `node .claude/tools/registry.mjs check`; fix what it reports.

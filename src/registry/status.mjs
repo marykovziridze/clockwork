@@ -7,16 +7,13 @@ import { regPath } from './config.mjs';
 import { classify } from './parse.mjs';
 import { normStatus, parseId } from './shared.mjs';
 import { editStatus } from './mint.mjs';
-import { attemptCheck, judgeTaskMove } from './moves.mjs';
+import { judgeTaskMove } from './moves.mjs';
 
 export function cmdAppend(ctx, a) {
   // `append T-3 "…"` without --text: sessions write it that way often enough that refusing only costs a retry.
   const text = a.text ?? a._.slice(2).join(' ');
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
-  return editStatus(ctx, a, (s) => {
-    if (isTaskRow(ctx, a)) attemptCheck(a, a._[1], s);
-    return `${s} · ${cellText(text)}`;
-  });
+  return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
 }
 // The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
 export function isTaskFile(ctx, f) {

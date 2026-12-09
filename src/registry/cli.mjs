@@ -34,7 +34,7 @@ import { loadConfig, resolveRoot } from './config.mjs';
 import { releaseLock } from './storage.mjs';
 import { cmdMint, cmdNext } from './mint.mjs';
 import { cmdCompact } from './compact.mjs';
-import { cmdMoves, cmdStart } from './moves.mjs';
+import { cmdMoves } from './moves.mjs';
 import { cmdAppend, cmdStatus } from './status.mjs';
 import { cmdDedupe } from './dedupe.mjs';
 import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
@@ -93,7 +93,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  start: cmdStart, moves: cmdMoves };
+  moves: cmdMoves };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {

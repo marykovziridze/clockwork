@@ -1,5 +1,5 @@
-// Task status moves, attempts, the failed-attempt stop and the --json / exit-code contract of registry.mjs
-// (decision 2026-12-09). Offline; fixtures in os.tmpdir(). Every test here fails on 2.6.0, where any move was free.
+// Task status moves and the --json / exit-code contract of registry.mjs (decision 2026-12-09). Offline; fixtures in
+// os.tmpdir(). Most tests here fail on 2.6.0, where any move was free; the others guard what must not change.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -62,91 +62,11 @@ test('rows of other registries and rows without a marker are not judged', () => 
   assert.equal(run(root, ['status', 'T-1', '🔧 BUILT']).code, 0, 'a status without a marker');
 });
 
-test('start begins attempt n from OPEN only, and prints the next step', () => {
-  const root = project(['| T-1 | a | ⬜ OPEN |', '| T-2 | b | 🔧 BUILT |']);
-  const r = run(root, ['start', 'T-1']);
-  assert.equal(r.code, 0, r.out); assert.equal(r.last, 'OK T-1');
-  assert.match(r.next, /--attempt 1/);
-  assert.match(rowOf(root, 'T-1'), /\[attempt 1\]/);
-  assert.equal(run(root, ['status', 'T-1', '🔧 BUILT', '--attempt', '1']).code, 0);
-  assert.match(run(root, ['start', 'T-2']).last, /^ERR T-2 is BUILT: an attempt starts from ⬜ OPEN/);
-});
-
-test('a write that names an older attempt is refused and writes nothing', () => {
-  const root = project(['| T-1 | a | ⬜ OPEN · [attempt 2] |']);
-  const before = sha(tasks(root));
-  for (const args of [['status', 'T-1', '🔧 BUILT', '--attempt', '1'], ['append', 'T-1', '--text', 'late note', '--attempt', '1']]) {
-    const r = run(root, args);
-    assert.equal(r.code, 1, r.out); assert.match(r.last, /is at attempt 2; this write names attempt 1/);
-  }
-  assert.equal(sha(tasks(root)), before);
-  assert.equal(run(root, ['status', 'T-1', '🔧 BUILT', '--attempt', '2']).code, 0);
-});
-
-test('two failed checks (--failed) park the task for the user (exit 3); a plain reopen is not counted; the limit comes from clockwork.json', () => {
-  const root = project(['| T-1 | a | 🔎 VERIFYING · [attempt 1] |']);
-  const first = run(root, ['status', 'T-1', '⬜ OPEN verifier BLOCK: header wraps on mobile', '--failed']);
-  assert.equal(first.code, 0, first.out); assert.match(rowOf(root, 'T-1'), /\[failed 1\]/);
-  assert.match(first.next, /registry\.mjs start T-1/);
-  assert.equal(run(root, ['start', 'T-1']).code, 0);
-  assert.equal(run(root, ['status', 'T-1', '🔧 BUILT']).code, 0);
-  assert.equal(run(root, ['status', 'T-1', '⬜ OPEN the user widened the scope']).code, 0, 'a reopen for rework is not a failed check');
-  assert.match(rowOf(root, 'T-1'), /\[failed 1\]/);
-  assert.equal(run(root, ['start', 'T-1']).code, 0); assert.equal(run(root, ['status', 'T-1', '🔧 BUILT']).code, 0);
-  assert.equal(run(root, ['status', 'T-1', '🔎 VERIFYING']).code, 0);
-  const second = run(root, ['status', 'T-1', '🔧 BUILT verifier PARTIAL: mobile not measured', '--failed']);
-  assert.equal(second.code, 3, second.out); assert.equal(second.last, 'OK T-1');
-  assert.match(second.next, /ask the user about T-1: its verification failed 2 times/);
-  assert.match(rowOf(root, 'T-1'), /\| ⏸ PARKED needs the user: 2 failed attempts · .*\[failed 2\]/);
-  const three = project(['| T-1 | a | 🔎 VERIFYING · [failed 1] |'], { failedAttemptLimit: 3 });
-  assert.equal(run(three, ['status', 'T-1', '⬜ OPEN again', '--failed']).code, 0, 'a limit of 3 parks on the third');
-  assert.match(run(root, ['status', 'T-1', '⬜ OPEN x', '--failed']).last, /--failed records a verifier/, '--failed only from VERIFYING or BUILT');
-});
-
-test('a task parked for the user: running the same command again does not reopen it; their reason reopens it and the count starts again', () => {
-  const root = project(['| T-1 | a | ⏸ PARKED needs the user: 2 failed attempts · [attempt 2] · [failed 2] |']);
-  const again = run(root, ['status', 'T-1', '⬜ OPEN verifier BLOCK: 2 findings']);
-  assert.equal(again.code, 1, again.out); assert.match(again.last, /reopening it is their decision, so it needs --reason/);
-  assert.match(run(root, ['start', 'T-1']).last, /reopen it on their word first/);
-  const ok = run(root, ['status', 'T-1', '⬜ OPEN try a grid', '--reason', 'the user: use a grid instead']);
-  assert.equal(ok.code, 0, ok.out);
-  assert.match(rowOf(root, 'T-1'), /reopened by the user: the user: use a grid instead/); assert.match(rowOf(root, 'T-1'), /\[failed 0\]/);
-});
-
-test('overnight: no move outside the table; every write to a task names its attempt, which the refusal never prints; a parked task stays parked', () => {
-  const root = project(['| T-1 | done | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | b | ⬜ OPEN · [attempt 4] |', '| T-3 | c | ⏸ PARKED needs the user: 2 failed attempts · [failed 2] |']);
-  const off = run(root, ['status', 'T-1', '⬜ OPEN', '--reason', 'the agent thinks so'], { night: true });
-  assert.equal(off.code, 3, off.out); assert.match(off.last, /overnight no exception is made/);
-  for (const args of [['status', 'T-2', '🔧 BUILT'], ['status', 'T-2', '⬜ OPEN a note'], ['append', 'T-2', '--text', 'late']]) {
-    const r = run(root, args, { night: true });
-    assert.equal(r.code, 1, r.out); assert.match(r.last, /overnight, every write to task T-2 names the attempt from your brief/);
-    assert.doesNotMatch(r.last, /4/, 'the current attempt is not printed');
-  }
-  assert.equal(run(root, ['start', 'T-2'], { night: true }).code, 0);
-  assert.equal(run(root, ['status', 'T-2', '🔧 BUILT', '--attempt', '5'], { night: true }).code, 0);
-  assert.equal(run(root, ['start', 'T-3'], { night: true }).code, 3);
-  assert.equal(run(root, ['status', 'T-3', '⬜ OPEN', '--attempt', '0', '--reason', 'x'], { night: true }).code, 3);
-});
-
-test('a task shipped without a pass can still be verified; compact keeps the attempt and failure counts', () => {
-  const root = project(['| T-1 | a | 🚀 LIVE-UNVERIFIED — the user: ship it |', '| T-2 | b | ⬜ OPEN · [attempt 3] · [failed 1] · note one · note two · note three |']);
-  assert.equal(run(root, ['status', 'T-1', '🔎 VERIFYING']).code, 0);
-  const c = run(root, ['compact', 'T-2', '--keep', '1']);
-  assert.equal(c.code, 0, c.out);
-  assert.match(rowOf(root, 'T-2'), /\[attempt 3\].*\[failed 1\]/);
-  assert.match(run(root, ['start', 'T-2']).next, /--attempt 4/, 'numbers are never reused');
-});
-
-test('build-slices hands each builder its attempt', () => {
-  const wf = fs.readFileSync(path.join(path.dirname(TOOL), '..', 'workflows', 'build-slices.js'), 'utf8');
-  assert.match(wf, /--attempt \$\{s\.attempt\}/);
-});
-
 test('--json: one JSON object as the last line, for success, refusal and needs-human', () => {
   const root = project(['| T-1 | a | ⬜ OPEN |', '| T-2 | done | ✅ VERIFIED verifier PASS sha abc1234 |']);
-  const ok = run(root, ['start', 'T-1', '--json']);
-  assert.deepEqual({ ...JSON.parse(ok.last), next: null }, { ok: true, command: 'start', result: 'T-1', next: null, exit: 0 });
-  assert.match(JSON.parse(ok.last).next, /--attempt 1/);
+  const ok = run(root, ['status', 'T-1', '🔧 BUILT', '--json']);
+  assert.deepEqual({ ...JSON.parse(ok.last), next: null }, { ok: true, command: 'status', result: 'T-1', next: null, exit: 0 });
+  assert.match(JSON.parse(ok.last).next, /fresh verifier/);
   assert.ok(!ok.out.includes('NEXT: '), 'the next step is in the JSON, not on its own line');
   const no = run(root, ['status', 'T-2', '⬜ OPEN', '--json']);
   assert.equal(no.code, 1); const j = JSON.parse(no.last);
@@ -171,5 +91,18 @@ test('a 2.6 task list with rows in all seven states still checks clean, and its 
   for (const [id, to] of [['T-1', '🔧 BUILT'], ['T-2', '🔎 VERIFYING'], ['T-5', '⬜ OPEN rollback'], ['T-6', '⬜ OPEN copy arrived']]) {
     const r = run(root, ['status', id, to]); assert.equal(r.code, 0, `${id} → ${to}: ${r.out}`);
   }
-  assert.doesNotMatch(fs.readFileSync(tasks(root), 'utf8'), /\[attempt|\[failed/, 'old rows gain no attempt or failure count by moving');
+});
+
+test('overnight: a move outside the table is refused with exit 3, even with a reason; allowed moves pass', () => {
+  const root = project(['| T-1 | done | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | b | ⬜ OPEN |']);
+  const off = run(root, ['status', 'T-1', '⬜ OPEN', '--reason', 'the agent thinks so'], { night: true });
+  assert.equal(off.code, 3, off.out); assert.match(off.last, /overnight no exception is made/);
+  assert.equal(run(root, ['status', 'T-2', '🔧 BUILT'], { night: true }).code, 0);
+  assert.equal(run(root, ['append', 'T-2', '--text', 'sha abc1234 build ok'], { night: true }).code, 0);
+});
+
+test('a task shipped without a pass can still go to a verifier', () => {
+  const root = project(['| T-1 | a | 🚀 LIVE-UNVERIFIED — the user: ship it |']);
+  const r = run(root, ['status', 'T-1', '🔎 VERIFYING']);
+  assert.equal(r.code, 0, r.out); assert.match(r.next, /when the verifier passes/);
 });
