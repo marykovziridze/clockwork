@@ -63,11 +63,23 @@ function readStdin(ms = 5000) {
     process.stdin.on('error', (e) => end(`read error: ${e.message}`));
   });
 }
+// Overnight only, for the morning report (registry.mjs night): every call sets the night's activity marks, and a
+// refusal adds one line to the night's journal. Best effort: a mark or a line that cannot be written changes neither
+// the answer nor what is printed.
+let nightCall = null;
+function nightSeen(input, root, cwd) {
+  try { if (process.env.OVERNIGHT !== '1' || !REG?.nightMark) return; nightCall = { root, input }; REG.nightMark(root, cwd); } catch { /* best effort */ }
+}
+function nightRefused(reason) {
+  try { if (nightCall) REG.nightJournal(nightCall.root, { k: 'guard', tool: nightCall.input.tool_name || 'Edit', input: nightCall.input.tool_input, why: reason, agent: nightCall.input.agent_type }); } catch { /* best effort */ }
+}
 const out = (obj) => {
   if (notes.length && !obj.systemMessage) obj.systemMessage = `clockwork guard-edit: ${notes.join('; ')}`;
+  if (obj.hookSpecificOutput?.permissionDecision === 'deny') nightRefused(obj.hookSpecificOutput.permissionDecisionReason);
   fs.writeSync(1, JSON.stringify(obj)); process.exit(0);
 };
 const deny = (reason) => {
+  nightRefused(reason);
   fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
   fs.writeSync(2, `${reason}\n`); process.exit(2);
 };
@@ -312,16 +324,17 @@ async function main() {
     if (typeof file !== 'string' || !file) return warn('the hook input named no file');
     targets = [{ file, added: input.tool_name === 'Write' }];
   }
+  const overnight = process.env.OVERNIGHT === '1';
+  // verify-g1 N16: a cwd that is not text is not used (path.join would throw: exit 1, neither allow nor deny).
+  const inCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || inCwd;
+  if (overnight) { let root = projectDir; try { root = clockworkRoot(projectDir) || projectDir; } catch { /* the folder as given */ } nightSeen(input, root, inCwd); }
   // Hard rule 8 (cross-check B-3, C-12): a verifier's verdict file closes a task (registry.mjs status), so inside a
   // subagent only the verifier writes one. The main session (no agent_id, with or without --agent) is not checked: it
   // copies the verifier's returned report, and AGENTS.md rule 8 says that part is text only.
   const agentType = subagentOf(input);
   const verdict = agentType && !isVerifierAgent(agentType) && targets.find((t) => isVerdictFile(t.file, input.cwd || process.cwd()));
   if (verdict) return deny(`Blocked: ${verdict.file} is a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Report what you did and stop; a fresh verifier checks it.`);
-  const overnight = process.env.OVERNIGHT === '1';
-  // verify-g1 N16: a cwd that is not text is not used (path.join would throw: exit 1, neither allow nor deny).
-  const inCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || inCwd;
   let registryDir = '.claude';
   let broken = null;
   try {

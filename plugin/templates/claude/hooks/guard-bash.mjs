@@ -2456,8 +2456,19 @@ function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? p
 // Codex (CLOCKWORK_HOST=codex) has no "ask": an "ask" makes its hook fail and the command runs unchecked
 // (docs learn.chatgpt.com/docs/hooks, PreToolUse). There every ask becomes a deny that sends the agent to the user.
 const CODEX = process.env.CLOCKWORK_HOST === 'codex';
+// Overnight only, for the morning report (registry.mjs night): every call sets the night's activity marks, and a
+// refusal adds one line to the night's journal. Best effort: a mark or a line that cannot be written changes neither
+// the answer nor what is printed.
+let nightCall = null;
+function nightSeen(input, dir, cwd) {
+  try { if (!REG?.nightMark) return; nightCall = { root: path.dirname(path.dirname(dir)), input }; REG.nightMark(nightCall.root, cwd); } catch { /* best effort */ }
+}
+function nightRefused(reason) {
+  try { if (nightCall) REG.nightJournal(nightCall.root, { k: 'guard', tool: nightCall.input.tool_name || 'Bash', input: nightCall.input.tool_input, why: reason, agent: nightCall.input.agent_type }); } catch { /* best effort */ }
+}
 function emit(kind, reason, warnings = []) {
   if (CODEX && kind === 'ask') { kind = 'deny'; reason = `Codex cannot pause for the user's OK, so Clockwork blocked this. Ask the user in chat; go ahead only on their explicit yes, by the route they choose. ${reason}`; }
+  nightRefused(reason);
   const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: kind, permissionDecisionReason: reason } };
   if (warnings.length) out.systemMessage = `clockwork guard-bash: ${warnings.join('; ')}`;
   write(1, JSON.stringify(out));
@@ -2525,6 +2536,7 @@ export function launchCost(input) {
 function overnightLaunch(input) {
   if (process.env.OVERNIGHT !== '1') process.exit(0);
   const dir = stateDir(input.cwd || process.cwd());
+  nightSeen(input, dir, input.cwd || process.cwd());
   if (nightStopped(dir)) emit('deny', R.stoppedLaunch());
   let cap;
   try { cap = JSON.parse(fs.readFileSync(path.join(dir, 'overnight-limits.json'), 'utf8')).launchCap; } catch { cap = undefined; }
@@ -2589,7 +2601,7 @@ async function main() {
     overnight: process.env.OVERNIGHT === '1',
     powershell,
   };
-  if (ctx.overnight) { ctx.stateDir = stateDir(cwd); ctx.stopped = nightStopped(ctx.stateDir); }
+  if (ctx.overnight) { ctx.stateDir = stateDir(cwd); ctx.stopped = nightStopped(ctx.stateDir); nightSeen(input, ctx.stateDir, cwd); }
   // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
   let cfg;
   try { cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
