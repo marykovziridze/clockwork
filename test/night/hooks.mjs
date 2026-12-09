@@ -53,7 +53,7 @@ export function matcherFits(matcher, value) {
 // What a hook group is matched against, per event (hooks reference). Stop and UserPromptSubmit have no matcher.
 export function matchValue(input) {
   switch (input.hook_event_name) {
-    case 'PreToolUse': case 'PostToolUse': return input.tool_name;
+    case 'PreToolUse': case 'PostToolUse': case 'PermissionDenied': return input.tool_name;
     case 'SessionStart': return input.source;
     case 'SessionEnd': return input.reason;
     case 'SubagentStart': case 'SubagentStop': return input.agent_type;

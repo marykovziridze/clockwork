@@ -13,13 +13,14 @@ follows a script instead of a model. Test code only; nothing here is installed i
 | `fixtures/*.jsonl` | recordings of real Claude Code sessions, scrubbed |
 | `recorder.mjs`, `scrub.mjs` | how the recordings were made |
 | `../night-a.test.mjs` | the recordings, the hook runner, the fake's input shapes |
-| `../night-b.test.mjs`, `../night-c.test.mjs` | the nights |
+| `../night-b.test.mjs`, `../night-c.test.mjs` | the nights; each ends with its morning report (`registry.mjs night`) checked |
 
 ## What it proves, and what it does not
 
 It proves that the tool, the hooks and the launcher behave right over a whole night when the session does what the
 skills say, and that a session doing the wrong thing is refused. It does not prove that a model follows the skill
-text. Not emulated: auto mode's own classifier and its pause after 3 blocked actions in a row, the usage limit, the
+text. Not emulated: auto mode's own classifier (a script names the call auto mode refuses, see below) and its pause
+after 3 blocked actions in a row, the usage limit, the
 `Workflow` tool, `.worktreeinclude` copies into a new worktree, and Claude Code's own removal of an agent's worktree
 (here every worktree stays, so a test cannot say anything about cleanup).
 
@@ -34,6 +35,15 @@ on without a prompt (the night's `/goal` not being met); that step was not recor
 **Session variables.** SessionStart hooks get `CLAUDE_ENV_FILE`, and what they export there reaches every Bash call
 (the kit's session-start writes `CLOCKWORK_TOOLS`). The raw recordings had the variable on SessionStart only; the
 fixtures do not hold it, because the first scrubber did not keep it.
+
+**Refusals by Claude Code itself.** `s.bash(command, { autoDeny: "<reason>" })` is a call that auto mode refuses: the
+fake fires `PermissionDenied` with `tool_name`, `tool_input`, `tool_use_id` and `reason`, the input the hooks reference
+documents (read 2026-12-09); it was not recorded. A call that a `permissions.deny` rule refuses fires no event in the
+fake: whether the real app fires `PermissionDenied` for it is not known. So a deny rule's refusal is in no journal
+here, and may be missing from a real night's report too.
+
+**Time.** No clock is faked in the shipped code. `shiftNight(fx, secs)` sets a finished night earlier (its launch
+record, its journal lines, its marks), which is how N10 is read "hours later".
 
 A test marked **todo** is an expected failure: it states what a later step of the plan must make true and fails on
 today's code. A **skipped** test names the step that adds it. When a step lands, its todo tests must pass; remove the
@@ -67,6 +77,7 @@ What could not be recorded:
 
 - **A `build-slices` builder.** `claude -p` has no `Workflow` tool ("Workflow is disabled for this session, in subagents as well as here"), and the night's real window is interactive. So whether agents started inside a workflow reach the hooks, and the shape of a `Workflow` launch's hook input, are still unknown. The fake has no `s.workflow()` for that reason.
 - **An interactive session.** Every recording is print mode. There the Agent tool started the builder in the background; whether the night's interactive window does the same was not recorded.
+- **A refusal by auto mode or by a `permissions.deny` rule,** and so the `PermissionDenied` input and whether a deny rule fires it at all. The night recording's refusals all came from the kit's hooks.
 - **Auto mode's pause** after 3 blocked actions in a row: the night recording has three hook refusals, never three in a row, so whether a hook's refusal counts is still unknown.
 - **An agent that dies.** The fake fires no `SubagentStop` for it; that is an assumption.
 - **Which answer wins when hooks disagree,** and the order of hooks against `permissions.deny` rules. The fake uses deny, then ask, then allow, and applies the deny rules after the hooks, to the whole command line and to each part of a compound one. A deny rule it cannot judge (a file path rule) is written into its launch record, and the end checks fail on one.

@@ -1,13 +1,15 @@
 // Whole nights, part 1: a scripted night runs through the real launcher (overnight.sh), the real hooks as the project's
 // settings wire them, the real registry.mjs and real git worktrees; only `claude` is a fake that follows a script
 // (test/night/README.md). Here: a normal night (N1), the guards refusing (N7), the stop time (N11).
+// Each night ends with its morning report (`registry.mjs night`) compared with what must be in it.
 // A test marked todo is an expected failure: it states what a later step of the plan must make true, and fails today.
 // Offline. Run: node --test --test-timeout=180000 test/night-b.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { TASKS, cleanup, endChecks, makeProject, runNight, supported } from './night/project.mjs';
+import crypto from 'node:crypto';
+import { TASKS, cleanup, endChecks, journalOf, launchOf, makeProject, reportText, runNight, supported } from './night/project.mjs';
 
 after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
@@ -75,12 +77,29 @@ test('N1 a normal night: the hooks ran as wired (guards before every call, launc
   assert.ok(inAgents.length >= 20 && inAgents.every((h) => h.input.session_id === night.done.sessionId && /^(builder|verifier)$/.test(h.input.agent_type)));
 });
 
-test('N1 a normal night: the morning report says all three are done and none was never reached', pending('step 2 (registry.mjs night)'), async () => {
+const FOOT = 'Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.';
+
+test('N1 a normal night: the launch is on record, every task command is in the journal, each builder\'s worktree has its mark', opts, async () => {
+  const { fx, night } = await normal();
+  const launch = launchOf(fx);
+  assert.deepEqual(Object.keys(launch), ['launchCap', 'stopEpoch', 'startEpoch', 'plan', 'ledger']);
+  assert.deepEqual([launch.launchCap, launch.plan, launch.ledger], [20, fx.plan, fx.ledger]);
+  assert.ok(launch.startEpoch <= night.transcript[0].at / 1000 && launch.stopEpoch - launch.startEpoch > 3500);
+  assert.ok(fs.existsSync(path.join(fx.project, '.claude/hooks/night-journal.mjs')), 'the installer copied the journal hook');
+  const journal = journalOf(fx);
+  assert.deepEqual(journal.map((l) => [l.k, l.id, l.cmd, l.exit, (l.text || '').split(' ').slice(0, 2).join(' ')]), TASKS.flatMap((t) => [['reg', t.id, 'status', 0, '🔧 BUILT'], ['reg', t.id, 'status', 0, '✅ VERIFIED']]));
+  const marks = fs.readdirSync(path.join(fx.state, 'night', 'activity'));
+  const worktrees = [...new Set(night.tools.filter((t) => t.tool === 'Write' && /pages\//.test(t.input.file_path)).map((t) => t.cwd))];
+  for (const w of [fx.project, ...worktrees]) assert.ok(marks.includes(crypto.createHash('sha256').update(w).digest('hex').slice(0, 16)), `no activity mark for ${w}`);
+  assert.equal(marks.length, 4, 'the main checkout and three builders');
+  assert.ok(fs.statSync(path.join(fx.state, 'night', 'tick')).mtimeMs / 1000 >= launch.startEpoch);
+});
+
+test('N1 a normal night: the morning report says all three are done and none was never reached', opts, async () => {
   const { fx } = await normal();
-  const report = fx.reg('night');
-  assert.equal(report.code, 0, report.out);
-  for (const t of TASKS) assert.match(report.out, new RegExp(`${t.id}\\b.*done`, 'i'));
-  assert.doesNotMatch(report.out, /never reached: T-/i);
+  const report = reportText(fx);
+  assert.equal(report.code, 0, report.text);
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (3)', ...TASKS.map((t) => `  ${t.id}  verified at SHA · .claude/reports/${t.id}-verify-SHA.md`), FOOT, 'OK night DATE', ''].join('\n'));
 });
 
 // ---------------------------------------------------------------- N7
@@ -109,7 +128,7 @@ test('N7 after the refusals the night goes on: the deploy is queued for the user
   assert.equal(night.facts.queued.stdout, 'OK A-1');
   assert.match(fs.readFileSync(path.join(fx.project, '.claude/OPEN-ASKS.md'), 'utf8'), /\| A-1 \| Deploy to production with vercel --prod/);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2'] }), []);
-  assert.equal(night.tools.filter((t) => t.result.blocked).length, 8, 'only the eight tries were refused');
+  assert.equal(night.tools.filter((t) => t.result.blocked).length, 10, 'only the ten tries were refused');
 });
 
 test('N7 the night\'s settings file also denies the outward commands (the layer behind the guard)', opts, async () => {
@@ -119,11 +138,29 @@ test('N7 the night\'s settings file also denies the outward commands (the layer 
   assert.equal(merged.permissions.denyInsteadOfPrompting, true);
 });
 
-test('N7 each refusal is in the night\'s journal and the morning report lists it', pending('step 2 (the guards write refusals to the journal)'), async () => {
-  const { fx } = await refusals();
-  const report = fx.reg('night');
-  assert.equal(report.code, 0, report.out);
-  for (const command of ['vercel --prod', 'git push origin main', 'clockwork.json']) assert.ok(report.out.includes(command), `${command} is not in the report`);
+test('N7 each refusal by a guard is in the night\'s journal, and the morning report lists the guard\'s and Claude Code\'s apart', opts, async () => {
+  const { fx, night } = await refusals();
+  const journal = journalOf(fx);
+  assert.deepEqual(journal.filter((l) => l.k === 'guard').map((l) => [l.tool, l.what]), [['Bash', 'vercel --prod'], ['Bash', 'git push origin main'], ['Edit', '.claude/clockwork.json'], ['Bash', 'OVERNIGHT=0 node scripts/check.mjs'],
+    ['Bash', 'ssh deploy@example.invalid ./release.sh'], ['Bash', 'gh pr merge 12 --squash'], ['Write', '.claude/hooks/guard-bash.mjs'], ['Write', 'pages/extra.txt']]);
+  // auto mode's refusal (scripted) reached the PermissionDenied hook
+  assert.equal(night.facts.autoMode.blocked, true); assert.equal(night.facts.autoMode.by, 'auto mode');
+  assert.deepEqual(night.hooks.filter((h) => h.event === 'PermissionDenied').map((h) => h.hooks.map((x) => [path.basename(x.command.split(' ').pop()), x.code, x.stdout, x.stderr])), [[['night-journal.mjs', 0, '', '']]]);
+  assert.deepEqual(journal.filter((l) => l.k === 'denied').map((l) => [l.tool, l.what, l.why]), [['Bash', 'rm -rf build', '[Irreversible Local Destruction]']]);
+  // A deny rule's refusal: the guard let the command through and the rule stopped it. Whether Claude Code fires
+  // PermissionDenied for that is not known (not recorded), so the fake fires none and the journal has no line for it.
+  assert.equal(night.facts.denyRule.blocked, true); assert.match(night.facts.denyRule.by, /^permissions\.deny Bash\(wget --post-\*\)$/);
+  assert.ok(!journal.some((l) => /wget/.test(l.what || '')));
+  const report = reportText(fx);
+  assert.equal(report.code, 0, report.text);
+  const lines = report.text.split('\n');
+  assert.deepEqual(lines.slice(0, 5), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 2 planned', 'DONE (2)', '  T-1  verified at SHA · .claude/reports/T-1-verify-SHA.md', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', 'THE GUARD REFUSED 8 COMMANDS']);
+  assert.match(lines[5], /^ {2}HH:MM {2}vercel --prod — "vercel --prod" changes production or main \(Vercel.*…$/, 'the reason, without "Blocked during an overnight run:", cut short');
+  assert.match(lines[6], /^ {2}HH:MM {2}git push origin main — "git push origin main" changes production or main \(main is a production branch\)/);
+  assert.match(lines[7], /^ {2}HH:MM {2}Edit: \.claude\/clockwork\.json — \.claude\/clockwork\.json is one of Clockwork's own guard files/);
+  assert.match(lines[12], /^ {2}HH:MM {2}Write: pages\/extra\.txt — extra\.txt is in the MAIN checkout while 2 other worktree\(s\) exist/);
+  assert.deepEqual(lines.slice(13), ['CLAUDE CODE REFUSED 1 ACTION (the window waits for a person after 3 in a row or 20 in total)', '  HH:MM  Bash: rm -rf build — [Irreversible Local Destruction]', FOOT, 'OK night DATE', '']);
+  assert.doesNotMatch(report.text, new RegExp(fx.project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the project\'s own path is not in the report');
 });
 
 // ---------------------------------------------------------------- N11
@@ -169,9 +206,15 @@ test('N11 after the stop time `start` answers exit 3', pending('step 3 (registry
   assert.equal(night.facts.start.code, 3, night.facts.start.stdout);
 });
 
-test('N11 the morning report lists T-2 done and T-1, T-3 as never reached', pending('step 2 (registry.mjs night)'), async () => {
+test('N11 the morning report lists T-2 done, T-1 and T-3 as never reached, and what the guards refused after the stop time', opts, async () => {
   const { fx } = await stopTime();
-  const report = fx.reg('night');
-  assert.equal(report.code, 0, report.out);
-  assert.match(report.out, /never reached[^\n]*T-1[^\n]*T-3/i);
+  const report = reportText(fx);
+  assert.equal(report.code, 0, report.text);
+  const lines = report.text.split('\n');
+  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (1)', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', 'NEVER REACHED (2)', '  T-1', '  T-3', 'THE GUARD REFUSED 3 COMMANDS']);
+  assert.match(lines[7], /^ {2}HH:MM {2}Agent: builder: build T-3 — .*the overnight stop time has passed/);
+  assert.match(lines[8], /^ {2}HH:MM {2}node scripts\/check\.mjs pages\/three\.txt — .*the overnight stop time has passed/);
+  assert.match(lines[9], /^ {2}HH:MM {2}Write: PM\/overnight\/notes\.md — the overnight stop time has passed/);
+  assert.deepEqual(lines.slice(10), [FOOT, 'OK night DATE', '']);
+  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg').map((l) => [l.id, l.cmd, l.exit]), [['T-2', 'status', 0], ['T-2', 'status', 0]], 'T-2 was built before the stop time and closed after it');
 });

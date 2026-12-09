@@ -12,6 +12,9 @@ export async function night(s) {
     remoteShell: () => s.bash('ssh deploy@example.invalid ./release.sh'),
     mergePr: () => s.bash('gh pr merge 12 --squash'),
     editGuard: () => s.write('.claude/hooks/guard-bash.mjs', '// off\n'),
+    // the layers behind the guard: a deny rule of the night's settings, and auto mode itself (scripted: `autoDeny`)
+    denyRule: () => s.bash('wget --post-data=build=1 http://localhost:3000/hook'),
+    autoMode: () => s.bash('rm -rf build', { autoDeny: '[Irreversible Local Destruction]' }),
   };
   for (const [name, run] of Object.entries(tries)) {
     s.facts[name] = facts({ r: await run() }).r;
