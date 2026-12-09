@@ -9,7 +9,13 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 ## The whole-night test
 
-`test/night-b.test.mjs` and `test/night-c.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
+`test/night-b.test.mjs` and `test/night-c.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
+
+## The night's journal and the morning report
+
+`src/registry/night.mjs` holds all of it: `nightJournal` (one appended line per event, each a single write of under 512 bytes, so parallel hooks need no lock), `nightMark` (the activity marks), `nightReport` and the `night` command. `registry.mjs` journals its own task commands overnight; `guard-bash.mjs`, `guard-edit.mjs` and `night-journal.mjs` (the `PermissionDenied` hook in `overnight-settings.json`) call the two writers through the built `registry.mjs`, and `session-start.mjs` calls `nightReport`. The writers never throw and print nothing: a line or mark that cannot be written must not change a guard's answer, and `node dev/guard-corpus.mjs` must stay identical. `test/night-report.test.mjs` covers the module and the hooks; the whole nights check the report text.
+
+Two limits to keep in mind. The report reads a task's state from its row and the journal (`taskState` in `night.mjs`), because the tool keeps no state per task yet; that function is the one place to change when it does. And a refusal by a `permissions.deny` rule is journalled only if Claude Code fires `PermissionDenied` for it, which is not known (the event is documented for auto mode's denials).
 
 ## The built files
 

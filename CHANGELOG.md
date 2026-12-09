@@ -3,6 +3,10 @@
 ## Unreleased
 
 **Added**
+- A morning report for every overnight run: `node .claude/tools/registry.mjs night` (`--write` saves it as `<registryDir>/reports/NIGHT-<date>.md`, never overwritten; `--json`). It lists what is done, parked, failed or not finished and never reached, the ledger's FLAGGED lines in the night's own words, and what the guards and Claude Code refused. It is worked out from files written as things happened, not by the night session at its end: `overnight.sh` now records the launch (start time, plan, ledger) in `.claude/.state/overnight-limits.json`; overnight, `registry.mjs` appends every command on a task to a journal (`.claude/.state/night/<start>.jsonl`), both guards append their refusals and mark every tool call, and a new hook, `night-journal.mjs` (`PermissionDenied` in `overnight-settings.json`), appends Claude Code's own refusals. So a night whose window died, went quiet or never started working still reports, and says so in its first lines.
+- The next day's session start shows the last night's summary and its parked tasks (for 36 hours after the launch, or while a task it parked is still parked) and saves the report file if the night has none. The handover skill runs `night --write`.
+- Limits of this first version: a task's state is read from its row and the journal (the tool does not count failed checks or store a question yet), and a refusal by a `permissions.deny` rule appears only if Claude Code fires `PermissionDenied` for it, which its documentation does not say.
+- Whole-night tests: every scripted night is checked against its morning report, and a new one covers a window that never starts working (N16).
 - `registry.mjs --json` (one JSON object as the last line), a `NEXT:` line naming the one next command, and exit 3 when only the user can unblock it (a move outside the table overnight).
 - CI on GitHub Actions: the offline tests run on macOS, Linux and Windows on every push. macOS and Linux pass; Windows reports its failures without failing the build.
 - A size limit in CI: no code file over 600 lines (tests 800); the files already larger may only shrink (`dev/check-size.mjs`).
