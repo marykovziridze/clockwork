@@ -14,17 +14,37 @@
 // Input shapes, hook order and what a refused call looks like come from test/night/fixtures/ (recorded 2026-12-09,
 // see test/night/README.md), not from guesses. What is NOT emulated: the model, auto mode's own classifier and its
 // pause after 3 blocked actions, the usage limit, the Workflow tool (it does not exist in `claude -p`, so its hook
-// input could not be recorded), and .worktreeinclude copies into a new worktree.
+// input could not be recorded), .worktreeinclude copies into a new worktree, and Claude Code's own removal of an
+// agent's worktree (here every worktree stays).
+//
+// Turns, as recorded (fixtures/day-session.jsonl, night-session.jsonl): the Agent tool starts a subagent in the
+// background and the caller goes on; a turn ends with Stop, also while agents run (they are in background_tasks);
+// an agent's report arrives after that Stop as a new prompt, and the turn it starts ends with its own Stop.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
-import { contextOf, denyRule, loadSettings, preToolDecision, runHooks, stopDecision } from './hooks.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { contextOf, denyRule, loadSettings, preToolDecision, runHooks, stopDecision, unknownDenyRules } from './hooks.mjs';
 
 export class AgentDied extends Error {}
 const hex = (n) => crypto.randomBytes(n).toString('hex');
+
+// The report of a finished agent as its caller receives it: the recorded task notification with this agent's values.
+const RECORDED_NOTIFICATION = (() => {
+  const day = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'day-session.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).input);
+  return day.find((i) => i.hook_event_name === 'UserPromptSubmit' && i.prompt.startsWith('<task-notification>')).prompt;
+})();
+export function taskNotification({ agentId, toolUseId, description, report, worktree, branch, outputFile }) {
+  let text = RECORDED_NOTIFICATION
+    .replace(/<output-file>[^]*?<\/output-file>/, () => `<output-file>${outputFile}</output-file>`)
+    .replace(/<summary>[^]*?<\/summary>/, () => `<summary>Agent "${description}" finished</summary>`)
+    .replace(/<result>[^]*?<\/result>/, () => `<result>${report}</result>`)
+    .replace(/<worktree>[^]*?<\/worktree>\n?/, () => (worktree ? `<worktree><worktreePath>${worktree}</worktreePath><worktreeBranch>${branch}</worktreeBranch></worktree>\n` : ''))
+    .replace(/<tool-use-id>[^]*?<\/tool-use-id>/, () => `<tool-use-id>${toolUseId}</tool-use-id>`);
+  return text.split('<AGENT-1>').join(agentId);
+}
 
 // The fields every hook input starts with, in the recorded order. `extra` follows hook_event_name.
 function hookInput(session, ctx, event, extra, { mode = true, effort = true, prompt = true } = {}) {
@@ -51,7 +71,14 @@ export class Session {
     this.promptId = null;
     this.seq = 0;
     this.running = new Map(); // agent id → { id, type: 'subagent', status, description, agent_type }
+    this.agents = []; // every launched agent's handle
+    this.turnOpen = false; // a prompt opens a turn, Stop ends it
+    this.stops = []; // every Stop's answer, in order
+    this.inbox = Promise.resolve(); // reports are delivered one at a time
     this.sessionStartContext = '';
+    // SessionStart hooks may append `export …` lines to CLAUDE_ENV_FILE; every Bash call then starts with them
+    // (hooks reference, "Persist environment variables"; the raw recordings had the variable on SessionStart only).
+    this.envFile = path.join(out || os.tmpdir(), `session-env-${this.id}.sh`);
     // The Bash tool's shell: recorded without CLAUDE_PROJECT_DIR, CLAUDE_CODE_SESSION_ID or CLAUDECODE
     // (fixtures/shell-env.jsonl), with the settings' env (OVERNIGHT=1 in fixtures/night-session.jsonl).
     this.baseEnv = { ...process.env };
@@ -63,7 +90,8 @@ export class Session {
 
   async fire(ctx, event, extra, shape) {
     const input = hookInput(this, ctx, event, extra, shape);
-    const results = await runHooks(this.settings, input, { project: this.project, sessionId: this.id, baseEnv: this.baseEnv });
+    const baseEnv = event === 'SessionStart' ? { ...this.baseEnv, CLAUDE_ENV_FILE: this.envFile } : this.baseEnv;
+    const results = await runHooks(this.settings, input, { project: this.project, sessionId: this.id, baseEnv });
     this.log({ kind: 'hook', event, agent: ctx.agentId, input, hooks: results.map((r) => ({ command: r.command, code: r.code, timedOut: r.timedOut, error: r.error, startMs: r.startMs, endMs: r.endMs, stdout: r.stdout, stderr: r.stderr })) });
     return results;
   }
@@ -80,6 +108,8 @@ export class Session {
     const ctx = agent || { cwd: this.project, agentId: null, agentType: null };
     const call = async (toolName, toolInput, run, { approve = false } = {}) => {
       const toolUseId = `toolu_${hex(12)}`;
+      // assumption (not recorded): after a Stop the night's /goal starts the next turn without a prompt
+      if (!ctx.agentId && !session.turnOpen) { session.turnOpen = true; session.log({ kind: 'turn', why: 'the session goes on after a Stop without a new prompt (/goal not met; not recorded)' }); }
       const pre = await session.fire(ctx, 'PreToolUse', { tool_name: toolName, tool_input: toolInput, tool_use_id: toolUseId });
       let verdict = preToolDecision(pre);
       // a call that would ask: overnight (denyInsteadOfPrompting) it is refused; by day the script answers for the user
@@ -95,7 +125,7 @@ export class Session {
         return result;
       }
       const t0 = Date.now();
-      const response = await run();
+      const response = await run(toolUseId);
       const result = { blocked: false, ...response };
       session.log({ kind: 'tool', tool: toolName, agent: ctx.agentId, cwd: ctx.cwd, input: toolInput, result });
       if (!response.error) await session.fire(ctx, 'PostToolUse', { tool_name: toolName, tool_input: toolInput, tool_response: response.response ?? response, tool_use_id: toolUseId, duration_ms: Date.now() - t0 });
@@ -107,12 +137,13 @@ export class Session {
       get sessionStartContext() { return session.sessionStartContext; },
       async prompt(text) {
         session.promptId = crypto.randomUUID();
+        session.turnOpen = true;
         const r = await session.fire(ctx, 'UserPromptSubmit', { prompt: text }, { effort: false });
         return contextOf(r);
       },
       bash(command, opts = {}) {
         return call('Bash', { command, description: opts.description || 'scripted command' }, () => {
-          const r = spawnSync('bash', ['-c', command], { cwd: ctx.cwd, env: { ...session.baseEnv, ...session.settings.env }, encoding: 'utf8', timeout: opts.timeoutMs || 120000 });
+          const r = spawnSync('bash', ['-c', fs.existsSync(session.envFile) ? `. "${session.envFile}"\n${command}` : command], { cwd: ctx.cwd, env: { ...session.baseEnv, ...session.settings.env }, encoding: 'utf8', timeout: opts.timeoutMs || 120000 });
           return { code: r.status, stdout: (r.stdout || '').trimEnd(), stderr: (r.stderr || '').trimEnd(), response: { stdout: (r.stdout || '').trimEnd(), stderr: (r.stderr || '').trimEnd(), interrupted: false, isImage: false, noOutputExpected: false } };
         }, opts);
       },
@@ -129,56 +160,89 @@ export class Session {
         }, opts);
       },
       edit(file, oldString, newString, opts = {}) {
-        return call('Edit', { file_path: abs(file), old_string: oldString, new_string: newString, replace_all: false }, () => {
+        return call('Edit', { file_path: abs(file), old_string: oldString, new_string: newString, replace_all: !!opts.replaceAll }, () => {
           let text; try { text = fs.readFileSync(abs(file), 'utf8'); } catch (e) { return { error: e.message }; }
-          if (!text.includes(oldString)) return { error: 'String to replace not found in file.' };
-          fs.writeFileSync(abs(file), text.replace(oldString, newString));
+          // the Edit tool's rule: old_string must be there, and be there once unless replace_all (the wording is ours)
+          const count = text.split(oldString).length - 1;
+          if (count === 0) return { error: 'String to replace not found in file.' };
+          if (count > 1 && !opts.replaceAll) return { error: `Found ${count} matches of the string to replace, but replace_all is false.` };
+          fs.writeFileSync(abs(file), text.split(oldString).join(newString));
           return { filePath: abs(file) };
         }, opts);
       },
       // Any other tool by name (a launch the guard should count, a tool no kit matcher names): hooks only, nothing runs.
       tool(toolName, toolInput, opts = {}) { return call(toolName, toolInput, () => ({ ran: false }), opts); },
       die(why = 'the agent stopped') { throw new AgentDied(why); },
-      // Turn end: the Stop hooks (SubagentStop inside an agent). A block comes back as { blocked, reason }.
-      async endTurn(message = '') {
-        const extra = { stop_hook_active: false };
-        if (ctx.agentId) extra.agent_transcript_path = session.transcriptPath.replace(/\.jsonl$/, `/subagents/agent-${ctx.agentId}.jsonl`);
-        Object.assign(extra, { last_assistant_message: message, background_tasks: [...session.running.values()], session_crons: [] });
-        return stopDecision(await session.fire(ctx, ctx.agentId ? 'SubagentStop' : 'Stop', extra));
+      // Turn end: the Stop hooks (SubagentStop inside an agent), with the agents still running in background_tasks.
+      // A hook that blocks keeps Claude going: `onBlock(reason)` is the script's chance to act on it, then the turn
+      // ends again with stop_hook_active true, as Claude Code does. Returns the first answer, with the second in `again`.
+      async endTurn(message = '', { onBlock = null } = {}) {
+        const stop = async (active) => {
+          const extra = { stop_hook_active: active };
+          if (ctx.agentId) extra.agent_transcript_path = session.transcriptPath.replace(/\.jsonl$/, `/subagents/agent-${ctx.agentId}.jsonl`);
+          Object.assign(extra, { last_assistant_message: message, background_tasks: [...session.running.values()], session_crons: [] });
+          return stopDecision(await session.fire(ctx, ctx.agentId ? 'SubagentStop' : 'Stop', extra));
+        };
+        const running = session.running.size; // as sent in background_tasks, before the hooks take their time
+        const first = await stop(false);
+        if (first.blocked) { if (onBlock) await onBlock(first.reason); first.again = await stop(true); }
+        if (!ctx.agentId) { session.turnOpen = false; session.stops.push({ message, blocked: first.blocked, reason: first.reason, by: first.by, running }); }
+        return first;
       },
-      // Starts a subagent as the Agent tool does. Recorded: the launch hooks run in the caller's folder; an agent whose
-      // definition says `isolation: worktree` gets .claude/worktrees/agent-<id> on branch worktree-agent-<id>; its calls
-      // carry agent_id and agent_type, the parent's session_id and the worktree as cwd; when it ends, SubagentStop
-      // fires and its report reaches the caller as a new prompt (a task notification).
+      // Starts a subagent as the Agent tool does, in the background, and returns its handle at once: the caller goes
+      // on (its calls interleave with the agent's). Recorded: the launch hooks run in the caller's folder; an agent
+      // whose definition says `isolation: worktree` gets .claude/worktrees/agent-<id> on branch worktree-agent-<id>;
+      // its calls carry agent_id and agent_type, the parent's session_id and the worktree as cwd.
+      // `await handle.wait()` is the caller with nothing left to do: its turn ends (Stop, the agent in
+      // background_tasks), the agent finishes (SubagentStop), and its report arrives as a new prompt, which opens the
+      // next turn. Returns the handle, with `report`, or `died`.
       async agent(type, description, body, { prompt = description, base = null } = {}) {
-        const launch = await call('Agent', { description, prompt, subagent_type: type }, () => ({ launched: true, response: { isAsync: true, status: 'async_launched', description, prompt } }));
-        if (launch.blocked) return launch;
         const agentId = `a${hex(8)}`;
-        let cwd = ctx.cwd, branch = null;
-        const def = (() => { try { return fs.readFileSync(path.join(session.project, '.claude', 'agents', `${type}.md`), 'utf8'); } catch { return ''; } })();
-        if (/^isolation:\s*worktree\s*$/m.test(def.split(/^---\s*$/m)[1] || '')) {
-          branch = `worktree-agent-${agentId}`;
-          cwd = path.join(session.project, '.claude', 'worktrees', `agent-${agentId}`);
-          const add = spawnSync('git', ['-C', session.project, 'worktree', 'add', '-q', '-b', branch, cwd, base || 'HEAD'], { encoding: 'utf8' });
-          if (add.status !== 0) throw new Error(`fake claude: could not make the agent's worktree: ${add.stderr}`);
-        }
-        const sub = session.context({ cwd, agentId, agentType: type });
-        session.running.set(agentId, { id: agentId, type: 'subagent', status: 'running', description, agent_type: type });
-        await session.fire(sub.ctx, 'SubagentStart', {}, { mode: false, effort: false });
-        const done = { blocked: false, agentId, agentType: type, worktree: branch ? cwd : null, branch, sub, died: false, report: null };
-        try {
-          done.report = (await body(sub)) ?? '';
-          await sub.endTurn(String(done.report)); // recorded: the stopping agent is still listed as running here
-          session.running.delete(agentId);
-          await handle.prompt(`<task-notification>\n<task-id>${agentId}</task-id>\n<status>completed</status>\n<result>${done.report}</result>\n</task-notification>`);
-        } catch (e) {
-          if (!(e instanceof AgentDied)) throw e;
-          // assumption (not recorded): an agent that dies fires no SubagentStop and sends no report
-          session.running.delete(agentId);
-          done.died = true; done.why = e.message;
-          session.log({ kind: 'agent-died', agent: agentId, agentType: type, why: e.message });
-        }
-        return done;
+        const h = { blocked: false, agentId, agentType: type, worktree: null, branch: null, sub: null, died: false, report: null, toolUseId: null };
+        const launch = await call('Agent', { description, prompt, subagent_type: type }, async (toolUseId) => {
+          h.toolUseId = toolUseId;
+          let cwd = ctx.cwd;
+          const def = (() => { try { return fs.readFileSync(path.join(session.project, '.claude', 'agents', `${type}.md`), 'utf8'); } catch { return ''; } })();
+          if (/^isolation:\s*worktree\s*$/m.test(def.split(/^---\s*$/m)[1] || '')) {
+            h.branch = `worktree-agent-${agentId}`;
+            h.worktree = cwd = path.join(session.project, '.claude', 'worktrees', `agent-${agentId}`);
+            const add = spawnSync('git', ['-C', session.project, 'worktree', 'add', '-q', '-b', h.branch, cwd, base || 'HEAD'], { encoding: 'utf8' });
+            if (add.status !== 0) throw new Error(`fake claude: could not make the agent's worktree: ${add.stderr}`);
+          }
+          h.sub = session.context({ cwd, agentId, agentType: type });
+          session.running.set(agentId, { id: agentId, type: 'subagent', status: 'running', description, agent_type: type });
+          await session.fire(h.sub.ctx, 'SubagentStart', {}, { mode: false, effort: false });
+          return { launched: true, response: { isAsync: true, status: 'async_launched', agentId, description, prompt } };
+        });
+        if (launch.blocked) return { ...launch, wait: async () => launch };
+        // the agent works from here on, while the caller's script continues
+        const work = (async () => {
+          try {
+            h.report = String((await body(h.sub)) ?? '');
+            await h.sub.endTurn(h.report); // recorded: the stopping agent is still listed as running here
+          } catch (e) {
+            if (!(e instanceof AgentDied)) throw e;
+            // assumption (not recorded): an agent that dies fires no SubagentStop and sends no report
+            h.died = true; h.why = e.message;
+            session.log({ kind: 'agent-died', agent: agentId, agentType: type, why: e.message });
+          } finally { session.running.delete(agentId); }
+        })();
+        work.catch(() => {}); // a script error is thrown again by wait()
+        let waited = null;
+        h.wait = () => (waited ||= (async () => {
+          if (session.turnOpen) await handle.endTurn(`waiting for ${description}`);
+          await work;
+          if (h.died) return h; // nothing arrives; the next call goes on without a prompt (see `call`)
+          const deliver = session.inbox.then(async () => {
+            if (session.turnOpen) await handle.endTurn('turn finished before the next report');
+            await handle.prompt(taskNotification({ agentId, toolUseId: h.toolUseId, description, report: h.report, worktree: h.worktree, branch: h.branch, outputFile: path.join(os.tmpdir(), `${agentId}.output`) }));
+          });
+          session.inbox = deliver.catch(() => {});
+          await deliver;
+          return h;
+        })());
+        session.agents.push(h);
+        return h;
       },
     };
     return handle;
@@ -208,8 +272,8 @@ async function main() {
   const scriptFile = process.env.CLOCKWORK_NIGHT_SCRIPT;
   if (!scriptFile) { console.error('fake claude: CLOCKWORK_NIGHT_SCRIPT is not set'); process.exit(2); }
   const session = new Session({ project: process.cwd(), home: process.env.HOME, settingsFile: a.settingsFile, permissionMode: a.permissionMode || 'default', out, name: a.name || '', vars: JSON.parse(process.env.CLOCKWORK_NIGHT_VARS || '{}') });
-  session.log({ kind: 'launch', argv, cwd: process.cwd(), settingsFiles: session.settings.files, env: session.settings.env });
-  const done = (extra) => { if (out) fs.writeFileSync(path.join(out, 'night-done.json'), JSON.stringify({ sessionId: session.id, facts: session.facts, ...extra }, null, 1)); };
+  session.log({ kind: 'launch', argv, cwd: process.cwd(), settingsFiles: session.settings.files, env: session.settings.env, unknownDenyRules: unknownDenyRules(session.settings) });
+  const done = (extra) => { if (out) fs.writeFileSync(path.join(out, 'night-done.json'), JSON.stringify({ sessionId: session.id, facts: session.facts, stops: session.stops, ...extra }, null, 1)); };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const waitFor = async (test, ms) => { for (const until = Date.now() + ms; Date.now() < until && !test();) await sleep(100); return test(); };
   const state = path.join(session.project, '.claude', '.state');
@@ -225,7 +289,9 @@ async function main() {
     const script = (await import(pathToFileURL(path.resolve(scriptFile)).href))[process.env.CLOCKWORK_NIGHT_EXPORT || 'night'];
     await session.start(a.positional.join(' '));
     await script(session.root);
-    const last = await session.root.endTurn('script finished');
+    for (const h of session.agents) await h.wait(); // an agent the script never waited for still finishes and reports
+    if (session.turnOpen) await session.root.endTurn('script finished');
+    const last = session.stops.at(-1);
     await session.end();
     done({ crashed: false, lastStop: last, sessionStartContext: session.sessionStartContext });
     await stayOpen();

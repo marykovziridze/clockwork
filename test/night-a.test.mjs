@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { contextOf, denyRule, handlersFor, loadSettings, matcherFits, preToolDecision, runHooks, stopDecision } from './night/hooks.mjs';
-import { Session } from './night/fake-claude.mjs';
+import { contextOf, denyRule, handlersFor, loadSettings, matcherFits, preToolDecision, runHooks, splitCommands, stopDecision, unknownDenyRules } from './night/hooks.mjs';
+import { Session, taskNotification } from './night/fake-claude.mjs';
+import { privateLeft } from './night/scrub.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(HERE, 'night', 'fixtures');
@@ -20,12 +21,14 @@ const day = fixture('day-session'), night = fixture('night-session');
 const of = (rows, event, pick = () => true) => rows.filter((r) => r.input?.hook_event_name === event && pick(r.input, r));
 
 // ---------------------------------------------------------------- the recordings
-test('fixtures hold no path, user name, ID or address (the repository is public)', () => {
-  for (const f of fs.readdirSync(FIX)) {
-    const text = fs.readFileSync(path.join(FIX, f), 'utf8');
-    assert.doesNotMatch(text, /\/Users\/|\/home\/|@|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|toolu_|\/private\/|\/var\/folders/, f);
-    for (const name of [os.userInfo().username, os.hostname().split('.')[0]]) if (name.length >= 4) assert.ok(!text.toLowerCase().includes(name.toLowerCase()), `${f} holds this machine's "${name}"`);
-  }
+test('fixtures hold no path, ID, address or name of the machine they were recorded on (the repository is public)', () => {
+  for (const f of fs.readdirSync(FIX)) assert.equal(privateLeft(fs.readFileSync(path.join(FIX, f), 'utf8')), null, f);
+  // the check itself: exact private values are caught, an ordinary word that holds a name's letters is not
+  assert.equal(privateLeft('a summary of the primary run', ['mary']), null);
+  assert.equal(privateLeft('ask Mary', ['mary']), 'Mary');
+  assert.equal(privateLeft('/Users/x/project'), '/Users/');
+  assert.equal(privateLeft('mail someone@example.com'), 'someone@example.com');
+  assert.equal(privateLeft('push to git@host:repo and read @AGENTS.md'), null, 'an @ alone is not an address');
 });
 
 test('recorded: every matching hook of one call starts at the same moment, across matcher groups too', () => {
@@ -143,11 +146,11 @@ test('hooks of one call run in parallel, in the call\'s folder, with the setting
   const slow = 'setTimeout(() => { console.log(JSON.stringify({ cwd: process.cwd(), dir: process.env.CLAUDE_PROJECT_DIR, night: process.env.OVERNIGHT, sid: process.env.CLAUDE_CODE_SESSION_ID, arg: process.argv[1] })); }, 400)';
   const project = hookProject({ '.claude/settings.json': { env: { OVERNIGHT: '1' }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [node(slow), { ...node(slow), args: ['-e', slow, '${CLAUDE_PROJECT_DIR}/x'] }] }, { matcher: '*', hooks: [{ ...node(slow), args: ['-e', slow, 'third'] }] }] } }, 'sub/keep': '' });
   const settings = loadSettings({ project });
-  const t0 = Date.now();
   const results = await runHooks(settings, pre(path.join(project, 'sub')), ctx(project));
   assert.equal(results.length, 3);
-  assert.ok(Date.now() - t0 < 1100, `three 400 ms hooks took ${Date.now() - t0} ms: they did not run in parallel`);
-  assert.ok(Math.max(...results.map((r) => r.startMs)) < Math.min(...results.map((r) => r.endMs)));
+  // parallel means the three ran at the same time: the last one started before the first one ended (no clock bound,
+  // so a slow machine cannot fail this)
+  assert.ok(Math.max(...results.map((r) => r.startMs)) < Math.min(...results.map((r) => r.endMs)), `hooks ran one after the other: ${JSON.stringify(results.map((r) => [r.startMs, r.endMs]))}`);
   const seen = results.map((r) => JSON.parse(r.stdout));
   assert.deepEqual(seen[0], { cwd: fs.realpathSync(path.join(project, 'sub')), dir: project, night: '1', sid: 's' });
   assert.equal(seen[1].arg, `${project}/x`);
@@ -193,6 +196,17 @@ test('permissions.deny: the kit\'s Bash patterns, with * as a wildcard', () => {
   assert.equal(hit('echo ssh is a word here'), null);
   assert.equal(denyRule(settings, 'WebFetch', {}).rule, 'WebFetch');
   assert.deepEqual(denyRule(settings, 'Read', { file_path: '.env' }), { rule: null, unknown: ['Read(./.env)'] }, 'a file rule is reported, not judged');
+  assert.deepEqual(unknownDenyRules(settings), ['Read(./.env)']);
+  assert.deepEqual(unknownDenyRules({ deny: JSON.parse(fs.readFileSync(path.join(HERE, '..', 'plugin', 'templates', 'claude', 'overnight-settings.json'), 'utf8')).permissions.deny }), [], 'the fake can judge every deny rule the kit ships');
+});
+
+test('permissions.deny: each part of a compound command is tried; text inside quotes is not a command', () => {
+  assert.deepEqual(splitCommands('cd site && ssh host "a; b" | tee log; echo \'x && y\'\nls & wait || true'), ['cd site', 'ssh host "a; b"', 'tee log', "echo 'x && y'", 'ls', 'wait', 'true']);
+  const settings = { deny: ['Bash(ssh *)', 'Bash(gh pr merge *)'] };
+  const hit = (command) => denyRule(settings, 'Bash', { command }).rule;
+  assert.equal(hit('cd site && ssh host uptime'), 'Bash(ssh *)');
+  assert.equal(hit('git fetch; gh pr merge 3 || true'), 'Bash(gh pr merge *)');
+  assert.equal(hit('echo "then ssh host uptime" && ls'), null);
 });
 
 // ---------------------------------------------------------------- the fake against the recordings
@@ -213,8 +227,10 @@ test('the fake claude sends each hook the fields the real one was recorded sendi
   await s.bash('echo hello > note.txt');
   await s.read('note.txt');
   await s.edit('note.txt', 'hello', 'hello world');
-  const built = await s.agent('builder', 'tiny edit', async (a) => { await a.write('sub.txt', 'from builder\n'); await a.edit('sub.txt', 'from builder', 'from builder 2'); await a.bash('git status --short'); return 'done'; });
-  await s.endTurn('done');
+  const built = await s.agent('builder', 'tiny edit', async (a) => { await a.write('sub.txt', 'from builder\n'); await a.edit('sub.txt', 'from builder', 'from builder 2'); await a.bash('git status --short'); return 'I created `sub.txt`.'; });
+  assert.equal(built.report, null, 'the Agent tool returns at launch: the builder works in the background');
+  await built.wait(); // the turn ends (Stop) while the builder runs; its report then starts the next turn
+  await s.endTurn('Builder finished.');
   await session.end();
   assert.equal(fs.readFileSync(path.join(built.worktree, 'sub.txt'), 'utf8'), 'from builder 2\n');
   assert.equal(built.branch, `worktree-agent-${built.agentId}`);
@@ -238,6 +254,59 @@ test('the fake claude sends each hook the fields the real one was recorded sendi
   const sub = mine.filter((r) => r.input.agent_id);
   assert.ok(sub.every((r) => r.input.cwd === built.worktree && r.input.agent_type === 'builder' && r.input.session_id === session.id));
   assert.match(built.agentId, /^a[0-9a-f]{16}$/, 'the recorded agent ids are "a" and 16 hex digits');
+
+  // the same rhythm as the recording: Stop with the builder still running, SubagentStop, its report as a prompt, Stop
+  const rhythm = (rows) => rows.map((r) => r.label || r.hook).filter((l) => /^(stop|subagentstop|userprompt)$/.test(l));
+  assert.deepEqual(rhythm(mine), rhythm(day));
+  const tasks = (rows) => rows.filter((r) => r.input.hook_event_name === 'Stop').map((r) => r.input.background_tasks.map((t) => [t.type, t.status, t.agent_type]));
+  assert.deepEqual(tasks(mine), tasks(day));
+  assert.deepEqual(session.stops.map((x) => [x.blocked, x.running]), [[false, 1], [false, 0]]);
+  // the report is the recorded task notification with this agent's values, and nothing else changed
+  const recordedNote = of(day, 'UserPromptSubmit')[1].input.prompt, myNote = mine.filter((r) => r.input.hook_event_name === 'UserPromptSubmit')[1].input.prompt;
+  const tags = (text) => text.match(/<\/?[a-z_-]+>/g);
+  assert.deepEqual(tags(myNote), tags(recordedNote));
+  assert.ok(myNote.includes(`<task-id>${built.agentId}</task-id>`) && myNote.includes('<result>I created `sub.txt`.</result>') && myNote.includes(`<worktreePath>${built.worktree}</worktreePath>`));
+  assert.doesNotMatch(myNote, /<[A-Z]+-\d+>|<PROJECT>|<TMP>/, 'no placeholder of the fixture is left in it');
+  assert.doesNotMatch(taskNotification({ agentId: 'a1', toolUseId: 't', description: 'd', report: 'r', worktree: null, branch: null, outputFile: 'o' }), /<worktree>/);
+});
+
+test('the fake claude: a blocked Stop is fired again with stop_hook_active, and every Stop\'s answer is kept', posix, async () => {
+  const hook = 'let d = ""; process.stdin.on("data", (c) => d += c).on("end", () => { const i = JSON.parse(d); if (!i.stop_hook_active && require("fs").existsSync("broken")) console.log(JSON.stringify({ decision: "block", reason: "errors appeared" })); })';
+  const out = fs.mkdtempSync(path.join(TMP, 'out'));
+  const session = new Session({ project: hookProject({ '.claude/settings.json': { hooks: { Stop: [{ hooks: [node(hook)] }] } }, broken: '' }), out });
+  const s = session.root;
+  await session.start('go');
+  let told = '';
+  const first = await s.endTurn('done', { onBlock: async (reason) => { told = reason; await s.bash('rm broken'); } });
+  assert.deepEqual([first.blocked, first.reason, first.again.blocked, told], [true, 'errors appeared', false, 'errors appeared']);
+  await s.bash('true'); // the next turn
+  assert.equal((await s.endTurn('done')).blocked, false);
+  assert.deepEqual(session.stops.map((x) => x.blocked), [true, false]);
+  const fired = fs.readFileSync(path.join(out, 'night-transcript.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'Stop').map((e) => e.input.stop_hook_active);
+  assert.deepEqual(fired, [false, true, false]);
+});
+
+test('the fake claude: SessionStart hooks get CLAUDE_ENV_FILE and what they export reaches every Bash call', posix, async () => {
+  const hook = 'require("fs").appendFileSync(process.env.CLAUDE_ENV_FILE, "export FROM_SESSION_START=yes\\n")';
+  const seen = 'console.log(process.env.CLAUDE_ENV_FILE ? "has it" : "none")';
+  const out = fs.mkdtempSync(path.join(TMP, 'out'));
+  const session = new Session({ project: hookProject({ '.claude/settings.json': { hooks: { SessionStart: [{ hooks: [node(hook)] }], UserPromptSubmit: [{ hooks: [node(seen)] }] } } }), out });
+  assert.equal((await session.root.bash('echo ${FROM_SESSION_START:-unset}')).stdout, 'unset');
+  await session.start('go');
+  assert.equal((await session.root.bash('echo $FROM_SESSION_START')).stdout, 'yes');
+  const log = fs.readFileSync(path.join(out, 'night-transcript.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(log.find((e) => e.event === 'UserPromptSubmit').hooks[0].stdout.trim(), 'none', 'only SessionStart hooks get the variable');
+});
+
+test('the fake claude: Edit needs old_string to be there, and to be there once unless replace_all', posix, async () => {
+  const project = hookProject({ 'a.txt': 'cost $1, cost $1, total $&\n' });
+  const s = new Session({ project }).root;
+  assert.match((await s.edit('a.txt', 'missing', 'x')).error, /not found/);
+  assert.match((await s.edit('a.txt', 'cost $1', 'x')).error, /2 matches/);
+  assert.equal((await s.edit('a.txt', 'total $&', 'sum $& $1')).error, undefined);
+  assert.equal(fs.readFileSync(path.join(project, 'a.txt'), 'utf8'), 'cost $1, cost $1, sum $& $1\n', 'the new text is written as it is, $ signs too');
+  await s.edit('a.txt', 'cost $1', 'price', { replaceAll: true });
+  assert.equal(fs.readFileSync(path.join(project, 'a.txt'), 'utf8'), 'price, price, sum $& $1\n');
 });
 
 test('the fake claude: a refused call runs nothing and has no PostToolUse; an "ask" is refused when nobody can answer', posix, async () => {
