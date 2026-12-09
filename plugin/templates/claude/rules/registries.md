@@ -18,7 +18,7 @@ paths:
 From the project or worktree root, any shell (else the absolute path session start prints). Hooks ask before a hand edit.
     node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
     node .claude/tools/registry.mjs append T-<n> --text "evidence or note"
-    node .claude/tools/registry.mjs status T-<n> "✅ VERIFIED <one evidence line>"
+    node .claude/tools/registry.mjs status T-<n> "✅ VERIFIED <one evidence line>" [--reason "…"]
     node .claude/tools/registry.mjs line FACTS.md --section "## Facts" --text "…" [--replace "<exact old line>"]
     node .claude/tools/registry.mjs show T-<n> · list T --status BUILT · check · now
     node .claude/tools/registry.mjs dedupe T-<n> [--keep <line>]   one row per ID; reused IDs renumbered

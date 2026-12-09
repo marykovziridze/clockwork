@@ -353,7 +353,7 @@ function checkShape() {
       if (!row.closed && row.ln.length > cfg.rowBudget) warn('ROW', `${name}:${row.ids[0].raw}`, `open rows in ${r.f.rel} over the ${cfg.rowBudget}-char row budget — move detail to reports/<ID>-<slug>.md and link it`, `${row.ids[0].raw} (${row.ln.length})`);
       if (name === cfg.idPrefixes.T && /^✅\s*VERIFIED/.test(row.last) && !row.stub
         && row.last.replace(/^✅\s*VERIFIED/, '').replace(/\bopened:?\s*20\d\d-[01]\d-[0-3]\d/g, '').replace(/[\s·:—*_-]/g, '') === '')
-        err('NOEVIDENCE', row.ids[0].raw, `✅ VERIFIED task rows with no evidence (the fresh verifier's report path, sha or URL) — set them back to 🔧 BUILT or add the evidence with registry.mjs append`, row.ids[0].raw);
+        err('NOEVIDENCE', row.ids[0].raw, `✅ VERIFIED task rows with no evidence (the fresh verifier's report path, sha or URL) — add the evidence with registry.mjs append, or reopen: status <ID> "🔧 BUILT" --reason "no verifier evidence"`, row.ids[0].raw);
       if (row.status === 'LIVE-UNVERIFIED' && row.last.replace(/^🚀\s*LIVE-UNVERIFIED/i, '').replace(/[\s·:—-]/g, '').length < 8)
         warn('LIVEREASON', row.ids[0].raw, `rows marked 🚀 LIVE-UNVERIFIED without the reason the user gave`, row.ids[0].raw);
     }
