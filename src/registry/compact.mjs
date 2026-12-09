@@ -31,7 +31,7 @@ function planCompact(status, keep, id) {
   segs.forEach((s, i) => {
     if (at < 0 && isPointer.test(s.trim())) { at = kept.length; kept.push(s); return; }
     // Open work stays in the row (cross-check B-10): rotate holds a ✅ row back by these words in its status cell.
-    (i < keep || KEEP_DATE_RE.test(s) || LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s) ? kept : moved).push(s);
+    (i < keep || KEEP_DATE_RE.test(s) || LIVE_SIGNAL.test(s) || NAMED_LOOK.test(s) || /\[(attempt|failed) \d+\]/.test(s) ? kept : moved).push(s); // counts stay: moves.mjs reads them
   });
   if (!moved.length) return { segs, kept, moved, status, at, added: 0 };
   const latest = [...moved, at >= 0 ? kept[at] : ''].flatMap((s) => [...s.matchAll(DOCTOR_DATE_RE)].map((m) => m[1])).sort().pop();
