@@ -22,6 +22,20 @@
           }
         ]
       }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/night-journal.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "permissions": {
