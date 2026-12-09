@@ -33,6 +33,9 @@ import { fileURLToPath } from 'node:url';
 class Refusal extends Error {}
 class Conflict extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
+// Refusals with their own exit code: 3 = only the user can unblock it; 4 = busy, run it again in a moment.
+class NeedsHuman extends Refusal {}
+class Busy extends Refusal {}
 const say = (m) => console.log(m);
 
 const DEFAULTS = {
@@ -126,7 +129,7 @@ export const offloadedWords = () => (process.platform === "darwin" ? "offloaded 
 const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim']);
+  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { out._.push(a); continue; }
@@ -312,7 +315,7 @@ function acquireLock(ctx) {
     }
     if (Date.now() - t0 > timeout) {
       const o = lockOwner(lock);
-      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
+      throw new Busy(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
     }
     sleep(delay + Math.random() * delay); delay = Math.min(delay * 2, 100);
   }
@@ -637,11 +640,107 @@ function cmdCompact(ctx, a) {
   });
 }
 
+// ---------- task status moves (decision 2026-12-09) ----------
+// A task row may move only along this table. Any other move needs --reason "<why>" by day (written into the row) and is
+// refused overnight, when nobody can say why. A move to the same status (a new note) is always allowed; a status without
+// a marker (rows written before 2.7) is never judged. 🚀 LIVE-UNVERIFIED (shipped on the user's say-so, no pass) can
+// follow any open status; a closed task (✅ VERIFIED, ✖ VOID) reopens only with a reason.
+const MOVES = {
+  OPEN: ['BUILT', 'LIVE-UNVERIFIED', 'PARKED', 'VOID'],
+  BUILT: ['VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED', 'OPEN', 'PARKED', 'VOID'],
+  VERIFYING: ['VERIFIED', 'LIVE-UNVERIFIED', 'OPEN', 'BUILT', 'PARKED', 'VOID'],
+  VERIFIED: [],
+  'LIVE-UNVERIFIED': ['VERIFIED', 'OPEN'],
+  PARKED: ['OPEN', 'VOID'],
+  VOID: [],
+};
+// Attempts: `start T-12` begins attempt n, written into the row as "[attempt n]". A write that names --attempt must match
+// the row's current attempt, so a late session cannot overwrite a newer attempt; overnight, every status move of a task
+// names it. A verifier's failure (BUILT or VERIFYING back to OPEN) is a failed attempt, written as "[failed n]"; at the
+// limit (clockwork.json failedAttemptLimit, default 2: the overnight skill's "two failed attempts") the task is parked
+// for the user instead, and overnight no new attempt starts on it.
+const night = () => process.env.OVERNIGHT === '1';
+const DEFAULT_FAILED_LIMIT = 2;
+const failedLimit = (cfg) => (Number.isInteger(cfg?.failedAttemptLimit) && cfg.failedAttemptLimit > 0 ? cfg.failedAttemptLimit : DEFAULT_FAILED_LIMIT);
+const countOf = (word) => (s) => { const all = [...String(s).matchAll(new RegExp(`\\[${word} (\\d+)\\]`, 'g'))]; return all.length ? Number(all.at(-1)[1]) : 0; };
+const attemptOf = countOf('attempt');
+const failedOf = countOf('failed');
+// Writes "[word n]" into a status text: replaces the last "[word <number>]" or adds " · [word n]".
+function withCount(s, word, n) {
+  const re = new RegExp(`\\[${word} \\d+\\]`, 'g');
+  const all = [...String(s).matchAll(re)];
+  if (!all.length) return `${s} · [${word} ${n}]`;
+  const last = all.at(-1);
+  return s.slice(0, last.index) + `[${word} ${n}]` + s.slice(last.index + last[0].length);
+}
+const PARKED_FOR_USER = 'needs the user:';
+const parkedByStop = (s) => /^⏸/u.test(String(s).trim()) && String(s).includes(PARKED_FOR_USER);
+const allowedFrom = (from) => (MOVES[from] || []).join(', ') || 'nothing (final)';
+
+// One write on a task row: checks the attempt it names, the move, and counts a verifier's failure. Returns the status text
+// to write; sets ctx.next (the one command to run next) and ctx.exitCode 3 when the task is parked for the user.
+function judgeTaskMove(ctx, a, id, s, built) {
+  const from = classify(s), to = classify(built), cur = attemptOf(s);
+  const named = a.attempt !== undefined;
+  if (named && Number(a.attempt) !== cur) refuse(`${id} is at attempt ${cur}; this write names attempt ${a.attempt}, so another attempt owns the task now. Nothing was written: see registry.mjs show ${id}`);
+  if (!MOVES[from] || !MOVES[to] || from === to) return built;
+  // What only the user can unblock comes first: overnight, naming the attempt would not make these moves possible.
+  if (night() && from === 'PARKED' && parkedByStop(s)) throw new NeedsHuman(`${id} is parked for the user after failed attempts; overnight it is not reopened. Leave it in the handover`);
+  if (night() && !MOVES[from].includes(to)) throw new NeedsHuman(`${id}: ${from} → ${to} is not an allowed move (from ${from}: ${allowedFrom(from)}), and overnight no exception is made. Leave it for the user in the handover`);
+  if (night() && !named) refuse(`overnight, a task's status move names its attempt: add --attempt ${cur} (registry.mjs start ${id} begins one), so a late session cannot overwrite a newer attempt`);
+  let out = built;
+  if (!MOVES[from].includes(to)) {
+    if (!a.reason || !String(a.reason).trim()) refuse(`${id}: ${from} → ${to} is not an allowed move (from ${from}: ${allowedFrom(from)}). By day it needs --reason "<why>", which is written into the row`);
+    out = `${out} · off-table ${from} → ${to}: ${cellText(a.reason)}`;
+  }
+  if ((from === 'BUILT' || from === 'VERIFYING') && to === 'OPEN') {
+    const n = failedOf(s) + 1;
+    out = withCount(out, 'failed', n);
+    if (n >= failedLimit(ctx.cfg)) {
+      const lead = LEAD_RE.exec(out);
+      out = `⏸ PARKED ${PARKED_FOR_USER} ${n} failed attempts ·${lead ? out.slice(lead[0].length) : ` ${out}`}`;
+      ctx.exitCode = 3;
+      ctx.next = `ask the user about ${id}: its verification failed ${n} times (the row says why). Reopen it only on their word: registry.mjs status ${id} "⬜ OPEN <what changes>"`;
+      return out;
+    }
+  }
+  const at = named ? ` --attempt ${cur}` : '';
+  if (to === 'BUILT') ctx.next = `a fresh verifier checks it (verify-task skill), which first sets: registry.mjs status ${id} "🔎 VERIFYING"${at}`;
+  else if (to === 'VERIFYING') ctx.next = `when the verifier passes: registry.mjs status ${id} "✅ VERIFIED verifier PASS sha <sha7> · <the verdict file>"${at}`;
+  else if (to === 'OPEN') ctx.next = `start the next attempt: registry.mjs start ${id}`;
+  return out;
+}
+
+// start T-12: begins the next attempt on an open task and prints the number the attempt's writes name.
+function cmdStart(ctx, a) {
+  const id = a._[1];
+  if (!id) refuse('usage: start <ID>');
+  return editStatus(ctx, a, (s) => {
+    const cls = classify(s);
+    if (cls === 'PARKED' && parkedByStop(s)) throw new NeedsHuman(`${id} is parked for the user after failed attempts: ask them before a new attempt`);
+    if (cls !== 'OPEN') refuse(`${id} is ${cls || 'without a status'}: an attempt starts from ⬜ OPEN`);
+    const n = attemptOf(s) + 1;
+    ctx.next = `build ${id}; every status write of this attempt names it: registry.mjs status ${id} "🔧 BUILT …" --attempt ${n}`;
+    return withCount(s, 'attempt', n);
+  });
+}
+
+// moves: the table above, so skills and docs quote the tool instead of copying it.
+function cmdMoves() {
+  for (const [from, to] of Object.entries(MOVES)) say(`${from} → ${to.join(', ') || '(final)'}`);
+  say('Any other move: --reason "<why>" by day, written into the row; refused overnight.');
+  say(`A verifier's failure (BUILT or VERIFYING → OPEN) counts as a failed attempt; at the limit (failedAttemptLimit, default ${DEFAULT_FAILED_LIMIT}) the task is parked for the user.`);
+  return 'moves';
+}
+
 function cmdAppend(ctx, a) {
   // `append T-3 "…"` without --text: sessions write it that way often enough that refusing only costs a retry.
   const text = a.text ?? a._.slice(2).join(' ');
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
-  return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
+  return editStatus(ctx, a, (s) => {
+    if (a.attempt !== undefined && Number(a.attempt) !== attemptOf(s)) refuse(`${a._[1]} is at attempt ${attemptOf(s)}; this write names attempt ${a.attempt}, so another attempt owns the task now. Nothing was written`);
+    return `${s} · ${cellText(text)}`;
+  });
 }
 // The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
 function isTaskFile(ctx, f) {
@@ -685,7 +784,8 @@ function cmdStatus(ctx, a) {
   const next = normStatus(a._[2] || '');
   const id = parseId(a._[1]);
   // A T-prefixed ID, or any row in the task file however --file spells it.
-  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const task = !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const gated = next.startsWith('✅') && task;
   const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
@@ -695,7 +795,8 @@ function cmdStatus(ctx, a) {
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT or 🔎 VERIFYING: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
-    const m = LEAD_RE.exec(s); return m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    return task ? judgeTaskMove(ctx, a, a._[1], s, built) : built;
   });
 }
 
@@ -1146,9 +1247,10 @@ function cmdSecrets(ctx, a) {
   if (hits.length) refuse(`${hits.length} possible secret(s) in ${files.length} file(s); remove each or confirm it is not one before sending`);
   return `secrets: 0 hits in ${files.length} file(s)${skipped.length ? `, ${skipped.length} not scanned` : ''}`;
 }
-const NO_ROOT = new Set(['now', 'port', 'secrets']);
+const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
-  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
+  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
+  start: cmdStart, moves: cmdMoves };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -1160,22 +1262,40 @@ function denied(ctx, e) {
     + `add "sandbox": {"filesystem": {"allowWrite": ["${regDir}", "${state}"]}} to .claude/settings.local.json and restart the session, or run this command from a session in the main checkout. `
     + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
 }
+// Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
+// is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message }, exit }.
+// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (the write may have happened: a task parked for them)
+// · 4 busy (the registry lock is held): run it again in a moment.
 function main() {
   const ctx = { lock: null };
+  const json = process.argv.includes('--json');
+  const command = process.argv[2] || '';
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
+  const done = (result) => {
+    const exit = ctx.exitCode || 0;
+    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
+    else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
+    process.exitCode = exit;
+  };
+  const fail = (code, message, exit) => {
+    if (json) say(JSON.stringify({ ok: false, command, error: { code, message }, exit }));
+    else say(`ERR ${message}`);
+    process.exitCode = exit;
+  };
   try {
     const a = parseArgs(process.argv.slice(2));
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
-    if (NO_ROOT.has(a._[0])) { say(`OK ${fn(ctx, a)}`); process.exitCode = 0; return; }
+    if (NO_ROOT.has(a._[0])) { done(fn(ctx, a)); return; }
     if (a.root) process.env.CLOCKWORK_ROOT = path.resolve(a.root);
     ctx.root = resolveRoot(); ctx.cfg = loadConfig(ctx.root);
-    say(`OK ${fn(ctx, a)}`);
-    process.exitCode = 0;
+    done(fn(ctx, a));
   } catch (e) {
-    if (e instanceof Refusal || e instanceof Conflict) { say(`ERR ${e.message}`); process.exitCode = 1; }
-    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) { say(`ERR ${denied(ctx, e)}`); process.exitCode = 1; }
-    else { console.error(e?.stack || e); say(`ERR crash: ${e?.message || e}`); process.exitCode = 2; }
+    if (e instanceof NeedsHuman) fail('needs-human', e.message, 3);
+    else if (e instanceof Busy) fail('busy', e.message, 4);
+    else if (e instanceof Refusal || e instanceof Conflict) fail('refused', e.message, 1);
+    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) fail('denied', denied(ctx, e), 1);
+    else { console.error(e?.stack || e); fail('crash', `crash: ${e?.message || e}`, 2); }
   }
 }
 // Run only as a command; guard-edit imports the claim helpers above without running anything.

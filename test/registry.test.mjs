@@ -113,13 +113,13 @@ test('(b) stale lock: a dead PID, or an old lock from another machine, is broken
   plant(process.pid, 120);
   let held = sha(tasks(root));
   r = run(root, ['mint', 'T', '--title', 'live old holder'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
-  assert.equal(r.code, 1, r.out); assert.match(r.last, /^ERR registry lock busy/); assert.doesNotMatch(r.out, /broke/);
+  assert.equal(r.code, 4, r.out); assert.match(r.last, /^ERR registry lock busy/); assert.doesNotMatch(r.out, /broke/);
   assert.equal(sha(tasks(root)), held, 'a live holder is never broken, however old its lock');
   fs.rmSync(lock, { recursive: true });
   plant(process.pid);
   const before = sha(tasks(root));
   r = run(root, ['mint', 'T', '--title', 'blocked'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
-  assert.equal(r.code, 1); assert.match(r.last, /^ERR registry lock busy/);
+  assert.equal(r.code, 4); assert.match(r.last, /^ERR registry lock busy/);
   assert.equal(sha(tasks(root)), before);
   fs.rmSync(lock, { recursive: true });
 });
@@ -705,7 +705,7 @@ test('compact takes the registry lock: while another process holds it, compact w
   fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'held-by-test', cmd: 'test', since: new Date().toISOString() }));
   const before = sha(tasks(root));
   const r = run(root, ['compact', 'T-1'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
-  assert.equal(r.code, 1, r.out); assert.match(r.last, /registry lock busy/);
+  assert.equal(r.code, 4, r.out); assert.match(r.last, /registry lock busy/);
   assert.equal(sha(tasks(root)), before);
   assert.ok(!fs.existsSync(hist(root, 'T-1')), 'no history written without the lock');
   fs.rmSync(lock, { recursive: true });

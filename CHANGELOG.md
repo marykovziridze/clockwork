@@ -3,13 +3,18 @@
 ## Unreleased
 
 **Added**
+- `registry.mjs start T-<n>` begins a numbered attempt (`[attempt n]` in the row); a write naming `--attempt` must match it, so a late session cannot overwrite a newer attempt. Overnight, every status move of a task names its attempt.
+- `registry.mjs --json` (one JSON object as the last line), a `NEXT:` line naming the one next command, and exit 3 when only the user can unblock it.
 - CI on GitHub Actions: the offline tests run on macOS, Linux and Windows on every push. macOS and Linux pass; Windows reports its failures without failing the build.
 - A size limit in CI: no code file over 600 lines (tests 800); the files already larger may only shrink (`dev/check-size.mjs`).
 - A guard reference check: the guard's answers to 3,057 inputs (Bash, PowerShell, Monitor; by day and overnight) are recorded, and CI fails if one changes (`dev/guard-corpus.mjs`).
 - `docs/development.md`: the checks and how the built files are made.
 
 **Changed**
-- `guard-bash.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/onboard/`, 13 parts) by `dev/build.mjs`. Each still ships as one file (projects get one `guard-bash.mjs`; `onboard.mjs` stays in the kit's `plugin/onboard/`), with the same code: only blank lines and a "GENERATED" line differ.
+- Task statuses follow a table (`registry.mjs moves`): a move outside it needs `--reason "…"` by day, written into the row, and is refused overnight. A closed task (✅ VERIFIED, ✖ VOID) no longer reopens silently.
+- A verifier's BLOCK sets the task back to ⬜ OPEN (it was 🔧 BUILT): it is a failed attempt. At the second failed attempt (`failedAttemptLimit` in clockwork.json) the task is parked for the user.
+- registry.mjs exits 4 when its lock is busy (it was 1), so a caller can tell "run it again" from "refused".
+- `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/registry/`, 15; `src/onboard/`, 13) by `dev/build.mjs`. Each still ships as one file (projects get one `guard-bash.mjs` and one `registry.mjs`; `onboard.mjs` stays in the kit's `plugin/onboard/`), with the same code as before the split: only blank lines and a "GENERATED" line differ.
 - Onboarding and session-start take the offloaded-file wording from `registry.mjs` (`offloadedWords()`), like the other tools. Only macOS ever detects an offloaded file, so users see no change; the tests now run the same on every platform.
 
 **Fixed**

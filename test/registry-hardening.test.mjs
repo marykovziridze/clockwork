@@ -54,7 +54,7 @@ test('Fix 23 (B-9): a lock whose holder is alive on this machine is not broken (
   const t = new Date(Date.now() - 300_000); fs.utimesSync(path.join(lock, 'owner.json'), t, t); fs.utimesSync(lock, t, t); // 5 min: older than 60 s, younger than 10 min
   const before = tasks(root);
   const r = run(root, ['mint', 'T', '--title', 'x', '--cells', 'a|preview|b'], { CLOCKWORK_LOCK_TIMEOUT_MS: '400' });
-  assert.equal(r.code, 1, r.out); assert.match(r.last, /registry lock busy .*held by PID \d+ \(rotate TASKS\.md\)/); assert.doesNotMatch(r.out, /broke/);
+  assert.equal(r.code, 4, r.out); assert.match(r.last, /registry lock busy .*held by PID \d+ \(rotate TASKS\.md\)/); assert.doesNotMatch(r.out, /broke/);
   assert.equal(tasks(root), before);
 });
 
@@ -147,7 +147,7 @@ test('Fix 23 follow-up (N-12): a left-over lock whose PID was reused is broken (
   }
   plant(process.pid, new Date(Date.now() + 1000).toISOString());
   r = run(root, ['mint', 'T', '--title', 'c'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
-  assert.equal(r.code, 1); assert.match(r.last, /If no registry command is running .*delete that folder and run this again/);
+  assert.equal(r.code, 4); assert.match(r.last, /If no registry command is running .*delete that folder and run this again/);
   fs.rmSync(lock, { recursive: true });
 });
 

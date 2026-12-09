@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { Conflict, LOCK_LIVE_MAX_MS, LOCK_STALE_MS, processStart, refuse, say } from './defs.mjs';
+import { Busy, Conflict, LOCK_LIVE_MAX_MS, LOCK_STALE_MS, processStart, say } from './defs.mjs';
 import { exists, sleep } from './helpers.mjs';
 import { parse } from './parse.mjs';
 
@@ -53,7 +53,7 @@ function acquireLock(ctx) {
     }
     if (Date.now() - t0 > timeout) {
       const o = lockOwner(lock);
-      refuse(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
+      throw new Busy(`registry lock busy for ${Math.round(timeout / 1000)} s: ${lock} held by ${o ? `PID ${o.pid} (${o.cmd}) since ${o.since}` : 'unknown holder'}. If no registry command is running (no other session is writing rows), the lock is left over: delete that folder and run this again`);
     }
     sleep(delay + Math.random() * delay); delay = Math.min(delay * 2, 100);
   }
