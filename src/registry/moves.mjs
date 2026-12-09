@@ -1,8 +1,6 @@
 // registry source: Task status moves: which status may follow which. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
-import fs from 'node:fs';
-import path from 'node:path';
 import { NeedsHuman, refuse, say } from './defs.mjs';
-import { cellText, offloadState } from './helpers.mjs';
+import { cellText } from './helpers.mjs';
 import { classify } from './parse.mjs';
 
 // ---------- task status moves (decision 2026-12-09) ----------
@@ -19,17 +17,9 @@ const MOVES = {
   PARKED: ['OPEN', 'BUILT', 'LIVE-UNVERIFIED', 'VOID'],
   VOID: [],
 };
-// Overnight: OVERNIGHT=1, or a live overnight run of this project (its launcher's lock names a running process). The
-// lock counts too, so "OVERNIGHT=0 node registry.mjs …" inside the night session cannot switch the rule off.
-function night(ctx) {
-  if (process.env.OVERNIGHT === '1') return true;
-  const lock = path.join(ctx.root || '.', '.claude', '.state', 'overnight.lock');
-  try {
-    if (offloadState(lock) !== 'local') return false;
-    for (const m of fs.readFileSync(lock, 'utf8').matchAll(/^pid=(\d+)$/gm)) { try { process.kill(Number(m[1]), 0); return true; } catch (e) { if (e.code === 'EPERM') return true; } }
-  } catch { /* no lock: not overnight */ }
-  return false;
-}
+// Overnight: OVERNIGHT=1, which overnight.sh sets for the night session. guard-bash refuses, overnight, any command that
+// sets or removes OVERNIGHT (OVERNIGHT=0 node …, env -u, unset, export), so the night cannot switch this rule off.
+const night = () => process.env.OVERNIGHT === '1';
 const allowedFrom = (from) => MOVES[from].join(', ') || 'nothing (final)';
 
 // One status write on a task row: returns the status text to write and sets ctx.next, the one command to run next.
@@ -39,7 +29,7 @@ export function judgeTaskMove(ctx, a, id, s, built) {
   if (!MOVES[from] || !MOVES[to] || from === to) return reason ? `${built} · ${reason}` : built;
   let out = built;
   if (!MOVES[from].includes(to)) {
-    if (night(ctx)) throw new NeedsHuman(`${id}: ${from} → ${to} is not an allowed move (from ${from}: ${allowedFrom(from)}), and overnight no exception is made. Leave it for the user in the handover`);
+    if (night()) throw new NeedsHuman(`${id}: ${from} → ${to} is not an allowed move (from ${from}: ${allowedFrom(from)}), and overnight no exception is made. Leave it for the user in the handover`);
     if (!reason) refuse(`${id}: ${from} → ${to} is not an allowed move (from ${from}: ${allowedFrom(from)}). By day it needs --reason "<why>", which is written into the row`);
     out = `${out} · off-table ${from} → ${to}: ${reason}`;
   } else if (reason) out = `${out} · ${reason}`;

@@ -12,6 +12,7 @@
 **Changed**
 - Task statuses follow a table (`registry.mjs moves`): a move outside it needs `--reason "…"` by day, written into the row, and is refused overnight. A closed task (✅ VERIFIED, ✖ VOID) no longer reopens silently.
 - A verifier's BLOCK sets the task back to ⬜ OPEN (it was 🔧 BUILT): the work is redone. A task shipped without a pass (🚀 LIVE-UNVERIFIED) can still go to a verifier later.
+- Overnight, guard-bash refuses any command that sets or removes OVERNIGHT (`OVERNIGHT=0 …`, `env -u`, `env -i`, `export`, `unset`), so the night cannot switch its own rules off.
 - registry.mjs exits 4 when its lock is busy (it was 1), so a caller can tell "run it again" from "refused".
 - `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` are built from source modules (`src/guard-bash/`, 16 parts; `src/registry/`, 15; `src/onboard/`, 13) by `dev/build.mjs`. Each still ships as one file (projects get one `guard-bash.mjs` and one `registry.mjs`; `onboard.mjs` stays in the kit's `plugin/onboard/`), with the same code as before the split: only blank lines and a "GENERATED" line differ.
 - Onboarding and session-start take the offloaded-file wording from `registry.mjs` (`offloadedWords()`), like the other tools. Only macOS ever detects an offloaded file, so users see no change; the tests now run the same on every platform.
