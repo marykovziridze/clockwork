@@ -167,6 +167,7 @@ test('N16 the window never starts working: the report exists, says so, and lists
   assert.equal(firstReport.code, 0, firstReport.text);
   assert.equal(firstReport.text, ['Night DATE HH:MM → HH:MM · 3 planned',
     'Launched HH:MM. Nothing was recorded after the launch: the window probably never started working. Every planned task is listed under never reached. Look at .claude/.state/overnight-DATE.log.',
+    'The ledger (PM/overnight/OVERNIGHT-LEDGER.md) does not exist, so no FLAGGED line of the night can be shown.',
     'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3', FOOT, 'OK night DATE', ''].join('\n'));
   assert.equal(plain(morning.done.facts.report.stdout) + '\n', firstReport.text);
   const ctx = plain(morning.done.facts.sessionStart);
