@@ -315,7 +315,7 @@ test('--write saves reports/NIGHT-<date>.md once and never overwrites; a second 
   const second = launch(root, { startAgo: 30 });
   const r = nightReport(root, { save: true });
   const want = hm(second) === hm(start) && ymd(second) === ymd(start) ? null : ymd(second) === ymd(start) ? `.claude/reports/NIGHT-${ymd(second)}-${hm(second).replace(':', '')}.md` : `.claude/reports/NIGHT-${ymd(second)}.md`;
-  if (want) { assert.deepEqual(r.saved, { path: want, wrote: true }); assert.equal(fs.readFileSync(file, 'utf8'), body); }
+  if (want) { assert.deepEqual(r.saved, { path: want, wrote: true, provisional: false }); assert.equal(fs.readFileSync(file, 'utf8'), body); }
   assert.equal(nightReport(root).saved, null, 'reading the report saves nothing');
 });
 
@@ -422,11 +422,14 @@ test('review 7: a journal of 200,000 lines is read without an error', () => {
   const root = project();
   const start = launch(root, { startAgo: 3600 });
   fs.mkdirSync(state(root, 'night'), { recursive: true });
-  const line = (i) => JSON.stringify({ t: start + (i % 3000), k: 'guard', tool: 'Bash', what: 'x', why: 'y' });
+  // half of them commands on one task (second review, 4: grouping them by task must not copy the list per line)
+  const line = (i) => JSON.stringify(i % 2 ? { t: start + (i % 3000), k: 'reg', id: 'T-1', cmd: 'append', exit: 0, text: 'a note', last: 'OK T-1' } : { t: start + (i % 3000), k: 'guard', tool: 'Bash', what: 'x', why: 'y' });
   fs.writeFileSync(state(root, 'night', `${start}.jsonl`), Array.from({ length: 200000 }, (_, i) => line(i)).join('\n') + '\n');
-  const r = nightReport(root);
-  assert.equal(r.guard.length, 200000); assert.equal(r.lastActivity, start + 2999);
-  assert.match(r.text, /THE GUARD REFUSED 200000 COMMANDS\n/);
+  const t0 = Date.now(), r = nightReport(root), took = Date.now() - t0;
+  assert.equal(r.guard.length, 100000); assert.equal(r.lastActivity, start + 2999);
+  assert.match(r.text, /THE GUARD REFUSED 100000 COMMANDS\n/);
+  assert.equal(r.unfinished[0].id, 'T-1');
+  assert.ok(took < 8000, `the report took ${took} ms for 200,000 lines`);
 });
 
 test('review 8: only the project\'s own path is shortened; a folder whose name merely starts the same is left as it is', () => {
@@ -450,6 +453,85 @@ test('review 9: a night with no stop time on record gets its own wording when it
   assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned$/);
   assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record: the window may have stopped\. Look at /);
   assert.doesNotMatch(r.text, /stop time still ahead/);
+});
+
+// ---------------------------------------------------------------- second review
+test('second review 1 and 6: a path is shortened only as a whole path, the longest spelling first, and before a closing full stop', () => {
+  const root = project();
+  const start = launch(root);
+  const home = os.homedir(), realRoot = fs.realpathSync(root);
+  const tidied = (what) => { assert.equal(nightJournal(root, { k: 'guard', tool: 'Bash', what, why: 'w' }), true); return journalOf(root, start).at(-1).what; };
+  // the project's path inside a longer one (another disk, a backup of the same tree) is another folder
+  assert.equal(tidied(`cat ${root}/a.js /backup${root}/x.js`), `cat a.js /backup${root}/x.js`);
+  assert.equal(tidied(`cat /Volumes/Disk${home}/notes.txt ${home}/notes.txt`), `cat /Volumes/Disk${home}/notes.txt ~/notes.txt`);
+  // after a sign that can come before a path
+  assert.equal(tidied(`X=${root}/a --out=${root}/b (${root}/c) "${root}/d" '${home}/e' a:${root}/f`), 'X=a --out=b (c) "d" \'~/e\' a:f');
+  // a full stop that ends a sentence ends the path; one inside a name does not
+  assert.equal(tidied(`refused in ${root}. See ${home}.`), 'refused in .. See ~.');
+  assert.equal(tidied(`ls ${root}.old "${root}." ${root}.git/config`), `ls ${root}.old ".." ${root}.git/config`);
+  // The longest spelling goes first. A stand-in project: its real path holds a shorter spelling of the same folder
+  // (as /private/tmp/p holds /tmp/p on macOS), which is what the journal is given as root.
+  const short = path.join(TMP, 'lnk'), long = path.join(TMP, 'deep', 'lnk');
+  fs.mkdirSync(path.join(TMP, 'deep'), { recursive: true });
+  fs.renameSync(root, long); fs.symlinkSync(long, short);
+  nightJournal(short, { k: 'guard', tool: 'Bash', what: `cat ${fs.realpathSync(long)}/b/a.js ${short}/c.js /backup${short}/x.js`, why: 'w' });
+  assert.equal(journalOf(long, start).at(-1).what, `cat b/a.js c.js /backup${short}/x.js`);
+  assert.ok(realRoot.length > 1);
+});
+
+test('second review 2: a night that never started, with a planned task verified before it, words its note to match the sections', () => {
+  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |']);
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
+  const r = nightReport(root);
+  assert.equal(r.notes[0], `Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working. Every planned task not verified before the night is listed under never reached. Look at .claude/.state/overnight-${ymd(start)}.log.`);
+  assert.deepEqual([r.already.map((x) => x.id), r.never.map((x) => x.id)], [['T-1'], ['T-2']]);
+  assert.match(r.brief[1], /not verified before the night is listed under never reached/);
+});
+
+test('second review 3: a window that dies on a task outside the plan still gets the "probably stopped" warning; a parked task does not ask for one', () => {
+  // every planned task is closed, then the window dies at work on T-5, hours before the stop time
+  const rows = ['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-5 | five | 🔧 BUILT sha def5678 |'];
+  const root = project(rows);
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
+  const closed = { t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: 'OK T-1' };
+  backdate(root, start, [closed, { t: start + 3.5 * 3600, k: 'reg', id: 'T-5', cmd: 'status', exit: 0, text: '🔧 BUILT sha def5678', last: 'OK T-5' }]);
+  let r = nightReport(root);
+  assert.deepEqual(r.unfinished.map((x) => x.id), ['T-5']);
+  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 4 h 30 min before the stop time: the window probably stopped\. Look at /);
+  // decided: a task the night parked is dealt with (it waits for the user, not for the window), so a night that
+  // closed or parked everything planned and then went quiet is not called stopped
+  const parked = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⏸ PARKED needs the logo |']);
+  const s2 = launch(parked, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
+  backdate(parked, s2, [{ ...closed, t: s2 + 600 }, { t: s2 + 900, k: 'reg', id: 'T-2', cmd: 'status', exit: 0, text: '⏸ PARKED needs the logo', last: 'OK T-2' }]);
+  r = nightReport(parked);
+  assert.deepEqual([r.done.length, r.parked.length, r.notes], [1, 1, []]);
+});
+
+test('second review 5: a report saved before the night is settled is provisional, and the first settled save replaces it, once', () => {
+  const root = project();
+  const start = launch(root, { startAgo: 3600, stopIn: -60 });
+  fs.writeFileSync(state(root, 'overnight.lock'), 'pid=1\n'); // the window is open, writing its handover at the stop time
+  reg(root, ['status', 'T-1', '🔧 BUILT sha abc1234'], { night: true });
+  const first = reg(root, ['night', '--write'], { night: true });
+  const rel = `.claude/reports/NIGHT-${ymd(start)}.md`, file = path.join(root, rel);
+  assert.match(first.out, new RegExp(`\\nsaved ${rel.replace(/\./g, '\\.')} \\(provisional: the night is still running; a save after it is settled replaces it\\)\\nOK night`));
+  assert.match(fs.readFileSync(file, 'utf8'), /^Provisional: saved while the night was still running\. The first save after the night is settled replaces this file\.\n\n# Night report /);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /T-2 {2}not finished/);
+  // session start does not save while the night is unsettled, and leaves the provisional file as it is
+  assert.equal(nightReport(root, { save: 'over' }).saved, null);
+  // the window closes one more task, then ends; the next save is the settled one and replaces the provisional file
+  reg(root, ['status', 'T-2', '🔧 BUILT sha def5678'], { night: true });
+  fs.rmSync(state(root, 'overnight.lock'));
+  const settled = nightReport(root, { save: 'over' });
+  assert.deepEqual(settled.saved, { path: rel, wrote: true, provisional: false, replaced: true });
+  const body = fs.readFileSync(file, 'utf8');
+  assert.match(body, /^# Night report /); assert.match(body, /T-2 {2}not finished: built at def5678, not checked/);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)], 'one file, no temp copy left');
+  // a settled report is never overwritten
+  reg(root, ['status', 'T-3', '🔧 BUILT sha 1234567'], { night: true });
+  assert.deepEqual(nightReport(root, { save: true }).saved, { path: rel, wrote: false, provisional: false });
+  assert.match(reg(root, ['night', '--write']).out, /\nalready saved: .*\(a saved report is never overwritten\)\n/);
+  assert.equal(fs.readFileSync(file, 'utf8'), body);
 });
 
 // ---------------------------------------------------------------- the hooks that write

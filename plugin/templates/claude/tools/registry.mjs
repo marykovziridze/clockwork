@@ -1231,10 +1231,14 @@ export function nightJournal(root, e) {
     if (Number.isInteger(e.exit)) line.exit = e.exit;
     const what = e.what ?? (e.tool ? whatOf(root, e.tool, e.input) : '');
     // the project's own path and the home folder are left out: a line is copied into a report that may be committed
-    // (only as a whole path: /x/app inside /x/app-backup is another folder and is left alone)
+    // Only as a whole path: it must start the text or follow a space, a quote or a sign such as = ( : and end at a / or
+    // where the path ends (a full stop that closes a sentence ends it too). /x/app inside /x/app-backup or inside
+    // /mnt/x/app is another folder and is left alone. The longest folder goes first, so a real path that holds a
+    // shorter spelling of the project (/private/tmp/p and /tmp/p) is shortened whole.
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sep = esc(path.sep);
-    const strip = (x, dir, to) => (dir.length > 1 ? x.replace(new RegExp(`${esc(dir)}(?:${sep}(?=[^\\s"'])|(?![\\w.~-]))`, 'g'), (m) => (to === '.' && m.endsWith(path.sep) ? '' : m.endsWith(path.sep) ? to + path.sep : to)) : x);
-    const tidy = (v) => [[root, '.'], [real(root), '.'], [os.homedir(), '~']].reduce((x, [dir, to]) => strip(x, dir, to), String(v)).replace(KEYISH, (m, lead) => `${lead || ''}<hidden>`);
+    const dirs = [[root, '.'], [real(root), '.'], [os.homedir(), '~'], [real(os.homedir()), '~']].filter(([d], k, all) => d.length > 1 && all.findIndex(([x]) => x === d) === k).sort((a, b) => b[0].length - a[0].length);
+    const strip = (x, dir, to) => x.replace(new RegExp(`(?<=^|[\\s"'\`=(\\[{<>,;:|&])${esc(dir)}(?:${sep}(?=[^\\s"'\`])|(?![\\w~-]|\\.(?![\\s"'\`)]|$)))`, 'g'), (m) => (!m.endsWith(path.sep) ? to : to === '.' ? '' : to + path.sep));
+    const tidy = (v) => dirs.reduce((x, [dir, to]) => strip(x, dir, to), String(v)).replace(KEYISH, (m, lead) => `${lead || ''}<hidden>`);
     for (const [k, v, n] of [['what', what, 200], ['why', e.why, 200], ['text', e.text, 200], ['last', e.last, 120]]) if (v) line[k] = cut(tidy(v), n);
     let text = JSON.stringify(line);
     while (Buffer.byteLength(text) > MAX_LINE) {
@@ -1360,7 +1364,7 @@ export function nightReport(root, opts = {}) {
   let rows = new Map();
   try { rows = rowsOf(root, cfg); } catch (e) { notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
   const byId = new Map();
-  for (const e of journal.lines) { const id = e.k === 'reg' ? idKey(e.id) : ''; if (id) byId.set(id, [...(byId.get(id) || []), e]); }
+  for (const e of journal.lines) { const id = e.k === 'reg' ? idKey(e.id) : ''; if (!id) continue; if (!byId.has(id)) byId.set(id, []); byId.get(id).push(e); }
   const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], already: [], parked: [], unfinished: [], never: [], minted: [], notes };
   const ids = [...(plan.ids || []), ...[...byId.keys()].filter((id) => !(plan.ids || []).includes(id))];
   for (const id of ids) {
@@ -1381,11 +1385,12 @@ export function nightReport(root, opts = {}) {
   r.over = (l.stop > 0 && now >= l.stop) || !locked;
   r.settled = !locked || (l.stop > 0 && now >= l.stop + SAVE_GRACE);
   const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
-  // nothing planned is left: every planned task was closed this night, or was closed before it began
-  const closed = new Set([...r.done, ...r.already].map((x) => x.id));
-  const allDone = !!plan.ids?.length && plan.ids.every((id) => closed.has(id));
+  // Nothing is left for the night to do: every planned task was closed this night, closed before it began, or parked
+  // by it (a parked task waits for the user, not for the window), and no task it touched, planned or not, is unfinished.
+  const settledIds = new Set([...r.done, ...r.already, ...r.parked].map((x) => x.id));
+  const allDone = !!plan.ids?.length && plan.ids.every((id) => settledIds.has(id)) && !r.unfinished.length;
   if (plan.note) notes.unshift(plan.note);
-  if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working. ${plan.ids?.length ? 'Every planned task is listed under never reached. ' : ''}Look at ${log}.`);
+  if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working. ${!plan.ids?.length ? '' : r.already.length ? 'Every planned task not verified before the night is listed under never reached. ' : 'Every planned task is listed under never reached. '}Look at ${log}.`);
   else if (end - r.lastActivity > 30 * 60 && !allDone) {
     notes.unshift(`${now >= l.stop && l.stop ? `Last activity ${hm(r.lastActivity)}, ${span(l.stop - r.lastActivity)} before the stop time: the window probably stopped.` : `Last activity ${hm(r.lastActivity)}, ${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}: the window may have stopped.`}`
       + `${journal.lines.at(-1)?.k === 'denied' ? ' Its last recorded events are refusals by Claude Code: it was probably waiting at a prompt.' : ''} Look at ${log}.`);
@@ -1421,16 +1426,24 @@ export function nightReport(root, opts = {}) {
   return r;
 }
 
-// <registryDir>/reports/NIGHT-<date>.md, never overwritten: a night that already has its file keeps it (the file names
-// its launch), and a second launch on the same date gets NIGHT-<date>-<HHMM>.md.
+// <registryDir>/reports/NIGHT-<date>.md. A report saved once the night is settled is never overwritten: that night keeps
+// its file (the file names its launch), and a second launch on the same date gets NIGHT-<date>-<HHMM>.md.
+// A report saved before the night is settled (`night --write` from the night's own window) is provisional: its first
+// line says so, and a later save of the same launch replaces it, until the first settled save, which stays.
+const PROVISIONAL = 'Provisional: saved while the night was still running. The first save after the night is settled replaces this file.';
 function saveNight(root, cfg, r) {
-  const dir = path.join(root, cfg.registryDir || '.claude', 'reports'), mark = `Launch: ${r.start}`;
-  const body = `# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`; this file is not updated afterwards.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
+  const dir = path.join(root, cfg.registryDir || '.claude', 'reports'), mark = `Launch: ${r.start}`, provisional = !r.settled;
+  const body = `${provisional ? `${PROVISIONAL}\n\n` : ''}# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`${provisional ? '' : '; this file is not updated afterwards'}.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
   fs.mkdirSync(dir, { recursive: true });
   for (const name of [`NIGHT-${r.date}.md`, `NIGHT-${r.date}-${hm(r.start).replace(':', '')}.md`]) {
     const file = path.join(dir, name), rel = path.relative(root, file);
-    try { fs.writeFileSync(file, body, { flag: 'wx' }); return { path: rel, wrote: true }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    if ((localText(file) || '').includes(mark)) return { path: rel, wrote: false };
+    try { fs.writeFileSync(file, body, { flag: 'wx' }); return { path: rel, wrote: true, provisional }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    const had = localText(file) || '';
+    if (!had.includes(mark)) continue; // another launch's file
+    if (!had.startsWith(PROVISIONAL)) return { path: rel, wrote: false, provisional: false };
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, body); fs.renameSync(tmp, file);
+    return { path: rel, wrote: true, provisional, replaced: true };
   }
   throw new Error(`reports/NIGHT-${r.date}*.md exist for other launches; reports are never overwritten`);
 }
@@ -1440,7 +1453,7 @@ function cmdNight(ctx, a) {
   const r = nightReport(ctx.root, { cfg: ctx.cfg, save: !!a.write });
   if (a.json) return r;
   for (const line of r.text.split('\n')) say(line);
-  if (r.saved) say(r.saved.wrote ? `saved ${r.saved.path}` : `already saved: ${r.saved.path} (a saved report is never overwritten)`);
+  if (r.saved) say(r.saved.wrote ? `saved ${r.saved.path}${r.saved.provisional ? ' (provisional: the night is still running; a save after it is settled replaces it)' : ''}` : `already saved: ${r.saved.path} (a saved report is never overwritten)`);
   if (r.saveError) say(`WARN: the report was not saved (${r.saveError})`);
   return r.exists ? `night ${r.date}` : 'night none';
 }
