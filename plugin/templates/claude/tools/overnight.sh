@@ -703,9 +703,9 @@ fi
 release_lock() { rm -f "$LOCK"; }
 trap 'release_lock' ERR
 
-# the guard's limits for this night (launch cap) and a clean slate: no stop file, no launch count from an earlier night
+# the guard's limits for this night (launch cap, stop time), its start time and plan for the morning report (registry.mjs night); a clean slate
 rm -f "$STATE/overnight-stop" "$STATE/overnight-launches"
-printf '{"launchCap": %s, "stopEpoch": %s}\n' "$LAUNCHCAP" "$STOP_EPOCH" > "$STATE/overnight-limits.json"
+node -e 'const [f, cap, stop, plan, ledger] = process.argv.slice(1); require("fs").writeFileSync(f, JSON.stringify({ launchCap: cap === "" ? null : Number(cap), stopEpoch: Number(stop), startEpoch: Math.floor(Date.now() / 1000), plan, ledger }) + "\n")' "$STATE/overnight-limits.json" "$LAUNCHCAP" "$STOP_EPOCH" "$PLAN" "$LEDGER"
 
 # initial prompt: /goal is processed as a command when it is the initial prompt (tested on 2.1.285)
 printf '/goal %s' "$GOAL_TEXT" > "$PROMPTFILE"
