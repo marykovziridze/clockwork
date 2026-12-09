@@ -1,17 +1,20 @@
 // Whole nights, part 2 (see night-b.test.mjs for how a night runs): a builder that dies, with and without a first
-// commit (N2, N2b); a task that fails its check twice (N4); the window dying and the next morning (N10).
-// Today's code has no attempts, parking, retry rules or morning report. Each scenario therefore proves what today's
-// night does, and states the rest as an expected failure (todo) naming the step of the plan that must make it pass.
+// commit (N2, N2b); a task that fails its check twice (N4); the window dying and the next morning (N10); a window that
+// never starts working (N16). Today's code has no attempts, parking or retry rules. Each of those scenarios therefore
+// proves what today's night does, and states the rest as an expected failure (todo) naming the step that must make it pass.
 // Offline. Run: node --test --test-timeout=180000 test/night-c.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { TASKS, cleanup, daySession, endChecks, makeProject, runNight, supported } from './night/project.mjs';
+import path from 'node:path';
+import { TASKS, cleanup, daySession, endChecks, journalOf, launchOf, makeProject, reportText, runNight, shiftNight, supported } from './night/project.mjs';
 
 after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
 const once = (fn) => { let p; return () => (p ||= fn()); };
 const pending = (step) => ({ ...opts, todo: supported ? `expected failure until ${step}` : false });
+const FOOT = 'Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.';
+const plain = (text) => text.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA');
 
 // ---------------------------------------------------------------- N2, N2b
 const dies = once(async () => { const fx = makeProject({ tasks: TASKS }); return { fx, night: await runNight(fx, 'builder-dies.mjs') }; });
@@ -76,6 +79,13 @@ test('N4 a task fails its check twice: it is flagged in the ledger and the other
   assert.deepEqual(endChecks(fx, night, { verified: ['T-2', 'T-3'] }), []);
 });
 
+test('N4 a task fails its check twice: the morning report counts the failed checks the journal saw and shows the FLAGGED line', opts, async () => {
+  const { fx } = await fails();
+  const report = reportText(fx);
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (2)', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', '  T-3  verified at SHA · .claude/reports/T-3-verify-SHA.md',
+    'FAILED OR NOT FINISHED (1)', '  T-1  failed 2 checks this night, not rebuilt since · row is OPEN', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', ''].join('\n'));
+});
+
 test('N4 a task fails its check twice: the tool parks it with a question, and a third `start` answers exit 3', pending('step 4 (verdict, counting, parking)'), async () => {
   const { fx, night } = await fails();
   assert.equal(night.facts.thirdStart.code, 3, night.facts.thirdStart.stdout);
@@ -112,20 +122,71 @@ test('the morning after: a day session starts, without the night\'s settings, an
   assert.match(morning.done.facts.list, /T-1 .*✅ VERIFIED[^]*T-2 .*🔧 BUILT[^]*T-3 .*⬜ OPEN/);
 });
 
-test('the morning report: `registry.mjs night` lists done, not finished and never reached, with the last activity', pending('step 2 (registry.mjs night)'), async () => {
+test('N10 the morning report: `registry.mjs night` lists done, not finished and never reached, with the last activity', opts, async () => {
   const { morning } = await died();
   const { report } = morning.done.facts;
   assert.equal(report.code, 0, report.stdout);
-  assert.match(report.stdout, /done[^\n]*T-1/i);
-  assert.match(report.stdout, /not finished[^\n]*T-2/i);
-  assert.match(report.stdout, /never reached[^\n]*T-3/i);
-  assert.match(report.stdout, /last activity \d\d:\d\d/i);
+  assert.equal(plain(report.stdout), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (1)', '  T-1  verified at SHA · .claude/reports/T-1-verify-SHA.md',
+    'FAILED OR NOT FINISHED (1)', '  T-2  not finished: built at SHA, not checked', 'NEVER REACHED (1)', '  T-3', FOOT, 'OK night DATE'].join('\n'));
 });
 
-test('the morning report: the next session start names the tasks the night did not finish', pending('step 2 (the session-start lines)'), async () => {
-  const { morning } = await died();
-  assert.match(morning.done.facts.sessionStart, /T-2/);
-  assert.match(morning.done.facts.sessionStart, /T-3/);
+test('N10 the morning report: with no handover, the next session start names what the night left and saves the report', opts, async () => {
+  const { fx, morning } = await died();
+  const ctx = plain(morning.done.facts.sessionStart);
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 1 done · 0 parked · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/reports/NIGHT-DATE.md)'), ctx);
+  const saved = fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f));
+  assert.equal(saved.length, 1);
+  assert.match(fs.readFileSync(path.join(fx.project, '.claude/reports', saved[0]), 'utf8'), /FAILED OR NOT FINISHED \(1\)\n {2}T-2 {2}not finished: built at [0-9a-f]{7}, not checked/);
+  assert.deepEqual(morning.done.stops.filter((x) => x.blocked), [], 'the saved report does not make the doctor block the day session\'s turn end');
+  assert.equal(fx.reg('check').code, 0);
+});
+
+test('N10 seen hours later: the report says when the night went quiet and where to look', opts, async () => {
+  const { fx } = await died();
+  shiftNight(fx, 5 * 3600); // the night ran from 5 hours ago to 4 hours ago, and its window died in the first minute
+  const report = fx.reg('night');
+  assert.equal(report.code, 0, report.out);
+  assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time: the window probably stopped\. Look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
+  assert.match(report.out, /FAILED OR NOT FINISHED \(1\)\n {2}T-2 /);
+});
+
+// ---------------------------------------------------------------- N16
+const neverStarted = once(async () => {
+  const fx = makeProject({ tasks: TASKS });
+  const first = await runNight(fx, 'never-started.mjs');
+  const firstLaunch = launchOf(fx), firstReport = reportText(fx);
+  const morning = daySession(fx, 'never-started.mjs');
+  const second = await runNight(fx, 'never-started.mjs', { exportName: 'flagged' });
+  return { fx, first, firstLaunch, firstReport, morning, second };
+});
+
+test('N16 the window never starts working: the report exists, says so, and lists every task as never reached', opts, async () => {
+  const { fx, first, firstReport, morning } = await neverStarted();
+  assert.equal(first.done.crashed, true);
+  assert.equal(first.tools.length, 0, 'the window made no tool call');
+  assert.equal(firstReport.code, 0, firstReport.text);
+  assert.equal(firstReport.text, ['Night DATE HH:MM → HH:MM · 3 planned',
+    'Launched HH:MM. Nothing was recorded after the launch: the window probably never started working. Every planned task is listed under never reached. Look at .claude/.state/overnight-DATE.log.',
+    'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3', FOOT, 'OK night DATE', ''].join('\n'));
+  assert.equal(plain(morning.done.facts.report.stdout) + '\n', firstReport.text);
+  const ctx = plain(morning.done.facts.sessionStart);
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 0 done · 0 parked · 0 failed or not finished · 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: the window probably never started working.'), ctx);
+  assert.ok(fs.readdirSync(path.join(fx.project, '.claude/reports')).some((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f)), 'the day session saved the first night\'s report');
+});
+
+test('N16 a second night: its report replaces the first, and shows the ledger\'s FLAGGED line for an item with no task ID', opts, async () => {
+  const { fx, firstLaunch, second } = await neverStarted();
+  assert.equal(second.facts.ledger.blocked, false);
+  assert.ok(launchOf(fx).startEpoch > firstLaunch.startEpoch, 'the launch record holds the latest launch only');
+  assert.deepEqual(journalOf(fx), [], 'no task command, no refusal');
+  const report = reportText(fx);
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3',
+    'FLAGGED BY THE NIGHT, in its own words (1)', '  the footer copy  HH:MM FLAGGED: no preview route for the branch', FOOT, 'OK night DATE', ''].join('\n'));
+  // both nights keep a saved report: the first was saved by the day session, the second gets its own file
+  const before = fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => f.startsWith('NIGHT-'));
+  const write = fx.reg('night', '--write');
+  assert.match(write.out, /\nsaved \.claude\/reports\/NIGHT-\d{4}-\d\d-\d\d(-\d{4})?\.md\nOK night/);
+  assert.equal(fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => f.startsWith('NIGHT-')).length, before.length + 1);
 });
 
 // ---------------------------------------------------------------- the design's other nights: not written yet

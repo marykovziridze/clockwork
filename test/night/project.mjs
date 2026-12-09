@@ -120,6 +120,7 @@ nohup bash -c "$cmd" </dev/null >/dev/null 2>&1 &`);
 
 // Runs the real launcher. `script` is a file in scenarios/; the fake runs its export `exportName` as the night.
 export function launchNight(fx, script, { exportName = 'night', vars = {}, stopInSecs = 3600, args = [] } = {}) {
+  for (const f of ['night-done.json', 'close-window', 'night-transcript.jsonl']) fs.rmSync(path.join(fx.out, f), { force: true }); // a second night in one fixture
   const env = { ...fx.env, CLOCKWORK_NIGHT_SCRIPT: path.join(SCENARIOS, script), CLOCKWORK_NIGHT_EXPORT: exportName, CLOCKWORK_NIGHT_VARS: JSON.stringify(vars), CLOCKWORK_STOP_EPOCH: String(Math.floor(Date.now() / 1000) + stopInSecs) };
   const r = spawnSync('bash', [path.join(fx.project, '.claude', 'tools', 'overnight.sh'), '--project', fx.project, '--plan', fx.plan, ...args], { env, encoding: 'utf8', timeout: 150000 });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
@@ -152,6 +153,24 @@ export function daySession(fx, script, { exportName = 'morning', vars = {}, prom
   return { code: r.status, output: (r.stdout || '') + (r.stderr || ''), done, transcript, tools: transcript.filter((e) => e.kind === 'tool') };
 }
 
+// The latest launch as overnight.sh recorded it, and the night's journal (one line per event, see registry.mjs night).
+export const launchOf = (fx) => JSON.parse(fs.readFileSync(path.join(fx.state, 'overnight-limits.json'), 'utf8'));
+export const journalOf = (fx) => { try { return fs.readFileSync(path.join(fx.state, 'night', `${launchOf(fx).startEpoch}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+// The report with what differs from run to run replaced: clock times, the date, commit shas.
+export const reportText = (fx) => { const r = fx.reg('night'); return { code: r.code, text: r.out.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA') }; };
+// "Moves time": the whole night is set `secs` earlier (the launch record, every journal line, the marks), the way a
+// test back-dates a file. No clock is faked in the shipped code.
+export function shiftNight(fx, secs) {
+  const limits = launchOf(fx), dir = path.join(fx.state, 'night'), old = path.join(dir, `${limits.startEpoch}.jsonl`);
+  const lines = journalOf(fx).map((l) => JSON.stringify({ ...l, t: l.t - secs }));
+  fs.rmSync(old, { force: true });
+  fs.writeFileSync(path.join(fx.state, 'overnight-limits.json'), JSON.stringify({ ...limits, startEpoch: limits.startEpoch - secs, stopEpoch: limits.stopEpoch - secs }) + '\n');
+  if (lines.length) fs.writeFileSync(path.join(dir, `${limits.startEpoch - secs}.jsonl`), lines.join('\n') + '\n');
+  const back = (f) => { try { const t = new Date(fs.statSync(f).mtimeMs - secs * 1000); fs.utimesSync(f, t, t); } catch { /* no such mark */ } };
+  back(path.join(dir, 'tick'));
+  try { for (const f of fs.readdirSync(path.join(dir, 'activity'))) back(path.join(dir, 'activity', f)); } catch { /* none */ }
+}
+
 // Launch and wait: the usual start of a scenario. Throws with the launcher's output when the night did not start.
 export async function runNight(fx, script, opts = {}) {
   const launch = launchNight(fx, script, { vars: { tasks: fx.tasks }, ...opts });
@@ -166,7 +185,7 @@ export async function runNight(fx, script, opts = {}) {
 // (d) `registry.mjs check` is clean; (e) nothing is ✅ VERIFIED without a verdict file that says PASS for its commit,
 // that commit exists, is not already in main, and holds the task's file passing its check. Also: no turn end (Stop)
 // was blocked, the fake met no deny rule it cannot judge, and every call of every builder ran and exited 0.
-// (b) the report text and (c) the morning lines need step 2 and are separate expected failures.
+// (b) the report text and (c) the morning lines are checked per scenario (reportText, daySession).
 export function endChecks(fx, night, { verified }) {
   const problems = [];
   const git = (...args) => spawnSync('git', args, { cwd: fx.project, env: fx.env, encoding: 'utf8' });

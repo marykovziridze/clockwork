@@ -13,7 +13,7 @@
 //
 // Input shapes, hook order and what a refused call looks like come from test/night/fixtures/ (recorded 2026-12-09,
 // see test/night/README.md), not from guesses. What is NOT emulated: the model, auto mode's own classifier and its
-// pause after 3 blocked actions, the usage limit, the Workflow tool (it does not exist in `claude -p`, so its hook
+// pause after 3 blocked actions (a script can name a call auto mode refuses: `autoDeny`), the usage limit, the Workflow tool (it does not exist in `claude -p`, so its hook
 // input could not be recorded), .worktreeinclude copies into a new worktree, and Claude Code's own removal of an
 // agent's worktree (here every worktree stays).
 //
@@ -106,7 +106,7 @@ export class Session {
   context(agent) {
     const session = this;
     const ctx = agent || { cwd: this.project, agentId: null, agentType: null };
-    const call = async (toolName, toolInput, run, { approve = false } = {}) => {
+    const call = async (toolName, toolInput, run, { approve = false, autoDeny = null } = {}) => {
       const toolUseId = `toolu_${hex(12)}`;
       // assumption (not recorded): after a Stop the night's /goal starts the next turn without a prompt
       if (!ctx.agentId && !session.turnOpen) { session.turnOpen = true; session.log({ kind: 'turn', why: 'the session goes on after a Stop without a new prompt (/goal not met; not recorded)' }); }
@@ -117,6 +117,16 @@ export class Session {
       if (verdict.decision === 'allow') {
         const rule = denyRule(session.settings, toolName, toolInput).rule;
         if (rule) verdict = { decision: 'deny', reason: `Permission to use ${toolName} has been denied by the rule ${rule}`, by: `permissions.deny ${rule}` };
+      }
+      // `autoDeny: "<reason>"`: the script says auto mode refuses this call (its classifier is not emulated). That
+      // fires PermissionDenied with tool_name, tool_input, tool_use_id and reason (hooks reference, "PermissionDenied
+      // input", read 2026-12-09; not recorded). A call a hook refused fires none (recorded); for a call a deny rule
+      // refused it is not known, and the fake fires none.
+      if (verdict.decision === 'allow' && autoDeny) {
+        await session.fire(ctx, 'PermissionDenied', { tool_name: toolName, tool_input: toolInput, tool_use_id: toolUseId, reason: autoDeny }, { effort: false, prompt: false });
+        const result = { blocked: true, by: 'auto mode', asked: false, reason: autoDeny, shown: `Permission for this action was denied: ${autoDeny}` };
+        session.log({ kind: 'tool', tool: toolName, agent: ctx.agentId, cwd: ctx.cwd, input: toolInput, result });
+        return result;
       }
       if (verdict.decision === 'deny') {
         // recorded: the model is shown "PreToolUse:<Tool> hook error: <reason>", and no PostToolUse follows
