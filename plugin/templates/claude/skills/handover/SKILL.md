@@ -25,6 +25,7 @@ The handover points at IDs; it does not restate them.
 - New findings, owed follow-ups and out-of-scope defects: mint rows now (`mint T`, `mint C`, `mint A`; solo mode has no C).
 - Verified client-facing work: a `Q` row in APPROVAL-QUEUE (solo mode: none).
 - Run `node .claude/tools/registry.mjs check`; fix what it reports.
+- After a night: `node .claude/tools/registry.mjs night --write`; its PARKED lines go under "Waiting on the user", its path under the resume table.
 
 ## 3. Write the file
 Write it in your worktree or scratchpad, then put it next to the registries in the main copy:
