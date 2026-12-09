@@ -12,6 +12,8 @@
 //    (a subagent's worktree for its calls) while CLAUDE_PROJECT_DIR stays the main project; the `env` of a --settings
 //    file reaches the hooks; a call the guard refuses still ran every other matching hook, and no PostToolUse follows.
 //  - Not stated on that page and not recorded: which decision wins when hooks disagree. Here: deny, then ask, then allow.
+//  - CLAUDE_ENV_FILE (SessionStart hooks may append `export` lines; later Bash calls get them) is given by the fake
+//    through ctx.baseEnv, not here.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -140,19 +142,43 @@ export function contextOf(results) {
   }).filter(Boolean).join('\n');
 }
 
+// The commands of one command line: split at && || ; | & and newlines outside quotes. A deny rule is tried on the
+// whole line and on each part, so `cd x && ssh host` meets "Bash(ssh *)" (Claude Code checks compound commands by
+// part; its exact parser is not copied here, and $(…) or backticks are not opened).
+export function splitCommands(command) {
+  const parts = []; let cur = '', quote = null;
+  const text = String(command || '');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { cur += c; if (c === '\\' && quote === '"') cur += text[++i] ?? ''; else if (c === quote) quote = null; continue; }
+    if (c === '\\') { cur += c + (text[++i] ?? ''); continue; }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === '\n' || c === ';' || c === '|' || c === '&') { if (text[i + 1] === c && c !== ';' && c !== '\n') i++; parts.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+const RULE_RE = /^([A-Za-z_]+)(?:\((.*)\))?$/;
+// The deny rules this file cannot judge (a file path rule, an MCP name with arguments, a malformed rule). The fake
+// writes them into its launch record, and the night tests fail when the kit's settings hold one.
+export function unknownDenyRules(settings) {
+  return settings.deny.filter((rule) => { const m = RULE_RE.exec(rule); return !m || (m[2] !== undefined && m[1] !== 'Bash'); });
+}
+
 // permissions.deny, the two forms the kit writes: "Bash(<command with * wildcards>)" and a bare tool name.
-// Other forms (file path rules, MCP names) are not judged and are returned in `unknown` so a test can see them.
 export function denyRule(settings, toolName, toolInput) {
-  const unknown = [];
+  const unknown = unknownDenyRules(settings);
+  const commands = toolName === 'Bash' ? [String(toolInput.command || '').trim(), ...splitCommands(toolInput.command)] : [];
   for (const rule of settings.deny) {
-    const m = /^([A-Za-z]+)(?:\((.*)\))?$/.exec(rule);
-    if (!m) { unknown.push(rule); continue; }
+    if (unknown.includes(rule)) continue;
+    const m = RULE_RE.exec(rule);
     if (m[1] !== toolName) continue;
     if (m[2] === undefined) return { rule, unknown };
-    if (toolName !== 'Bash') { unknown.push(rule); continue; }
     const pattern = m[2].replace(/:\*$/, ' *');
-    const re = new RegExp('^' + pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 's');
-    if (re.test(String(toolInput.command || '').trim())) return { rule, unknown };
+    const re = new RegExp('^' + pattern.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 's');
+    if (commands.some((c) => re.test(c))) return { rule, unknown };
   }
   return { rule: null, unknown };
 }

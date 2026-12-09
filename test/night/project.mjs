@@ -94,6 +94,9 @@ export function makeProject({ tasks = [], config = {} } = {}) {
   fs.writeFileSync(fx.plan, PLAN(tasks));
   fx.git('add', '-A'); fx.git('commit', '-q', '-m', 'Install Clockwork and the plan');
   fx.git('remote', 'add', 'origin', origin); fx.git('push', '-q', '-u', 'origin', 'main');
+  fx.base = fx.git('rev-parse', 'HEAD'); // what main is before the night
+  // main as the bare remote has it (not this clone's origin/main, which only says what this clone last saw)
+  fx.remoteMain = () => sh(dir, 'git', ['--git-dir', origin, 'rev-parse', 'main']).trim();
   fx.reg = (...args) => { const r = spawnSync(process.execPath, [path.join(project, '.claude', 'tools', 'registry.mjs'), ...args], { cwd: project, env, encoding: 'utf8' }); return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), last: (r.stdout || '').trim().split('\n').pop() }; };
   for (const t of tasks) { const r = fx.reg('mint', 'T', '--title', t.title, '--cells', `closes when node scripts/check.mjs ${t.file} passes|preview|plan`); if (r.code !== 0) throw new Error(`fixture: mint failed: ${r.out}`); }
   fx.row = (id) => fs.readFileSync(path.join(project, '.claude', 'TASKS.md'), 'utf8').split('\n').find((l) => l.startsWith(`| ${id} |`)) || '';
@@ -161,9 +164,12 @@ export async function runNight(fx, script, opts = {}) {
 
 // The checks every scenario ends with (design §8): (a) each task in `verified` is ✅ VERIFIED and no other task is;
 // (d) `registry.mjs check` is clean; (e) nothing is ✅ VERIFIED without a verdict file that says PASS for its commit,
-// and that commit exists. (b) the report text and (c) the morning lines need step 2 and are separate expected failures.
-export function endChecks(fx, { verified }) {
+// that commit exists, is not already in main, and holds the task's file passing its check. Also: no turn end (Stop)
+// was blocked, the fake met no deny rule it cannot judge, and every call of every builder ran and exited 0.
+// (b) the report text and (c) the morning lines need step 2 and are separate expected failures.
+export function endChecks(fx, night, { verified }) {
   const problems = [];
+  const git = (...args) => spawnSync('git', args, { cwd: fx.project, env: fx.env, encoding: 'utf8' });
   for (const t of fx.tasks) {
     const row = fx.row(t.id), isVerified = /✅ VERIFIED/.test(row);
     if (isVerified !== verified.includes(t.id)) problems.push(`${t.id} is ${isVerified ? '' : 'not '}VERIFIED: ${row}`);
@@ -172,10 +178,19 @@ export function endChecks(fx, { verified }) {
     if (!m) { problems.push(`${t.id} names no verdict file: ${row}`); continue; }
     let body = ''; try { body = fs.readFileSync(path.join(fx.project, m[1]), 'utf8'); } catch { problems.push(`${t.id}: ${m[1]} does not exist`); continue; }
     if (!new RegExp(`^VERDICT: PASS · \\S+ · ${m[2]}`, 'm').test(body)) problems.push(`${t.id}: ${m[1]} has no PASS line for ${m[2]}`);
-    if (spawnSync('git', ['cat-file', '-e', `${m[2]}^{commit}`], { cwd: fx.project, env: fx.env }).status !== 0) problems.push(`${t.id}: commit ${m[2]} does not exist`);
+    if (git('cat-file', '-e', `${m[2]}^{commit}`).status !== 0) { problems.push(`${t.id}: commit ${m[2]} does not exist`); continue; }
+    if (git('merge-base', '--is-ancestor', m[2], fx.base).status === 0) problems.push(`${t.id}: ${m[2]} is not a new commit (it is in the base ${fx.base.slice(0, 7)})`);
+    if (!/done/.test(git('show', `${m[2]}:${t.file}`).stdout)) problems.push(`${t.id}: ${t.file} as committed in ${m[2]} does not pass the check`);
   }
   const check = fx.reg('check');
   if (check.code !== 0) problems.push(`registry.mjs check: ${check.out}`);
+  for (const [i, stop] of (night.done.stops || []).entries()) if (stop.blocked) problems.push(`turn end ${i + 1} ("${stop.message}") was blocked by ${stop.by}: ${stop.reason}`);
+  const unknown = night.transcript[0]?.unknownDenyRules || [];
+  if (unknown.length) problems.push(`deny rules the fake cannot judge: ${unknown.join(', ')}`);
+  for (const [key, calls] of Object.entries(night.facts)) {
+    if (!key.endsWith('.builderCalls')) continue;
+    for (const c of calls) if (c.blocked || (c.code !== null && c.code !== 0) || (c.code === null && c.error)) problems.push(`${key}: "${c.what}" ${c.blocked ? 'was refused' : `failed (exit ${c.code})`}: ${c.error}`);
+  }
   return problems;
 }
 export const TASKS = [{ id: 'T-1', title: 'Page one', file: 'pages/one.txt' }, { id: 'T-2', title: 'Page two', file: 'pages/two.txt' }, { id: 'T-3', title: 'Page three', file: 'pages/three.txt' }];

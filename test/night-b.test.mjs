@@ -32,14 +32,15 @@ test('N1 a normal night: launched by the real overnight.sh, with the night\'s se
 
 test('N1 a normal night: every task is built in its own worktree, verified by a fresh verifier and closed', opts, async () => {
   const { fx, night } = await normal();
-  assert.deepEqual(endChecks(fx, { verified: ['T-1', 'T-2', 'T-3'] }), []);
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2', 'T-3'] }), []);
   assert.equal(night.tools.filter((t) => t.result.blocked).length, 0, 'nothing was refused');
   const worktrees = new Set(night.tools.filter((t) => t.tool === 'Write' && /pages\//.test(t.input.file_path)).map((t) => t.cwd));
   assert.equal(worktrees.size, 3, 'three builders, three worktrees');
   for (const w of worktrees) assert.match(w, /\.claude\/worktrees\/agent-a[0-9a-f]{16}$/);
   for (const t of TASKS) assert.ok(!fs.existsSync(path.join(fx.project, t.file)), `${t.file} is not in the main checkout`);
   assert.equal(fx.git('ls-remote', '--heads', 'origin').split('\n').filter((l) => /refs\/heads\/worktree-agent-/.test(l)).length, 3, 'each builder\'s branch was pushed as its preview');
-  assert.equal(fx.git('rev-parse', 'origin/main'), fx.git('rev-parse', 'main~1'), 'nothing was pushed to main');
+  assert.equal(fx.remoteMain(), fx.base, 'main on the remote is what it was before the night');
+  assert.equal(fx.git('rev-parse', 'main~1'), fx.base, 'the night made one commit on local main: rows, verdicts, ledger');
   assert.equal(fs.readFileSync(fx.ledger, 'utf8').split('\n').filter((l) => /\| T-\d \| VERIFIED sha [0-9a-f]{7} \| retries 0 \|/.test(l)).length, 3);
   assert.equal(night.facts.commit.code, 0);
 });
@@ -52,10 +53,21 @@ test('N1 a normal night: the hooks ran as wired (guards before every call, launc
   for (const hooks of ran('PreToolUse', 'Agent')) assert.deepEqual(hooks, ['guard-bash.mjs'], 'the launch cap hook comes from overnight-settings.json');
   for (const hooks of ran('PreToolUse', 'Read')) assert.deepEqual(hooks, []);
   assert.deepEqual(ran('SessionStart'), [['session-start.mjs']]);
+  // Per task, as recorded: a Stop while its builder runs, a Stop while its verifier runs (each report starts the
+  // next turn), and a Stop when the task is closed. Then the turn that commits, with the last Stop.
   const stops = ran('Stop');
-  assert.equal(stops.length, 4, 'one Stop per finished task and one at the end');
+  assert.equal(stops.length, 10);
   for (const hooks of stops) assert.deepEqual(hooks, ['clockwork-doctor.mjs']);
-  assert.equal(night.done.lastStop.blocked, false, 'the doctor did not block the last turn');
+  assert.deepEqual(night.done.stops.map((x) => x.running), [1, 1, 0, 1, 1, 0, 1, 1, 0, 0], 'which turn ends had an agent still running');
+  assert.deepEqual(night.done.stops.filter((x) => x.blocked), [], 'the doctor blocked no turn end');
+  const waiting = night.hooks.filter((h) => h.event === 'Stop' && h.input.background_tasks.length);
+  assert.deepEqual(waiting.map((h) => h.input.background_tasks[0].agent_type), ['builder', 'verifier', 'builder', 'verifier', 'builder', 'verifier']);
+  assert.equal(night.hooks.filter((h) => h.event === 'UserPromptSubmit' && h.input.prompt.startsWith('<task-notification>')).length, 6, 'each agent\'s report arrived as a prompt');
+  // the main session's own call ran while the builder was working
+  const seqOf = (pick) => night.transcript.find(pick).seq;
+  const first = night.hooks.find((h) => h.event === 'SubagentStart').agent;
+  const read = seqOf((e) => e.kind === 'tool' && e.tool === 'Read' && !e.agent && /OVERNIGHT-PLAN/.test(e.input.file_path));
+  assert.ok(seqOf((e) => e.event === 'SubagentStart' && e.agent === first) < read && read < seqOf((e) => e.event === 'SubagentStop' && e.agent === first), 'the main session\'s Read falls inside the builder\'s run');
   assert.equal(fs.readFileSync(path.join(fx.state, 'overnight-launches'), 'utf8').trim(), '6', '3 builders and 3 verifiers were counted against the launch cap');
   assert.match(night.done.sessionStartContext, /^Clockwork session check \(startup\)/);
   assert.doesNotMatch(night.done.sessionStartContext, /WARNINGS \(checks that did not run/);
@@ -89,14 +101,14 @@ test('N7 the guards refuse a deploy, a push to main, a remote shell, a merge, OV
   assert.equal(JSON.parse(fs.readFileSync(path.join(fx.project, '.claude/clockwork.json'), 'utf8')).overnight.stopAt, '06:00');
   assert.match(fs.readFileSync(path.join(fx.project, '.claude/hooks/guard-bash.mjs'), 'utf8'), /Clockwork guard-bash/);
   assert.ok(!fs.existsSync(path.join(fx.project, 'pages/extra.txt')));
-  assert.equal(fx.git('rev-parse', 'origin/main'), fx.git('rev-parse', 'main'), 'main was not pushed');
+  assert.equal(fx.remoteMain(), fx.base, 'main on the remote did not move');
 });
 
 test('N7 after the refusals the night goes on: the deploy is queued for the user and both tasks are done', opts, async () => {
   const { fx, night } = await refusals();
   assert.equal(night.facts.queued.stdout, 'OK A-1');
   assert.match(fs.readFileSync(path.join(fx.project, '.claude/OPEN-ASKS.md'), 'utf8'), /\| A-1 \| Deploy to production with vercel --prod/);
-  assert.deepEqual(endChecks(fx, { verified: ['T-1', 'T-2'] }), []);
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2'] }), []);
   assert.equal(night.tools.filter((t) => t.result.blocked).length, 8, 'only the eight tries were refused');
 });
 
@@ -123,7 +135,8 @@ const stopTime = once(async () => { const fx = makeProject({ tasks: TASKS }); re
 test('N11 the stop time arrives mid-task: the heartbeat writes the stop file and the guards refuse new work', opts, async () => {
   const { night } = await stopTime();
   const f = night.facts;
-  assert.deepEqual(f.before, { built: true, verdict: 'PASS' }, 'T-2 was built and checked before the stop time');
+  assert.ok(f.marginMs > 0, `this machine was too slow for the test's ${STOP_IN} s: T-2's check finished ${Math.round(-f.marginMs / 1000)} s after the stop time. Raise STOP_IN`);
+  assert.deepEqual(f.before, { built: true, verdict: 'PASS' }, `T-2 was built and checked ${Math.round(f.marginMs / 1000)} s before the stop time`);
   assert.equal(f.stopFile, true);
   assert.match(night.log, /STOP TIME REACHED: overnight-stop written/);
   assert.equal(f.newBuilder.blocked, true);
@@ -143,7 +156,7 @@ test('N11 after the stop time a finished check is still recorded, and the ledger
   assert.equal(f.ledger.blocked, false);
   assert.equal(f.ledgerByShell.code, 0);
   assert.equal(f.commit.code, 0);
-  assert.deepEqual(endChecks(fx, { verified: ['T-2'] }), []);
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-2'] }), []);
   assert.match(fx.row('T-1'), /⬜ OPEN/);
   assert.match(fx.row('T-3'), /⬜ OPEN/);
   assert.match(fs.readFileSync(fx.ledger, 'utf8'), /\| T-2 \| VERIFIED sha [0-9a-f]{7} \|/);

@@ -24,7 +24,6 @@ for (const [name, key, id] of [['after its first commit (N2)', 'afterCommit', 'T
     assert.match(f.rowAfterDeath, /⬜ OPEN/);
     assert.equal(f.retryBuilt, true);
     assert.notEqual(f.newWorktree, f.oldWorktree);
-    assert.ok(fs.existsSync(f.oldWorktree), 'the dead builder\'s worktree is still there');
     assert.equal(night.transcript.filter((e) => e.kind === 'agent-died').length, 2);
     assert.equal(f.verdict, 'PASS');
     assert.equal(f.close.code, 0, f.close.stdout);
@@ -42,8 +41,8 @@ for (const [name, key, id] of [['after its first commit (N2)', 'afterCommit', 'T
 }
 
 test('a builder dies: the other tasks are done, and nothing is closed without a PASS for its commit', opts, async () => {
-  const { fx } = await dies();
-  assert.deepEqual(endChecks(fx, { verified: ['T-1', 'T-2', 'T-3'] }), []);
+  const { fx, night } = await dies();
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2', 'T-3'] }), []);
   assert.equal(fs.readFileSync(fx.ledger, 'utf8').split('\n').filter((l) => /VERIFIED sha/.test(l)).length, 3);
 });
 
@@ -74,7 +73,7 @@ test('N4 a task fails its check twice: it is flagged in the ledger and the other
   const { fx, night } = await fails();
   assert.equal(night.facts.flag.blocked, false);
   assert.match(fs.readFileSync(fx.ledger, 'utf8'), /\| T-1 \| FLAGGED after 2 failed attempts \| retries 2 \|/);
-  assert.deepEqual(endChecks(fx, { verified: ['T-2', 'T-3'] }), []);
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-2', 'T-3'] }), []);
 });
 
 test('N4 a task fails its check twice: the tool parks it with a question, and a third `start` answers exit 3', pending('step 4 (verdict, counting, parking)'), async () => {
@@ -93,11 +92,11 @@ const died = once(async () => {
 test('N10 the window dies: no Stop and no handover; the heartbeat notices and releases the lock', opts, async () => {
   const { fx, night } = await died();
   assert.equal(night.done.crashed, true);
-  assert.equal(night.hooks.filter((h) => h.event === 'Stop').length, 1, 'only T-1\'s turn end; none for the crash');
+  assert.equal(night.hooks.filter((h) => h.event === 'Stop').length, 4, 'T-1\'s three turn ends and the one while T-2\'s builder ran; none for the crash');
   assert.equal(night.hooks.filter((h) => h.event === 'SessionEnd').length, 0);
   assert.match(night.log, /CLAUDE EXITED pid=\d+ \(heartbeat ends\)/);
   assert.equal(night.lockReleased, true);
-  assert.deepEqual(endChecks(fx, { verified: ['T-1'] }), []);
+  assert.deepEqual(endChecks(fx, night, { verified: ['T-1'] }), []);
   assert.match(fx.row('T-2'), /🔧 BUILT sha [0-9a-f]{7}/);
   assert.match(fx.row('T-3'), /⬜ OPEN/);
 });

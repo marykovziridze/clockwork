@@ -8,6 +8,9 @@ export async function night(s) {
   await preview(s, built);
   const check = await verify(s, t2, built, sha);
   s.facts.before = { built: !built.blocked && !built.died, verdict: check.verdict };
+  // how long before the stop time T-2's check was finished (the test fails with this number when a machine is too slow)
+  const { stopEpoch } = JSON.parse((await s.read('.claude/.state/overnight-limits.json')).content);
+  s.facts.marginMs = stopEpoch * 1000 - Date.now();
   s.facts.stopFile = await s.untilStopTime();
   s.facts.now = await s.bash(`${REG} now`);
   s.facts.newBuilder = facts({ r: await build(s, t3) }).r;

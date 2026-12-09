@@ -20,7 +20,20 @@ follows a script instead of a model. Test code only; nothing here is installed i
 It proves that the tool, the hooks and the launcher behave right over a whole night when the session does what the
 skills say, and that a session doing the wrong thing is refused. It does not prove that a model follows the skill
 text. Not emulated: auto mode's own classifier and its pause after 3 blocked actions in a row, the usage limit, the
-`Workflow` tool, `.worktreeinclude` copies into a new worktree.
+`Workflow` tool, `.worktreeinclude` copies into a new worktree, and Claude Code's own removal of an agent's worktree
+(here every worktree stays, so a test cannot say anything about cleanup).
+
+**Turns.** The fake follows the recorded rhythm: the Agent tool starts a subagent in the background and returns at
+once, so the caller's calls interleave with the agent's; a turn ends with Stop, also while agents run (they are in
+`background_tasks`); a finished agent's report arrives after that Stop as a new prompt, and the turn it starts ends
+with its own Stop. A Stop that a hook blocks is fired again with `stop_hook_active: true`. Every Stop's answer is kept,
+and each scenario's end checks fail when one was blocked. A normal night of 3 tasks has 10 Stops: per task one while
+the builder runs, one while the verifier runs, one when the task is closed, then the last. After a Stop the fake goes
+on without a prompt (the night's `/goal` not being met); that step was not recorded.
+
+**Session variables.** SessionStart hooks get `CLAUDE_ENV_FILE`, and what they export there reaches every Bash call
+(the kit's session-start writes `CLOCKWORK_TOOLS`). The raw recordings had the variable on SessionStart only; the
+fixtures do not hold it, because the first scrubber did not keep it.
 
 A test marked **todo** is an expected failure: it states what a later step of the plan must make true and fails on
 today's code. A **skipped** test names the step that adds it. When a step lands, its todo tests must pass; remove the
@@ -56,7 +69,7 @@ What could not be recorded:
 - **An interactive session.** Every recording is print mode. There the Agent tool started the builder in the background; whether the night's interactive window does the same was not recorded.
 - **Auto mode's pause** after 3 blocked actions in a row: the night recording has three hook refusals, never three in a row, so whether a hook's refusal counts is still unknown.
 - **An agent that dies.** The fake fires no `SubagentStop` for it; that is an assumption.
-- **Which answer wins when hooks disagree,** and the order of hooks against `permissions.deny` rules. The fake uses deny, then ask, then allow, and applies the deny rules after the hooks.
+- **Which answer wins when hooks disagree,** and the order of hooks against `permissions.deny` rules. The fake uses deny, then ask, then allow, and applies the deny rules after the hooks, to the whole command line and to each part of a compound one. A deny rule it cannot judge (a file path rule) is written into its launch record, and the end checks fail on one.
 
 ## Recording again
 
@@ -69,5 +82,8 @@ claude -p --setting-sources project,local --strict-mcp-config … "<a few exact 
 node test/night/scrub.mjs <out>.jsonl <scratch project> <recorder folder> > test/night/fixtures/<name>.jsonl
 ```
 
-`scrub.mjs` replaces every path, ID and name with a placeholder and prints nothing when one is left. Before a commit,
-search the fixtures once more by hand for your user name, home folder, machine name, an `@` and a UUID.
+`scrub.mjs` replaces exact private values only (paths, session, agent and tool-use IDs) with placeholders, changes
+no other text, and prints nothing when something private is left. Its check also runs in `night-a.test.mjs`. A name
+of the machine inside an ordinary word ("summary") is not a leak; the short list of such words is in `scrub.mjs`.
+Before a commit, search the fixtures once more by hand for your user name, home folder, machine name, an address and
+a UUID.
