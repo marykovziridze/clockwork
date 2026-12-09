@@ -161,7 +161,8 @@ test('the report: done, parked, failed or not finished, never reached, with what
   assert.equal(reg(root, ['status', 'T-3', '✅ VERIFIED no report'], N).code, 1);
   const r = reg(root, ['night']);
   assert.equal(r.code, 0, r.out);
-  assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity ${hm(now())} · 8 planned
+  // the last activity is the last command's own minute, which may be one later than this test's
+  assert.equal(r.out.replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned
 DONE (3)
   T-1  verified at abc1234 · ${file}
   T-5  already ✅ VERIFIED before this night
