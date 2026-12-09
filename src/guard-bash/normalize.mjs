@@ -1,4 +1,5 @@
 // guard-bash source: Normalising commands: wrappers (env, sudo, nohup, npx...), package binaries and inner commands. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
+import { S } from './production-helpers.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { RUNNERS, RUNNER_BUILTIN } from './production-verdict.mjs';
 
@@ -44,9 +45,18 @@ export function unwrap(prog, words, assigns) {
     case 'xargs': return skipFlags(words, new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']));
     case 'timeout': { const r = skipFlags(words, new Set(['-s', '-k'])); return r.slice(1); }
     case 'env': {
-      // env -u NAME removes a variable and env -i removes all of them: recorded as "NAME=" so the overnight check below
-      // sees OVERNIGHT go (cmdChangesNight in evaluate.mjs).
-      words.forEach((w, k) => { if ((w.s === '-u' || w.s === '--unset') && words[k + 1]) assigns.push(`${words[k + 1].s}=`); else if (/^--unset=/.test(w.s)) assigns.push(`${w.s.slice(8)}=`); else if (/^(-i|--ignore-environment|-)$/.test(w.s)) assigns.push('OVERNIGHT='); });
+      // env's OWN options only (before the program): -u NAME / -uNAME / --unset[=]NAME removes a variable and -i / - removes
+      // all of them; recorded as "NAME=" so changesNight (evaluate.mjs) sees OVERNIGHT go. The program's arguments are
+      // never read here (grep -i is not env -i).
+      for (let k = 0; k < words.length; k++) {
+        const w = words[k].s;
+        if ((w === '-u' || w === '--unset') && words[k + 1]) { assigns.push(`${words[k + 1].s}=`); k++; }
+        else if (/^-u./.test(w)) assigns.push(`${w.slice(2)}=`);
+        else if (/^--unset=/.test(w)) assigns.push(`${w.slice(8)}=`);
+        else if (/^(-i|--ignore-environment|-)$/.test(w)) assigns.push('OVERNIGHT=');
+        else if (/^(-C|-S|--chdir)$/.test(w)) k++;
+        else if (!w.startsWith('-') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) break;
+      }
       let rest = skipFlags(words, new Set(['-u', '-C', '-S', '--unset', '--chdir']));
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;

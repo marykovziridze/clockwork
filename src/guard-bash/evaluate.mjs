@@ -12,11 +12,14 @@ import { afterStopOK, isErrexit, isPure, prodBranchSet, pushInfo } from './git-c
 import { killsNightHelper, prodEnvMigrate, viaScript, worktreeForce } from './scripts.mjs';
 import { escRe } from './config.mjs';
 
-// A command that sets or removes OVERNIGHT: an inline or env assignment (env -u and env -i included, see unwrap), or
-// export / unset / declare / typeset / readonly / local naming it.
-const NIGHT_VAR = /^OVERNIGHT(=|$)/;
-const changesNight = (e) => (e.assigns || []).some((x) => NIGHT_VAR.test(x))
-  || (['export', 'unset', 'declare', 'typeset', 'readonly', 'local'].includes(e.prog) && e.args.some((x) => NIGHT_VAR.test(x)));
+// A command that changes or removes OVERNIGHT: an assignment to anything but 1 (inline, on its own, through env; env -u,
+// -uNAME and -i included, see unwrap), unset or export -n naming it, or declare / typeset / local / readonly / export
+// giving it another value. Other routes (node -e, a script, exec -c, read, printf -v, PowerShell) are not read: main.mjs.
+const changedNight = (x) => /^OVERNIGHT\+=/.test(x) || (/^OVERNIGHT=/.test(x) && x !== 'OVERNIGHT=1');
+const changesNight = (e) => (e.assigns || []).some(changedNight)
+  || (e.prog === 'unset' && e.args.includes('OVERNIGHT'))
+  || (e.prog === 'export' && e.args.includes('-n') && e.args.includes('OVERNIGHT'))
+  || (['export', 'declare', 'typeset', 'local', 'readonly'].includes(e.prog) && e.args.some(changedNight));
 export function evaluate(command, ctx) {
   const res = [];
   const state = { vdir: null, values: [] };
