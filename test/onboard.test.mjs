@@ -25,7 +25,7 @@ process.stdout.write(process.env.STUB_SESSIONS || '[]');
 `);
 fs.chmodSync(STUB, 0o755);
 
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
   CLOCKWORK_CLAUDE_BIN: STUB, CLOCKWORK_SYNCED_ROOTS: '', CLAUDE_CODE_SESSION_ID: 'self-123', CLAUDE_PID: '999999', CLOCKWORK_ONBOARD_HOME: path.join(TMP, 'staging home') };
 for (const k of ['CLOCKWORK_ROOT', 'CLAUDE_PROJECT_DIR', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'STUB_FAIL', 'STUB_SESSIONS', 'STUB_LOG']) delete ENV[k];
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
