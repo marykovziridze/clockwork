@@ -4,6 +4,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 export class Refusal extends Error {}
 export class Conflict extends Error {}
 export const refuse = (m) => { throw new Refusal(m); };
+// Refusals with their own exit code: 3 = only the user can unblock it; 4 = busy, run it again in a moment.
+export class NeedsHuman extends Refusal {}
+export class Busy extends Refusal {}
 export const say = (m) => console.log(m);
 
 export const DEFAULTS = {

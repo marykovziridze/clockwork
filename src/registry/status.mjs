@@ -7,12 +7,16 @@ import { regPath } from './config.mjs';
 import { classify } from './parse.mjs';
 import { normStatus, parseId } from './shared.mjs';
 import { editStatus } from './mint.mjs';
+import { attemptOf, judgeTaskMove } from './moves.mjs';
 
 export function cmdAppend(ctx, a) {
   // `append T-3 "…"` without --text: sessions write it that way often enough that refusing only costs a retry.
   const text = a.text ?? a._.slice(2).join(' ');
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
-  return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
+  return editStatus(ctx, a, (s) => {
+    if (a.attempt !== undefined && Number(a.attempt) !== attemptOf(s)) refuse(`${a._[1]} is at attempt ${attemptOf(s)}; this write names attempt ${a.attempt}, so another attempt owns the task now. Nothing was written`);
+    return `${s} · ${cellText(text)}`;
+  });
 }
 // The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
 export function isTaskFile(ctx, f) {
@@ -56,7 +60,8 @@ export function cmdStatus(ctx, a) {
   const next = normStatus(a._[2] || '');
   const id = parseId(a._[1]);
   // A T-prefixed ID, or any row in the task file however --file spells it.
-  const gated = next.startsWith('✅') && !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const task = !!ctx.cfg.idPrefixes.T && (id.prefix === 'T' || isTaskFile(ctx, a.file || ctx.cfg.idPrefixes[id.prefix]));
+  const gated = next.startsWith('✅') && task;
   const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
@@ -66,7 +71,8 @@ export function cmdStatus(ctx, a) {
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT or 🔎 VERIFYING: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
-    const m = LEAD_RE.exec(s); return m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    return task ? judgeTaskMove(ctx, a, a._[1], s, built) : built;
   });
 }
 

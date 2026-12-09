@@ -28,12 +28,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Conflict, Refusal, refuse, say } from './defs.mjs';
+import { Busy, Conflict, NeedsHuman, Refusal, refuse, say } from './defs.mjs';
 import { exists, offloadState, parseArgs, real } from './helpers.mjs';
 import { loadConfig, resolveRoot } from './config.mjs';
 import { releaseLock } from './storage.mjs';
 import { cmdMint, cmdNext } from './mint.mjs';
 import { cmdCompact } from './compact.mjs';
+import { cmdMoves, cmdStart } from './moves.mjs';
 import { cmdAppend, cmdStatus } from './status.mjs';
 import { cmdDedupe } from './dedupe.mjs';
 import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
@@ -89,9 +90,10 @@ function cmdSecrets(ctx, a) {
   if (hits.length) refuse(`${hits.length} possible secret(s) in ${files.length} file(s); remove each or confirm it is not one before sending`);
   return `secrets: 0 hits in ${files.length} file(s)${skipped.length ? `, ${skipped.length} not scanned` : ''}`;
 }
-const NO_ROOT = new Set(['now', 'port', 'secrets']);
+const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
-  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
+  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
+  start: cmdStart, moves: cmdMoves };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -103,22 +105,40 @@ function denied(ctx, e) {
     + `add "sandbox": {"filesystem": {"allowWrite": ["${regDir}", "${state}"]}} to .claude/settings.local.json and restart the session, or run this command from a session in the main checkout. `
     + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
 }
+// Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
+// is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message }, exit }.
+// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (the write may have happened: a task parked for them)
+// · 4 busy (the registry lock is held): run it again in a moment.
 function main() {
   const ctx = { lock: null };
+  const json = process.argv.includes('--json');
+  const command = process.argv[2] || '';
   process.on('exit', () => { try { releaseLock(ctx); } catch {} });
+  const done = (result) => {
+    const exit = ctx.exitCode || 0;
+    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
+    else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
+    process.exitCode = exit;
+  };
+  const fail = (code, message, exit) => {
+    if (json) say(JSON.stringify({ ok: false, command, error: { code, message }, exit }));
+    else say(`ERR ${message}`);
+    process.exitCode = exit;
+  };
   try {
     const a = parseArgs(process.argv.slice(2));
     const fn = COMMANDS[a._[0]];
     if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
-    if (NO_ROOT.has(a._[0])) { say(`OK ${fn(ctx, a)}`); process.exitCode = 0; return; }
+    if (NO_ROOT.has(a._[0])) { done(fn(ctx, a)); return; }
     if (a.root) process.env.CLOCKWORK_ROOT = path.resolve(a.root);
     ctx.root = resolveRoot(); ctx.cfg = loadConfig(ctx.root);
-    say(`OK ${fn(ctx, a)}`);
-    process.exitCode = 0;
+    done(fn(ctx, a));
   } catch (e) {
-    if (e instanceof Refusal || e instanceof Conflict) { say(`ERR ${e.message}`); process.exitCode = 1; }
-    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) { say(`ERR ${denied(ctx, e)}`); process.exitCode = 1; }
-    else { console.error(e?.stack || e); say(`ERR crash: ${e?.message || e}`); process.exitCode = 2; }
+    if (e instanceof NeedsHuman) fail('needs-human', e.message, 3);
+    else if (e instanceof Busy) fail('busy', e.message, 4);
+    else if (e instanceof Refusal || e instanceof Conflict) fail('refused', e.message, 1);
+    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) fail('denied', denied(ctx, e), 1);
+    else { console.error(e?.stack || e); fail('crash', `crash: ${e?.message || e}`, 2); }
   }
 }
 // Run only as a command; guard-edit imports the claim helpers above without running anything.

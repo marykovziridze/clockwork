@@ -68,7 +68,7 @@ const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.
 Write-list (the ONLY files you may create or edit): ${s.files.join(', ')}. A needed file outside it: stop and put the reason in "blocked".
 Checks to run and report with their real output: ${s.check || 'the build, lint and test commands in .claude/clockwork.json'}.
-Commit by explicit path. Set the row to 🔧 BUILT with registry.mjs; never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
+Commit by explicit path. Set the row to 🔧 BUILT with registry.mjs (with --attempt <a> when the brief names an attempt); never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
 Return your branch, the sha you committed, every file you changed (git diff --name-only ${A.base}..HEAD) and what you did not check.`,
   { label: `build-${s.id}`, phase: 'Build', agentType: 'builder', isolation: 'worktree', schema: RESULT })))
 

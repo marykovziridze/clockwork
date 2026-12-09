@@ -35,7 +35,7 @@ const TARGETS = {
   },
   registry: {
     out: 'plugin/templates/claude/tools/registry.mjs',
-    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'status', 'dedupe', 'rotate', 'views', 'claims', 'cli'],
+    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'moves', 'status', 'dedupe', 'rotate', 'views', 'claims', 'cli'],
     // What registry.mjs exports (the hooks, the doctor, onboarding and the tests import these).
     public: ['COUNTER_RE', 'ROW_RE', 'VERDICT_LINE_RE', 'VERDICT_PATH_RE', 'cellsOf', 'claimDir', 'claimPath', 'claimsHolding', 'classify',
       'countsAsRow', 'isPointer', 'isVoidDuplicate', 'liveClaims', 'loadConfig', 'offloadNote', 'offloadState', 'offloadedWords', 'overlaps', 'parse',
