@@ -35,10 +35,10 @@ const TARGETS = {
   },
   registry: {
     out: 'plugin/templates/claude/tools/registry.mjs',
-    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'moves', 'status', 'dedupe', 'rotate', 'views', 'claims', 'cli'],
+    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'moves', 'status', 'dedupe', 'rotate', 'views', 'claims', 'night', 'cli'],
     // What registry.mjs exports (the hooks, the doctor, onboarding and the tests import these).
     public: ['COUNTER_RE', 'ROW_RE', 'VERDICT_LINE_RE', 'VERDICT_PATH_RE', 'cellsOf', 'claimDir', 'claimPath', 'claimsHolding', 'classify',
-      'countsAsRow', 'isPointer', 'isVoidDuplicate', 'liveClaims', 'loadConfig', 'offloadNote', 'offloadState', 'offloadedWords', 'overlaps', 'parse',
+      'countsAsRow', 'isPointer', 'isVoidDuplicate', 'liveClaims', 'loadConfig', 'nightJournal', 'nightMark', 'nightReport', 'offloadNote', 'offloadState', 'offloadedWords', 'overlaps', 'parse',
       'resolveRoot', 'rowIdOf', 'rowIdsOf', 'statusOf', 'verdictFound', 'worktreeRoots'],
     top: ["import fs from 'node:fs';", "import path from 'node:path';", "import os from 'node:os';", "import crypto from 'node:crypto';",
       "import { execFileSync, spawnSync } from 'node:child_process';", "import { fileURLToPath } from 'node:url';"],

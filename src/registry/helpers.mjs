@@ -44,7 +44,7 @@ export const offloadedWords = () => (process.platform === "darwin" ? "offloaded 
 export const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 export function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json']);
+  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json', 'write']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { out._.push(a); continue; }
