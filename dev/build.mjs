@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Builds the kit's two largest programs from their parts: guard-bash.mjs (src/guard-bash/) and onboard.mjs (src/onboard/).
+// Builds the kit's largest programs from their parts: guard-bash.mjs (src/guard-bash/), registry.mjs (src/registry/)
+// and onboard.mjs (src/onboard/).
 // Each ships as one file: a hook that loads several files could hang on one that iCloud has moved off the disk, and an
 // upgrade would have to add and remove files. So the modules are joined in ORDER into one file: their imports of each
 // other are dropped (one file needs none), the TOP imports go once at the top, and only PUBLIC names stay exported.
@@ -8,7 +9,7 @@
 // in one file and not as separate modules. Imports of files outside the module set (TOP, or a line kept in a module)
 // are written as the built file needs them, relative to its folder, and are not checked: only names the modules declare.
 // The built text must pass node --check.
-// Usage: node dev/build.mjs [<target>…]                 write the built files (targets: guard-bash, onboard; default all)
+// Usage: node dev/build.mjs [<target>…]                 write the built files (targets: guard-bash, registry, onboard; default all)
 //        node dev/build.mjs --check [<target>…]         fail if a built file is out of date or an import list is wrong
 //        node dev/build.mjs --fix-imports [<target>…]   rewrite each module's imports and exports to match what it uses
 import fs from 'node:fs';
@@ -31,6 +32,16 @@ const TARGETS = {
       'psBlocks', 'psNormalize', 'registryWrite', 'scriptBodies', 'tableVerdict', 'uploadingScript', 'verdictCommand'],
     top: ["import fs from 'node:fs';", "import os from 'node:os';", "import path from 'node:path';",
       "import { spawnSync } from 'node:child_process';", "import { fileURLToPath, pathToFileURL } from 'node:url';"],
+  },
+  registry: {
+    out: 'plugin/templates/claude/tools/registry.mjs',
+    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'status', 'dedupe', 'rotate', 'views', 'claims', 'cli'],
+    // What registry.mjs exports (the hooks, the doctor, onboarding and the tests import these).
+    public: ['COUNTER_RE', 'ROW_RE', 'VERDICT_LINE_RE', 'VERDICT_PATH_RE', 'cellsOf', 'claimDir', 'claimPath', 'claimsHolding', 'classify',
+      'countsAsRow', 'isPointer', 'isVoidDuplicate', 'liveClaims', 'loadConfig', 'offloadNote', 'offloadState', 'offloadedWords', 'overlaps', 'parse',
+      'resolveRoot', 'rowIdOf', 'rowIdsOf', 'statusOf', 'verdictFound', 'worktreeRoots'],
+    top: ["import fs from 'node:fs';", "import path from 'node:path';", "import os from 'node:os';", "import crypto from 'node:crypto';",
+      "import { execFileSync, spawnSync } from 'node:child_process';", "import { fileURLToPath } from 'node:url';"],
   },
   onboard: {
     out: 'plugin/onboard/onboard.mjs',

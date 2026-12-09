@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// Clockwork registry tool: the ONLY way sessions write registry rows (kit CONTRACT §3, §5, §6).
+// Why: IDs collided when sessions inferred them or announced them in chat; whole-file rewrites
+// destroyed peers' notes; unguarded rotations lost rows. Every write here: lock, re-read, assert,
+// temp file + rename, re-read to verify, release.
+// Usage (run from anywhere inside the project, including a worktree):
+//   node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
+//        [--section "## Open"] [--file TASKS.md] [--opened today|YYYY-MM-DD|none] [--claim-branch <b>]
+//   … next T · append T-12 --text "…" (or append T-12 "…") · status T-12 "✅ VERIFIED …" · backup --reason <slug>
+//   … rotate TASKS.md [--dry-run] [--keep-recent 20] · check
+//   … show T-12 · list [T] [--status BUILT]            read-only, always the main copy (a worktree copy is stale)
+//   … line FACTS.md --section "## Facts" --text "…" [--replace "<exact old line>"]   files without IDs
+//   … report HANDOVER-2026-09-30-x.md --from <file>     copy a report into <registryDir>/reports/ (never overwrites)
+//   … claim --session <name> --files "a,b" [--ids T-3] [--branch b] [--until "…"] [--hours 12] [--replace-claim]
+//        (a second claim adds to the first; --replace-claim drops the earlier files) · release --session <name> · claims
+//   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
+//   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
+//   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
+//   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
+//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
+//   --root <dir> before or after the command: use <dir>'s registries (a staging copy), like CLOCKWORK_ROOT=<dir>
+//   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
+//   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
+//        overwritten) and leaves "· history reports/T-12-history.md"; status/append over rowBudget name this command
+// Exit 0 ok · 1 refused/invalid · 2 crash. Last stdout line: "OK <ID>" or "ERR <reason>".
+// registry source: The command line: shell-neutral helpers and the subcommand switch. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Conflict, Refusal, refuse, say } from './defs.mjs';
+import { exists, offloadState, parseArgs, real } from './helpers.mjs';
+import { loadConfig, resolveRoot } from './config.mjs';
+import { releaseLock } from './storage.mjs';
+import { cmdMint, cmdNext } from './mint.mjs';
+import { cmdCompact } from './compact.mjs';
+import { cmdAppend, cmdStatus } from './status.mjs';
+import { cmdDedupe } from './dedupe.mjs';
+import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
+import { cmdLine, cmdList, cmdReport, cmdShow } from './views.mjs';
+import { cmdClaim, cmdClaims, cmdRelease } from './claims.mjs';
+export { COUNTER_RE, ROW_RE } from './defs.mjs';
+export { offloadNote, offloadState, offloadedWords } from './helpers.mjs';
+export { loadConfig, resolveRoot } from './config.mjs';
+export { cellsOf, classify, countsAsRow, isPointer, isVoidDuplicate, parse, rowIdOf, rowIdsOf, statusOf } from './parse.mjs';
+export { VERDICT_LINE_RE, VERDICT_PATH_RE, verdictFound } from './status.mjs';
+export { claimDir, claimPath, claimsHolding, liveClaims, overlaps, worktreeRoots } from './claims.mjs';
+
+// ---------- main ----------
+// ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
+function cmdNow() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0'), off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} ${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
+}
+function cmdPort(ctx, a) {
+  const port = Number(a._[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) refuse('usage: port <1-65535>');
+  const run = (bin, args) => { const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 10000 }); return r.error ? null : r.stdout || ''; };
+  let pids = null;
+  if (process.platform === 'win32') {
+    const o = run('netstat', ['-ano', '-p', 'TCP']);
+    if (o !== null) pids = o.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 5 && /LISTEN/i.test(c[3]) && c[1].endsWith(`:${port}`)).map((c) => c[4]);
+  } else {
+    const o = run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t']);
+    if (o !== null) pids = o.split('\n').filter((x) => /^\d+$/.test(x.trim())).map((x) => x.trim());
+    else { const s = run('ss', ['-ltnpH', `sport = :${port}`]); if (s !== null) pids = [...s.matchAll(/pid=(\d+)/g)].map((m) => m[1]); }
+  }
+  if (pids === null) refuse(`no tool to list listening ports here (${process.platform === 'win32' ? 'netstat' : 'lsof or ss'} not found)`);
+  pids = [...new Set(pids)];
+  return pids.length ? `port ${port}: pid ${pids.join(', ')} (stop only a server you started: kill <pid>)` : `port ${port}: nothing listening`;
+}
+const SECRET_RE = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
+function cmdSecrets(ctx, a) {
+  const target = a._[1];
+  if (!target) refuse('usage: secrets <file-or-folder>');
+  const top = path.resolve(target);
+  if (!exists(top)) refuse(`${top} does not exist`);
+  const files = [];
+  const walkDir = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!['.git', 'node_modules'].includes(e.name)) walkDir(p); } else if (e.isFile()) files.push(p); } };
+  if (fs.statSync(top).isDirectory()) walkDir(top); else files.push(top);
+  const hits = [], skipped = [];
+  for (const f of files) {
+    const st = fs.statSync(f);
+    if (offloadState(f, st) === 'offloaded' || st.size > 20 * 1024 * 1024) { skipped.push(path.relative(path.dirname(top), f)); continue; }
+    fs.readFileSync(f, 'latin1').split('\n').forEach((l, i) => { const m = SECRET_RE.exec(l); if (m) hits.push(`${path.relative(fs.statSync(top).isDirectory() ? top : path.dirname(top), f)}:${i + 1}: ${m[0].slice(0, 4)}…`); });
+  }
+  for (const h of hits) say(h);
+  for (const s of skipped) say(`NOT SCANNED ${s} (offloaded or over 20 MB)`);
+  if (hits.length) refuse(`${hits.length} possible secret(s) in ${files.length} file(s); remove each or confirm it is not one before sending`);
+  return `secrets: 0 hits in ${files.length} file(s)${skipped.length ? `, ${skipped.length} not scanned` : ''}`;
+}
+const NO_ROOT = new Set(['now', 'port', 'secrets']);
+const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
+  show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact };
+// The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
+// only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
+function denied(ctx, e) {
+  const regDir = path.join(ctx.root, ctx.cfg?.registryDir || '.claude'), state = path.join(ctx.root, '.claude', '.state');
+  // https://code.claude.com/docs/en/sandboxing (read 2026-11-17): sandboxed commands write the working folder, added
+  // folders and the temp folder; "sandbox.filesystem.allowWrite" adds paths.
+  return `${e.code}: ${e.path || 'a file'} could not be written (${e.syscall || 'write'}); that write did not happen. `
+    + `Registry writes always go to the main copy (${ctx.root}). If Claude Code's sandbox is on, a session may write only its own folder: `
+    + `add "sandbox": {"filesystem": {"allowWrite": ["${regDir}", "${state}"]}} to .claude/settings.local.json and restart the session, or run this command from a session in the main checkout. `
+    + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
+}
+function main() {
+  const ctx = { lock: null };
+  process.on('exit', () => { try { releaseLock(ctx); } catch {} });
+  try {
+    const a = parseArgs(process.argv.slice(2));
+    const fn = COMMANDS[a._[0]];
+    if (!fn) refuse(`usage: registry.mjs ${Object.keys(COMMANDS).join('|')} … (see the top of this file)`);
+    if (NO_ROOT.has(a._[0])) { say(`OK ${fn(ctx, a)}`); process.exitCode = 0; return; }
+    if (a.root) process.env.CLOCKWORK_ROOT = path.resolve(a.root);
+    ctx.root = resolveRoot(); ctx.cfg = loadConfig(ctx.root);
+    say(`OK ${fn(ctx, a)}`);
+    process.exitCode = 0;
+  } catch (e) {
+    if (e instanceof Refusal || e instanceof Conflict) { say(`ERR ${e.message}`); process.exitCode = 1; }
+    else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) { say(`ERR ${denied(ctx, e)}`); process.exitCode = 1; }
+    else { console.error(e?.stack || e); say(`ERR crash: ${e?.message || e}`); process.exitCode = 2; }
+  }
+}
+// Run only as a command; guard-edit imports the claim helpers above without running anything.
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();

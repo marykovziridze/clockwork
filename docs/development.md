@@ -4,12 +4,12 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 - `node --test --test-timeout=180000 "test/*.test.mjs"`: every offline test (CI gives each file 6 minutes, `--test-timeout=360000`, as its machines are slower).
 - `node dev/check-size.mjs`: no code file over 600 lines (tests 800). Larger files are listed in `dev/size-baseline.txt` and may only shrink.
-- `node dev/build.mjs --check`: `guard-bash.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
+- `node dev/build.mjs --check`: `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
 - `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,057 inputs, by day and overnight.
 
-## The two built files
+## The built files
 
-`plugin/templates/claude/hooks/guard-bash.mjs` and `plugin/onboard/onboard.mjs` are generated. Edit the modules in `src/guard-bash/` or `src/onboard/`, then run `node dev/build.mjs`. Each still ships as one file: every project gets one `guard-bash.mjs` (a hook that loaded several files could hang on one that iCloud has moved off the disk), and the kit keeps one `onboard.mjs` in `plugin/onboard/`, next to `platform.mjs`.
+`plugin/templates/claude/hooks/guard-bash.mjs`, `plugin/templates/claude/tools/registry.mjs` and `plugin/onboard/onboard.mjs` are generated. Edit the modules in `src/guard-bash/`, `src/registry/` or `src/onboard/`, then run `node dev/build.mjs`. Each still ships as one file: every project gets one `guard-bash.mjs` (a hook that loaded several files could hang on one that iCloud has moved off the disk), and the kit keeps one `onboard.mjs` in `plugin/onboard/`, next to `platform.mjs`.
 
 After an import changes, `node dev/build.mjs --fix-imports` rewrites each module's imports and exports to match what it uses.
 
