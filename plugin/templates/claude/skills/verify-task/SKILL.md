@@ -57,10 +57,10 @@ The ✅ VERIFIED gate accepts only `<registryDir>/reports/T-<n>-verify-<sha7>.md
 
 | Verdict | Row update |
 |---|---|
-| PASS, non-visual work | `status T-<n> "✅ VERIFIED verifier PASS sha <sha7> · reports/T-<n>-verify-<sha7>.md"` (one call: the tool refuses a bare ✅ VERIFIED) |
+| PASS, non-visual work | `status T-<n> "✅ VERIFIED verifier PASS sha <sha7> · reports/T-<n>-verify-<sha7>.md" --attempt <a>` (one call: the tool refuses a bare ✅ VERIFIED) |
 | PASS, visual work | stays `🔎 VERIFYING`; `append T-<n> --text "verifier PASS sha <sha7> · reports/… · the user's look owed"`. After the user's look: `status T-<n> "✅ VERIFIED the user's look <date> · verifier PASS reports/T-<n>-verify-<sha7>.md"` (repeat the report: the tool checks this call's text) |
-| PARTIAL | `status T-<n> "🔧 BUILT"`; `append` the not-measured items and the report path |
-| BLOCK | `status T-<n> "⬜ OPEN verifier BLOCK: <n> findings · reports/…"`: a failed attempt. The next one starts with `registry.mjs start T-<n>`; at the second failure the tool parks the task for the user (exit 3) |
+| PARTIAL | `status T-<n> "🔧 BUILT" --failed --attempt <a>`; `append` the not-measured items and the report path |
+| BLOCK | `status T-<n> "⬜ OPEN verifier BLOCK: <n> findings · reports/…" --failed --attempt <a>`; the next attempt starts with `registry.mjs start T-<n>`. A second BLOCK or PARTIAL parks the task for the user (exit 3) |
 | The user ships without a pass | `status T-<n> "🚀 LIVE-UNVERIFIED <their reason>"`; the same reason goes in the commit. Never write that a verifier ran. |
 
 (All commands: `node .claude/tools/registry.mjs …`, from any folder or worktree.)
