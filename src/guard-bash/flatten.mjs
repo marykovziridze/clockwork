@@ -45,6 +45,8 @@ export function flatten(cmds, ctx, res, state, depth) {
       while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     }
     if (nested) { if (nested.dyn) res.push(unreadable(`npx -c runs text held in a variable (${nested.s})`, c, state)); else { keepRedirs(c, ctx, res, state); flatten(parseShell(nested.s, c.sep, depth + 1), ctx, res, state, depth + 1); } continue; }
+    // A command of assignments only ("OVERNIGHT=0; node …"): kept when it changes OVERNIGHT, for changesNight (evaluate.mjs).
+    if (ok && !words.length && assigns.some((a) => /^OVERNIGHT\+?=/.test(a))) res.push({ prog: '', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
     if (!ok || !words.length) continue;
     if (words[0].dyn) { res.push(unreadable(`its program is held in a variable (${words[0].s})`, c, state)); continue; }
     let prog = base(words[0].s);
