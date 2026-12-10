@@ -13,7 +13,7 @@ export function cmdAppend(ctx, a) {
   // `append T-3 "…"` without --text: sessions write it that way often enough that refusing only costs a retry.
   const text = a.text ?? a._.slice(2).join(' ');
   if (!text || !text.trim()) refuse('usage: append <ID> --text "…"');
-  return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`);
+  return editStatus(ctx, a, (s) => `${s} · ${cellText(text)}`, 'append');
 }
 // The task registry, by resolved path: `--file ./.claude/TASKS.md`, `--file TASKS.md` and a symlink are the same file.
 export function isTaskFile(ctx, f) {

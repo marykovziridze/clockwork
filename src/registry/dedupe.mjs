@@ -7,6 +7,7 @@ import { archiveOf, regPath } from './config.mjs';
 import { readReg, statusOf } from './parse.mjs';
 import { locked, writeChecked } from './storage.mjs';
 import { budgetCheck, bumpLastUpdated, fileFor, parseId } from './shared.mjs';
+import { isTaskId, projectPlace, readTask, stop } from './attempts.mjs';
 
 // One row per ID. Identical copies are dropped. Rows that differ are one ID used twice: --keep <line> keeps that
 // row and gives each other one the next free ID in the same write (a note in its status says so), so no text is lost.
@@ -29,6 +30,8 @@ export function cmdDedupe(ctx, a) {
     let next = ctrs.length === 1 ? ctrs[0].num : null;
     for (const r of rows.filter((x) => x !== keep)) {
       if (r.text.trim() === keep.text.trim()) { drop.push(r.line); continue; }
+      // The record stays with the kept row and the renumbered row starts clean, so a parked task is not renumbered: that would hand out an un-parked copy.
+      if (isTaskId(ctx, id.key, a.file) && projectPlace(ctx) && readTask(ctx, id.key)?.needsUser) stop('parked', `${a._[1]} is parked and waits for the user, so its rows are not renumbered. By day: registry.mjs reopen ${a._[1]} --reason "<what the user said>", or void the row that should not exist`, 3);
       if (next === null) refuse(`${name} needs exactly one counter line for ${id.prefix} to renumber a duplicate`);
       while (taken.has(keyOf(id.prefix, next))) next++;
       const newId = `${id.prefix}-${String(next).padStart(ctrs[0].digits.length, '0')}`; taken.add(keyOf(id.prefix, next)); next++;

@@ -13,7 +13,7 @@ after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
 const once = (fn) => { let p; return () => (p ||= fn()); };
 const pending = (step) => ({ ...opts, todo: supported ? `expected failure until ${step}` : false });
-const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
 // a task the night closed, as the report lists it
 const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"`;
 const plain = (text) => text.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA');

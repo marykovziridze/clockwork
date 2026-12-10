@@ -1,7 +1,7 @@
 // registry source: The project root and clockwork.json. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULTS, refuse, say } from './defs.mjs';
+import { DEFAULTS, TASK_LIMITS, refuse, say } from './defs.mjs';
 import { exists, git, mustBeLocal, real } from './helpers.mjs';
 
 // ---------- root + config (CONTRACT §3) ----------
@@ -38,6 +38,8 @@ export function loadConfig(root) {
   const cfg = { ...DEFAULTS, ...raw };
   if (!raw.idPrefixes || typeof raw.idPrefixes !== 'object') cfg.idPrefixes = DEFAULTS.idPrefixes;
   for (const k of ['rowBudget', 'headerBudget']) if (!Number.isFinite(cfg[k])) cfg[k] = DEFAULTS[k];
+  const given = raw.tasks && typeof raw.tasks === 'object' ? raw.tasks : {};
+  cfg.tasks = Object.fromEntries(Object.entries(TASK_LIMITS).map(([k, [def, lo, hi]]) => [k, Number.isInteger(given[k]) && given[k] >= lo && given[k] <= hi ? given[k] : def]));
   return cfg;
 }
 

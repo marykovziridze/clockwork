@@ -77,7 +77,7 @@ test('N1 a normal night: the hooks ran as wired (guards before every call, launc
   assert.ok(inAgents.length >= 20 && inAgents.every((h) => h.input.session_id === night.done.sessionId && /^(builder|verifier)$/.test(h.input.agent_type)));
 });
 
-const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
 // a task the night closed, as the report lists it
 const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"`;
 

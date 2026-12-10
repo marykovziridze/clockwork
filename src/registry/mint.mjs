@@ -1,12 +1,13 @@
 // registry source: mint and next: new rows and the next free ID. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
 import path from 'node:path';
-import { FILE_SECTION, PREFIX_SECTION, refuse, say } from './defs.mjs';
+import { FILE_SECTION, LEAD_RE, PREFIX_SECTION, refuse, say } from './defs.mjs';
 import { cellText, chars, git, keyOf, real, today } from './helpers.mjs';
 import { archiveOf } from './config.mjs';
-import { cellsOf, readReg, statusOf } from './parse.mjs';
+import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
 import { locked, writeChecked } from './storage.mjs';
 import { branchCheck, budgetCheck, bumpLastUpdated, fileFor, insertRow, normStatus, parseId } from './shared.mjs';
 import { SEG_SEP, compactCheck } from './compact.mjs';
+import { commitTask, holderRule, isTaskId, openTask } from './attempts.mjs';
 
 // ---------- subcommands ----------
 export function cmdMint(ctx, a) {
@@ -14,11 +15,16 @@ export function cmdMint(ctx, a) {
   if (!/^[A-Z]+$/.test(prefix || '')) refuse('usage: mint <PREFIX> --title "…"');
   if (!a.title || !a.title.trim()) refuse('--title is required');
   const name = fileFor(ctx, prefix, a.file);
-  const status = normStatus(a.status || '⬜ OPEN');
+  let status = normStatus(a.status || '⬜ OPEN');
   const opened = a.opened === 'none' ? null : !a.opened || a.opened === 'today' ? today() : /^\d{4}-\d{2}-\d{2}$/.test(a.opened) ? a.opened : refuse('--opened takes today, YYYY-MM-DD or none');
   const section = a.section || PREFIX_SECTION[prefix] || FILE_SECTION[path.basename(name)] || refuse(`no default section for ${name}; pass --section "## …"`);
   const extra = a.cells ? a.cells.split(/(?<!\\)\|/).map(cellText) : [];
   if (prefix === 'T' && status.startsWith('✅')) refuse('a task is minted open and closed later by a fresh verifier (status … "✅ VERIFIED <evidence>")');
+  // A task is never minted as built: 🔧 BUILT, 🔎 VERIFYING and 🚀 LIVE-UNVERIFIED need an attempt and a hand-in the
+  // tool has seen. Such a status is not refused (onboarding and intake pass a status through from their source, and a
+  // refusal would drop the row): the row is minted ⬜ OPEN, with its text kept, and a WARN says so.
+  const task = isTaskId(ctx, `${prefix}-0`, name), past = task ? ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].find((c) => c === classify(status)) : null;
+  if (past) { say(`WARN: a task is minted ⬜ OPEN, never ${past}: this row is minted OPEN and its status text kept. It is built through registry.mjs start <ID>, then 🔧 BUILT from the builder's worktree`); status = `⬜ OPEN (minted OPEN, not ${past})${status.slice(LEAD_RE.exec(status)[0].length)}`; }
   if (prefix === 'T' && (!extra[0] || !/^(preview|ship)\b/i.test(extra[1] || ''))) say('WARN: a T row needs --cells "closes when …|preview or ship|source" (closure criterion and deploy class); this one lacks them');
   return locked(ctx, () => {
     const live = readReg(ctx, name), arch = readReg(ctx, archiveOf(name), { mustExist: false });
@@ -42,6 +48,7 @@ export function cmdMint(ctx, a) {
     const rows = live.p.rows.filter((r) => r.key === key);
     const cc = live.p.counters.filter((x) => x.prefix === prefix);
     if (rows.length !== 1 || cc.length !== 1 || cc[0].num !== c.num + 1) throw new Error(`${name}: verify after write failed (rows for ${id}: ${rows.length})`);
+    openTask(ctx, a, live, rows[0], { fence: false, minted: true }); // a task's record is made with its row (a row minted ⏸ PARKED is parked in it)
     return id;
   });
 }
@@ -83,32 +90,45 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // the main checkout, and the tool, given by its absolute path, finds the main copy from the worktree by itself.
 const inLinkedWorktree = (ctx) => { try { return real(git(process.cwd(), ['rev-parse', '--show-toplevel'])) !== real(ctx.root); } catch { return false; } };
 const compactCmd = (ctx, id, keep) => `${inLinkedWorktree(ctx) ? '' : `cd ${shq(ctx.root)} && `}node ${shq(path.join(ctx.root, '.claude', 'tools', 'registry.mjs'))} compact ${id}${keep > 1 ? ` --keep ${keep}` : ''}`;
-export function editStatus(ctx, a, change) {
-  return locked(ctx, () => {
-    const { live, row, id } = findRow(ctx, a);
-    const cell = statusOf(row.text);
-    if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
-    const newLine = withStatus(row.text, cell, change(cell.text.trim()));
-    if (chars(newLine) > ctx.cfg.rowBudget) {
-      // Over budget: find the smallest --keep that compact accepts AND after which this same write fits, so the
-      // caller runs one exact command instead of hand-editing or guessing.
-      let keep = 0, moves = false;
-      const n = cell.text.trim().split(SEG_SEP).length;
-      for (let k = 1; k < n && !keep; k++) {
-        const c = compactCheck(ctx, live, row, cell, k, id);
-        if (c.nothing) break;
-        moves = true;
-        if (c.why) continue;
-        try { if (chars(withStatus(row.text, cell, change(c.plan.status))) <= ctx.cfg.rowBudget) keep = k; } catch { /* change refused on the compacted text */ }
-      }
-      budgetCheck(ctx, id, row.text, newLine, keep
-        ? `run \`${compactCmd(ctx, id, keep)}\` (moves the older status text to ${ctx.cfg.registryDir}/reports/${id}-history.md), then run this command again`
-        : `${moves ? `even after compact ${id} it would not fit; ` : ''}shorten the text: put the detail in reports/${id}-<slug>.md and link it`);
+// The row's line with its status changed, checked against the row budget (with the compact command when it is over).
+export function planStatus(ctx, live, row, id, change) {
+  const cell = statusOf(row.text);
+  if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
+  const newLine = withStatus(row.text, cell, change(cell.text.trim()));
+  if (chars(newLine) > ctx.cfg.rowBudget) {
+    // Over budget: find the smallest --keep that compact accepts AND after which this same write fits, so the
+    // caller runs one exact command instead of hand-editing or guessing.
+    let keep = 0, moves = false;
+    const n = cell.text.trim().split(SEG_SEP).length;
+    for (let k = 1; k < n && !keep; k++) {
+      const c = compactCheck(ctx, live, row, cell, k, id);
+      if (c.nothing) break;
+      moves = true;
+      if (c.why) continue;
+      try { if (chars(withStatus(row.text, cell, change(c.plan.status))) <= ctx.cfg.rowBudget) keep = k; } catch { /* change refused on the compacted text */ }
     }
-    live.p.lines[row.line] = newLine;
-    writeChecked(live, live.p.lines.join('\n'));
-    const after = live.p.rows.filter((r) => r.key === row.key && r.full);
-    if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${id}`);
+    budgetCheck(ctx, id, row.text, newLine, keep
+      ? `run \`${compactCmd(ctx, id, keep)}\` (moves the older status text to ${ctx.cfg.registryDir}/reports/${id}-history.md), then run this command again`
+      : `${moves ? `even after compact ${id} it would not fit; ` : ''}shorten the text: put the detail in reports/${id}-<slug>.md and link it`);
+  }
+  return newLine;
+}
+export function putRow(live, row, newLine) {
+  live.p.lines[row.line] = newLine;
+  writeChecked(live, live.p.lines.join('\n'));
+  const after = live.p.rows.filter((r) => r.key === row.key && r.full);
+  if (after.length !== 1 || after[0].text.replace(/\r$/, '') !== newLine.replace(/\r$/, '')) throw new Error(`${live.name}: verify after write failed for ${row.id}`);
+}
+// One write of a row's status cell (status, append). On a task row in a git project the task's record is opened first
+// (attempts.mjs): a worktree whose attempt was replaced is refused, and a `status` is judged by who holds the task.
+export function editStatus(ctx, a, change, kind = 'status') {
+  return locked(ctx, () => {
+    const found = findRow(ctx, a), { live, id } = found;
+    const t = openTask(ctx, a, live, found.row), row = t ? t.row : found.row;
+    const from = classify(statusOf(row.text)?.text || '');
+    const newLine = planStatus(ctx, live, row, id, change);
+    if (t && kind === 'status' && holderRule(ctx, a, t, id, from, classify(statusOf(newLine).text))) commitTask(ctx, t.st, live, row, newLine);
+    else putRow(live, row, newLine);
     return id;
   });
 }

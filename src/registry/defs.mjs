@@ -14,6 +14,9 @@ export const DEFAULTS = {
   backupDir: 'PM/archive/registry-backups',
   idPrefixes: { T: 'TASKS.md', C: 'CLIENT.md', CD: 'CLIENT.md', A: 'OPEN-ASKS.md', Q: 'APPROVAL-QUEUE.md' },
 };
+// Limits per task (clockwork.json "tasks"): [default, lowest, highest]; a value that is not a whole number in that
+// range is replaced by the default. failLimit and partialLimit are read from the step that counts checks.
+export const TASK_LIMITS = { failLimit: [2, 1, 10], partialLimit: [2, 1, 10], takeoverLimit: [1, 1, 10], quietMinutes: [30, 10, 120] };
 export const REGISTRIES = ['TASKS.md', 'CLIENT.md', 'FACTS.md', 'MEETING-LOG.md', 'OPEN-ASKS.md', 'APPROVAL-QUEUE.md', 'DOC-MAP.md', 'ROUTING.md'];
 export const FILE_SECTION = { 'TASKS.md': '## Open', 'CLIENT.md': '## Client asks', 'OPEN-ASKS.md': '## Open', 'APPROVAL-QUEUE.md': '## Queue', 'DECISIONS.md': '## Decisions' };
 export const PREFIX_SECTION = { CD: '## Confirmed Decisions' };

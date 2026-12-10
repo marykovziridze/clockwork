@@ -7,6 +7,8 @@ import { archiveOf } from './config.mjs';
 import { classify, isStub, readReg, rowIdsOf, statusOf } from './parse.mjs';
 import { locked, writeChecked } from './storage.mjs';
 import { bumpLastUpdated, fileFor, parseId } from './shared.mjs';
+import { isTaskId } from './attempts.mjs';
+import { taskLines } from './start.mjs';
 
 // ---------- read-only views (a worktree's registry copy is a stale snapshot; these read the main copy) ----------
 export function cmdShow(ctx, a) {
@@ -15,7 +17,13 @@ export function cmdShow(ctx, a) {
   for (const f of [name, archiveOf(name)]) {
     const r = readReg(ctx, f, { mustExist: f === name });
     const rows = r.p.rows.filter((x) => x.keys.includes(id.key));
-    if (rows.length) { for (const x of rows) say(`${f}:${x.line + 1} ${x.text}`); return rows[0].id; }
+    if (rows.length) {
+      for (const x of rows) say(`${f}:${x.line + 1} ${x.text}`);
+      // a task's record: who holds it, what was handed in, and when a retry may start (the live row only)
+      const row = f === name && rows.find((x) => x.full);
+      if (row && isTaskId(ctx, row.key, a.file)) for (const l of taskLines(ctx, row.key, classify(statusOf(row.text)?.text || ''))) say(l);
+      return rows[0].id;
+    }
   }
   refuse(`${a._[1]} has no row in ${name} or its archive`);
 }
