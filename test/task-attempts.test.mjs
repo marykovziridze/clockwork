@@ -5,75 +5,13 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { ENV, HOST, KIT, MIN, NAMED, OTHER, TOOL, attempt, cleanup, common, craft, iso, markOf, nextNumber, project, record, reg, setTime, sh, silent, touch } from './task-kit.mjs';
 
-const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TOOL = path.join(KIT, 'plugin', 'templates', 'claude', 'tools', 'registry.mjs');
-const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-attempts-')));
-after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
+after(cleanup);
 
-const ENV = { ...process.env };
-for (const k of Object.keys(ENV)) if (/^(CLAUDE_|CLAUDECODE$|CLOCKWORK_|OVERNIGHT$|GIT_)/.test(k)) delete ENV[k];
-Object.assign(ENV, { GIT_AUTHOR_NAME: 'attempts-test', GIT_AUTHOR_EMAIL: 'attempts@example.invalid', GIT_COMMITTER_NAME: 'attempts-test', GIT_COMMITTER_EMAIL: 'attempts@example.invalid', GIT_CONFIG_NOSYSTEM: '1' });
-const sh = (cwd, cmd, args) => { const r = spawnSync(cmd, args, { cwd, env: ENV, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')}: ${r.stdout}${r.stderr}`); return r.stdout.trim(); };
-const HOST = os.hostname();
-const MIN = 60_000;
-const iso = (ms) => new Date(ms).toISOString();
-
-let count = 0;
-// A git project with task rows T-1… (one per status text) and the kit's config. git: false leaves it a plain folder.
-function project(rows = ['⬜ OPEN'], { git = true, config = {} } = {}) {
-  const dir = path.join(TMP, `p${++count}`), root = path.join(dir, 'main');
-  fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'PM', 'overnight'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ project: 'x', registryDir: '.claude', siteDir: '.', ...config }));
-  fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), `# TASKS\n**Last updated:** 2026-12-01\n> **ID counter — next free: \`T-${rows.length + 1}\`**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n${rows.map((s, i) => `| T-${i + 1} | task ${i + 1} | ${s} |`).join('\n')}\n`);
-  fs.writeFileSync(path.join(root, '.gitignore'), '.claude/.state/\n');
-  fs.writeFileSync(path.join(root, 'app.txt'), 'base\n');
-  const p = { dir, root, state: path.join(root, '.claude', '.state'), g: (...a) => sh(root, 'git', a) };
-  if (git) { p.g('init', '-q', '-b', 'main'); p.g('add', '-A'); p.g('commit', '-q', '-m', 'Start'); p.base = p.g('rev-parse', 'HEAD'); }
-  p.row = (id) => fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').split('\n').find((l) => l.startsWith(`| ${id} |`)) || '';
-  p.file = (id) => path.join(p.state, 'tasks', `${id}.json`);
-  p.rec = (id) => JSON.parse(fs.readFileSync(p.file(id), 'utf8'));
-  // a linked worktree on its own branch, from `base` (default: main's HEAD)
-  p.wt = (name, base = 'HEAD') => { const w = path.join(dir, name); p.g('worktree', 'add', '-q', '-b', name, w, base); return fs.realpathSync(w); };
-  p.commit = (wt, file, text, msg = `change ${file}`) => { fs.writeFileSync(path.join(wt, file), text); sh(wt, 'git', ['add', '--', file]); sh(wt, 'git', ['commit', '-q', '-m', msg]); return sh(wt, 'git', ['rev-parse', 'HEAD']); };
-  // the night's launch record, as overnight.sh writes it; returns the night (its stop time)
-  p.night = ({ stopIn = 8 * 3600, plan = '' } = {}) => {
-    const now = Math.floor(Date.now() / 1000);
-    fs.mkdirSync(path.join(p.state, 'night', 'activity'), { recursive: true });
-    fs.writeFileSync(path.join(p.state, 'overnight-limits.json'), JSON.stringify({ launchCap: 20, stopEpoch: now + stopIn, startEpoch: now - 60 }) + '\n');
-    fs.writeFileSync(path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md'), `# Overnight plan\n\nStop time: 06:00\n${plan}\n## Bucket 1: has a pass/fail\n- T-1\n`);
-    return now + stopIn;
-  };
-  return p;
-}
-// One command. Always --json: the last line is the tool's answer. night: OVERNIGHT=1.
-function reg(cwd, args, { night = false, env = {} } = {}) {
-  const r = spawnSync(process.execPath, [TOOL, ...args, '--json'], { cwd, env: { ...ENV, ...(night ? { OVERNIGHT: '1' } : {}), ...env }, encoding: 'utf8' });
-  const lines = (r.stdout || '').trim().split('\n');
-  let j = {}; try { j = JSON.parse(lines.at(-1)); } catch { /* a crash prints no JSON */ }
-  return { code: r.status, j, lines: lines.slice(0, -1), out: (r.stdout || '') + (r.stderr || ''), tag: `${r.status}${j.error?.reason ? ` ${j.error.reason}` : ''}`, result: typeof j.result === 'string' ? j.result : '' };
-}
-// The activity mark of a worktree, as the guards set it (letter case ignored where the disk ignores it).
-const markOf = (p, wt) => path.join(p.state, 'night', 'activity', crypto.createHash('sha256').update(['darwin', 'win32'].includes(process.platform) ? wt.toLowerCase() : wt).digest('hex').slice(0, 16));
-const setTime = (f, ms) => { try { fs.utimesSync(f, new Date(ms), new Date(ms)); } catch { /* no such file */ } };
-const touch = (f, ms = Date.now()) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.closeSync(fs.openSync(f, 'a')); setTime(f, ms); };
-// "The builder in `wt` has been silent for `min` minutes": its attempt's start, its activity mark and git's own files.
-function silent(p, wt, min, ids = []) {
-  const t = Date.now() - min * MIN;
-  for (const id of ids) { const st = p.rec(id); for (const a of st.attempts) if (a.worktree === wt && !a.end) a.started = iso(Math.min(Date.parse(a.started), t)); fs.writeFileSync(p.file(id), JSON.stringify(st)); }
-  setTime(markOf(p, wt), t);
-  if (fs.existsSync(wt)) { const gd = sh(wt, 'git', ['rev-parse', '--absolute-git-dir']); for (const f of ['HEAD', 'index', 'logs/HEAD']) setTime(path.join(gd, f), t); }
-}
-const attempt = (o) => ({ n: 1, started: iso(Date.now()), night: null, host: HOST, worktree: '', branch: 'b', commonDir: '', base: '', sha: null, patches: null, print: null, landed: [], takeover: false, end: null, left: null, ...o });
-const record = (id, attempts, more = {}) => ({ v: 1, id, legacy: false, attempts, checks: [], floor: 0, pass: null, needsUser: null, pending: null, ...more });
-function craft(p, st) { fs.mkdirSync(path.dirname(p.file(st.id)), { recursive: true }); fs.writeFileSync(p.file(st.id), JSON.stringify(st, null, 1) + '\n'); fs.writeFileSync(path.join(p.state, 'tasks', '.upgraded'), '{}\n'); }
-const common = (p) => fs.realpathSync(path.join(p.root, '.git'));
 
 // ---------------------------------------------------------------- one task's life
 test('start, build, hand in: the attempt is recorded with its place, and BUILT records the worktree\'s own HEAD and fingerprint', () => {
@@ -181,6 +119,12 @@ const RETRY = {
   'other listed fresh':         ['3 other-host',     '3 other-host'],
   'other listed quiet':         ['3 other-host',     '3 other-host'],
   'other listed gone':          ['3 other-host',     '3 other-host'],
+  // a record from before the machine id, holding a host name: this machine's while its folders are on this disk
+  'named night fresh':          ['1 quiet-wait',     '1 quiet-wait'],
+  'named night quiet':          ['0',                '3 parked'],
+  'named night gone':           ['3 other-host',     '3 other-host'],
+  'named day quiet':            ['3 day-started',    '3 day-started'],
+  'named listed quiet':         ['0',                '3 parked'],
 };
 // What `show` prints as its retry line before that start, from the main checkout.
 const RETRY_LINE = {
@@ -196,7 +140,7 @@ test('the takeover by table: machine × started by night, by day, by day and lis
   touch(markOf(p, fresh)); touch(markOf(p, quiet)); touch(path.join(p.state, 'night', 'tick'));
   for (const c of cells) {
     const [host, started, wt] = c.k.split(' ');
-    const open = attempt({ n: 2, host: host === 'same' ? HOST : 'another-machine.invalid', night: started === 'night' ? night : null, worktree: { fresh, quiet, gone }[wt], branch: `t-${wt}`, commonDir: common(p), base: p.base,
+    const open = attempt({ n: 2, host: { same: HOST, other: OTHER, named: NAMED }[host], night: started === 'night' ? night : null, worktree: { fresh, quiet, gone }[wt], branch: `t-${wt}`, commonDir: common(p), base: p.base,
       started: iso(Date.now() - (wt === 'fresh' ? 0 : 45 * MIN)) });
     craft(p, record(c.id, [attempt({ n: 1, worktree: path.join(p.dir, 'long-gone'), commonDir: common(p), base: p.base, night, takeover: !!c.used, end: 'returned' }), open]));
   }
@@ -335,6 +279,18 @@ test('what a replaced attempt leaves, by case: no commit, one commit, the main b
   }
 });
 
+test('the hand-in after a takeover is fingerprinted from the new attempt\'s own base: the main branch\'s commits since the first attempt are not part of it', () => {
+  const p = project(), a = p.wt('t1-a');
+  p.night(); reg(a, ['start', 'T-1'], { night: true });
+  p.commit(p.root, 'main-1.txt', 'main moved\n'); p.commit(p.root, 'main-2.txt', 'and again\n');
+  const b = p.wt('t1-b'); silent(p, a, 40, ['T-1']);
+  assert.equal(reg(b, ['start', 'T-1'], { night: true }).code, 0);
+  const own = p.commit(b, 'app.txt', 'done\n');
+  assert.equal(reg(b, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0);
+  const two = p.rec('T-1').attempts[1];
+  assert.deepEqual([two.sha, two.patches.length], [own, 1], 'one commit of its own, one patch');
+});
+
 test('a takeover needs a fresh worktree: one that holds the old attempt\'s commits is refused; with no commits there is nothing to hold', () => {
   const p = project(['⬜ OPEN', '⬜ OPEN']), a = p.wt('t1-a'), c = p.wt('t2-a');
   p.night();
@@ -422,6 +378,10 @@ test('day work is opt-in: the night leaves a task started by day exactly as it w
   const take = reg(b, ['start', 'T-3'], { night: true });
   assert.equal(take.code, 0, take.out);
   assert.deepEqual([p.rec('T-3').attempts[1].takeover, p.rec('T-3').attempts[1].night, p.rec('T-3').attempts[0].left.why], [true, night, 'quiet 600 min']);
+  // the second builder stops too: both are named in the question, the day attempt included (it was replaced tonight)
+  silent(p, b, 31, ['T-3']);
+  assert.equal(reg(p.wt('t-c'), ['start', 'T-3'], { night: true }).tag, '3 parked');
+  assert.equal(p.rec('T-3').needsUser.question, 'Two builders stopped halfway (branches day-work, t-b are left for you). Reopen, or split the task?');
   // opted in, but the user worked on it 5 minutes ago: the quiet time counts from the attempt's own clocks
   const q = project(), day = q.wt('day-work'), nb = q.wt('t-b');
   reg(day, ['start', 'T-1']); q.night({ plan: 'Continue overnight (tasks started by day): T-1\n' });
@@ -484,167 +444,4 @@ test('a crash between the two writes is finished by the next command on that tas
   fs.writeFileSync(tasks, fs.readFileSync(tasks, 'utf8').replace('| ⬜ OPEN |', '| ⬜ OPEN edited by hand |'));
   assert.equal(reg(q.root, ['append', 'T-1', '--text', 'a note']).code, 0);
   assert.match(q.row('T-1'), /\| ⬜ OPEN edited by hand · a note \|$/); assert.equal(q.rec('T-1').pending, null);
-});
-
-// ---------------------------------------------------------------- the upgrade, and records that cannot be used
-test('the upgrade: the first task command writes a record for every task row and the stamp; only then is a built row legacy; a parked row stays parked', () => {
-  const p = project(['⬜ OPEN', '🔧 BUILT sha abc1234', '⏸ PARKED waits for the client', '✅ VERIFIED verifier PASS', '🔎 VERIFYING', '🚀 LIVE-UNVERIFIED shipped on the user\'s say-so', '✖ VOID dropped', 'in progress']), a = p.wt('t-a');
-  assert.equal(reg(p.root, ['show', 'T-1']).code, 0); assert.equal(reg(p.root, ['list', 'T']).code, 0);
-  assert.equal(fs.existsSync(path.join(p.state, 'tasks')), false, 'reading writes nothing');
-  assert.equal(reg(p.root, ['append', 'T-1', '--text', 'the first task command']).code, 0);
-  const stamp = JSON.parse(fs.readFileSync(path.join(p.state, 'tasks', '.upgraded'), 'utf8'));
-  assert.equal(stamp.format, 1); assert.ok(Date.parse(stamp.at) > 0);
-  assert.deepEqual(Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, [p.rec(`T-${n}`).legacy, p.rec(`T-${n}`).needsUser?.why || null]])),
-    { 1: [false, null], 2: [true, null], 3: [false, 'parked-before'], 4: [false, null], 5: [true, null], 6: [true, null], 7: [false, null], 8: [false, null] });
-  assert.equal(fs.readFileSync(path.join(p.root, '.claude', 'TASKS.md'), 'utf8').split('\n').filter((l) => /^\| T-[2-8] /.test(l)).length, 7, 'no other row was touched');
-  // parked before the upgrade: parked through start, by day and overnight
-  for (const night of [false, true]) { const r = reg(a, ['start', 'T-3'], { night }); assert.equal(r.tag, '3 parked'); assert.match(r.j.error.message, /Parked before the tool kept state: see the row\. Reopen, or void it\?/); }
-  // after the stamp nothing is legacy: a record that went missing starts from the row, and a parked row's is parked again
-  fs.rmSync(p.file('T-2')); fs.rmSync(p.file('T-3'));
-  assert.equal(reg(p.root, ['append', 'T-2', '--text', 'a note']).code, 0); assert.equal(reg(p.root, ['append', 'T-3', '--text', 'a note']).code, 0);
-  assert.equal(p.rec('T-2').legacy, false, 'a BUILT row whose record was deleted is not legacy');
-  assert.equal(p.rec('T-3').needsUser.why, 'parked-before', 'deleting a parked task\'s record does not un-park it');
-  assert.equal(reg(a, ['start', 'T-3']).tag, '3 parked');
-  assert.equal(reg(a, ['start', 'T-2']).tag, '1 built', 'no attempt and no hand-in: nothing to start on a BUILT row');
-  // a row minted later gets its record with it
-  const m = reg(p.root, ['mint', 'T', '--title', 'new']);
-  assert.equal(m.result, 'T-9'); assert.deepEqual([p.rec('T-9').legacy, p.rec('T-9').attempts], [false, []]);
-});
-
-test('not a git project: no record is kept, start says so, and BUILT needs no start; a non-task row never gets a record', () => {
-  const p = project(['⬜ OPEN'], { git: false });
-  assert.equal(reg(p.root, ['start', 'T-1']).result, 'T-1 (not a git project: no attempt is recorded, any session may set 🔧 BUILT)');
-  assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0);
-  assert.equal(fs.existsSync(path.join(p.state, 'tasks')), false);
-  assert.match(reg(p.root, ['reopen', 'T-1', '--reason', 'x']).j.error.message, /nothing to reopen: this project is not a git checkout/);
-  const q = project(['⬜ OPEN']);
-  fs.writeFileSync(path.join(q.root, '.claude', 'OPEN-ASKS.md'), '# OPEN ASKS\n> **ID counter — next free: `A-2`**\n\n## Open\n| ID | Ask | Status |\n|---|---|---|\n| A-1 | an ask | ⬜ OPEN |\n');
-  assert.equal(reg(q.root, ['status', 'A-1', '🔧 BUILT']).code, 0); assert.equal(reg(q.root, ['start', 'A-1']).code, 1);
-  assert.equal(fs.existsSync(path.join(q.state, 'tasks')), false);
-});
-
-test('a git that does not answer in time is not "not a git project": the command stops with exit 4 and writes nothing', { skip: process.platform === 'win32' ? 'the slow git stand-in is a shell script' : false }, () => {
-  const p = project(), bin = path.join(p.dir, 'bin'), real = sh(p.root, 'sh', ['-c', 'command -v git']);
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"--show-toplevel --git-common-dir"*) sleep 12;; esac\nexec "${real}" "$@"\n`); fs.chmodSync(path.join(bin, 'git'), 0o755);
-  const r = reg(p.root, ['status', 'T-1', '🔧 BUILT'], { env: { PATH: `${bin}${path.delimiter}${ENV.PATH}` } });
-  assert.equal(r.code, 4, r.out); assert.equal(r.j.error.code, 'busy'); assert.match(r.j.error.message, /git did not answer in time/);
-  assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/, 'no hand-in without a record');
-});
-
-test('a record that cannot be used is never overwritten: exit 1 by day, exit 3 overnight, for that task only; check names it; reopen moves it aside', () => {
-  const p = project(['⬜ OPEN', '⬜ OPEN', '⬜ OPEN', '⬜ OPEN']), a = p.wt('t-a');
-  reg(a, ['start', 'T-4']);
-  const bad = { 'T-1': '{ not json', 'T-2': JSON.stringify({ ...record('T-2', []), v: 2 }), 'T-3': JSON.stringify(record('T-9', [])) };
-  for (const [id, text] of Object.entries(bad)) fs.writeFileSync(p.file(id), text);
-  for (const id of Object.keys(bad)) for (const [args, from] of [[['start', id], a], [['status', id, '🔎 VERIFYING'], p.root], [['append', id, '--text', 'x'], p.root]]) {
-    assert.equal(reg(from, args).tag, '1 state-corrupt', `${args.join(' ')} by day`); assert.equal(reg(from, args, { night: true }).tag, '3 state-corrupt', `${args.join(' ')} overnight`);
-  }
-  for (const [id, text] of Object.entries(bad)) { assert.equal(fs.readFileSync(p.file(id), 'utf8'), text, `${id} is not overwritten`); assert.match(p.row(id), /\| ⬜ OPEN \|$/); }
-  assert.equal(reg(p.root, ['show', 'T-1']).lines.at(-1).startsWith('state: T-1: its record .claude/.state/tasks/T-1.json cannot be used'), true);
-  assert.equal(reg(a, ['status', 'T-4', '🔧 BUILT'], { night: true }).code, 0, 'the other tasks go on');
-  const check = reg(p.root, ['check']);
-  assert.equal(check.code, 1); assert.equal(check.lines.filter((l) => /^ERROR: T-[123]: its record \.claude\/\.state\/tasks\/T-[123]\.json cannot be used/.test(l)).length, 3);
-  // offloaded: never read
-  const off = reg(a, ['start', 'T-4'], { env: { CLOCKWORK_FAKE_OFFLOADED: p.file('T-4') } });
-  assert.equal(off.tag, '1 state-offloaded'); assert.equal(reg(a, ['start', 'T-4'], { night: true, env: { CLOCKWORK_FAKE_OFFLOADED: p.file('T-4') } }).tag, '3 state-offloaded');
-  // by day the user puts it right
-  assert.equal(reg(p.root, ['reopen', 'T-1', '--reason', 'the file was damaged'], { night: true }).tag, '3 overnight');
-  const r = reg(p.root, ['reopen', 'T-1', '--reason', 'the file was damaged']);
-  assert.equal(r.code, 0, r.out); assert.match(r.lines.join('\n'), /NOTICE: the unusable record was moved aside as \.claude\/\.state\/tasks\/T-1\.json\.corrupt-\d{4}-\d\d-\d\d-\d{4}/);
-  assert.equal(fs.readdirSync(path.join(p.state, 'tasks')).filter((f) => f.startsWith('T-1.json.corrupt-')).length, 1);
-  assert.deepEqual(p.rec('T-1').attempts, []); assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: the file was damaged \|$/);
-  assert.equal(reg(a, ['start', 'T-1']).code, 0);
-});
-
-test('check accepts a record whose row is archived or gone, and compact leaves the record alone', () => {
-  const p = project([`⬜ OPEN · opened 2026-12-01 · ${'a long first note '.repeat(6)}· ${'a long second note '.repeat(6)}`]), a = p.wt('t-a');
-  reg(a, ['start', 'T-1']);
-  craft(p, record('T-77', [attempt({ worktree: a, commonDir: common(p), base: p.base, end: 'returned' })]));
-  const before = fs.readFileSync(p.file('T-1'), 'utf8');
-  const c = reg(p.root, ['compact', 'T-1']);
-  assert.equal(c.code, 0, c.out); assert.match(p.row('T-1'), /· history reports\/T-1-history\.md/);
-  assert.equal(fs.readFileSync(p.file('T-1'), 'utf8'), before);
-  const check = reg(p.root, ['check']);
-  assert.equal(check.code, 0, check.out);
-});
-
-// ---------------------------------------------------------------- reopen, mint, dedupe
-test('reopen: the user un-parks a task by day; refused overnight, without a reason, and when nothing is parked', () => {
-  const p = project(['⏸ PARKED needs the user: Two builders stopped halfway. Reopen, or split the task? · opened 2026-12-01', '⬜ OPEN']), a = p.wt('t-a'), b = p.wt('t-b');
-  craft(p, record('T-1', [attempt({ worktree: a, commonDir: common(p), base: p.base, end: 'stopped' })], { needsUser: { why: 'builders-stopped', since: iso(Date.now()), question: 'Two builders stopped halfway. Reopen, or split the task?' } }));
-  assert.equal(reg(p.root, ['reopen', 'T-1', '--reason', 'go on'], { night: true }).tag, '3 overnight');
-  assert.equal(reg(p.root, ['reopen', 'T-1']).code, 1); assert.equal(reg(p.root, ['reopen', 'T-1', '--reason', '  ']).code, 1);
-  assert.match(reg(p.root, ['reopen', 'T-2', '--reason', 'x']).j.error.message, /nothing to reopen: T-2 is not parked in its record/);
-  assert.equal(reg(p.root, ['reopen', 'C-1', '--reason', 'x']).code, 1);
-  assert.equal(p.rec('T-1').needsUser.why, 'builders-stopped', 'nothing changed so far');
-  // a plain status does not clear the flag: PARKED → OPEN in the row, and start is still refused
-  assert.equal(reg(p.root, ['status', 'T-1', '⬜ OPEN']).code, 0); assert.equal(reg(b, ['start', 'T-1']).tag, '3 parked');
-  const r = reg(p.root, ['reopen', 'T-1', '--reason', 'the user: split off the footer, try again']);
-  assert.equal(r.code, 0, r.out); assert.match(r.j.next, /start T-1/);
-  assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: the user: split off the footer, try again · needs the user: Two builders stopped halfway\. Reopen, or split the task\? · opened 2026-12-01 \|$/);
-  assert.deepEqual([p.rec('T-1').needsUser, p.rec('T-1').floor, p.rec('T-1').pending], [null, 0, null]);
-  const s = reg(b, ['start', 'T-1']);
-  assert.equal(s.code, 0, s.out); assert.deepEqual([p.rec('T-1').attempts[1].n, p.rec('T-1').attempts[1].takeover], [2, false]);
-});
-
-test('mint: a task is never minted as built (it lands ⬜ OPEN with a WARN and its text kept); PARKED is minted parked; other files are untouched', () => {
-  const p = project(['⬜ OPEN']), a = p.wt('t-a');
-  fs.writeFileSync(path.join(p.root, '.claude', 'APPROVAL-QUEUE.md'), '# QUEUE\n> **ID counter — next free: `Q-1`**\n\n## Queue\n');
-  const mint = (status, prefix = 'T') => reg(p.root, ['mint', prefix, '--title', 'x', '--status', status, '--opened', 'none']);
-  for (const [status, word] of [['🔧 BUILT sha abc1234 from the old board', 'BUILT'], ['🔎 VERIFYING', 'VERIFYING'], ['🚀 LIVE-UNVERIFIED shipped on the user\'s say-so', 'LIVE-UNVERIFIED']]) {
-    const r = mint(status);
-    assert.equal(r.code, 0, r.out); assert.ok(r.lines.some((l) => l.startsWith(`WARN: a task is minted ⬜ OPEN, never ${word}:`)), r.out);
-    assert.ok(p.row(r.result).endsWith(`| ⬜ OPEN (minted OPEN, not ${word})${status.replace(/^\S+ \S+/, '')} |`), p.row(r.result));
-    assert.deepEqual([p.rec(r.result).legacy, p.rec(r.result).needsUser], [false, null]);
-    assert.equal(reg(a, ['start', r.result]).code, 0, 'it is built through start');
-  }
-  const parked = mint('⏸ PARKED waits for the client');
-  assert.match(p.row(parked.result), /\| ⏸ PARKED waits for the client \|$/); assert.equal(p.rec(parked.result).needsUser.why, 'minted-parked'); assert.equal(reg(a, ['start', parked.result]).tag, '3 parked');
-  assert.match(p.row(mint('✖ VOID duplicate of another board\'s row').result), /\| ✖ VOID duplicate/);
-  assert.equal(mint('✅ VERIFIED abc1234').code, 1, 'as before');
-  const q = mint('🔎 VERIFYING', 'Q');
-  assert.equal(q.code, 0, q.out); assert.ok(!q.lines.some((l) => l.startsWith('WARN: a task is minted')));
-});
-
-test('dedupe: a parked task\'s rows are not renumbered', () => {
-  const p = project(['⏸ PARKED waits', '⏸ PARKED waits']);
-  const tasks = path.join(p.root, '.claude', 'TASKS.md');
-  fs.writeFileSync(tasks, fs.readFileSync(tasks, 'utf8').replace('| T-2 | task 2 | ⏸ PARKED waits |', '| T-1 | another task with the same ID | ⬜ OPEN |'));
-  craft(p, record('T-1', [], { needsUser: { why: 'builders-stopped', since: iso(Date.now()), question: 'q' } }));
-  assert.equal(reg(p.root, ['dedupe', 'T-1', '--keep', '8']).tag, '3 parked');
-  assert.match(fs.readFileSync(tasks, 'utf8'), /\| T-1 \| another task with the same ID \| ⬜ OPEN \|/);
-});
-
-// ---------------------------------------------------------------- the night's journal and the morning report
-test('overnight a start leaves a journal line with its reason word; the morning report adds the record\'s facts to the task\'s line', async () => {
-  const p = project(['⬜ OPEN', '⬜ OPEN', '⬜ OPEN', '⬜ OPEN', '⬜ OPEN']), wts = ['a', 'b', 'c'].map((n) => p.wt(`t1-${n}`)), day = p.wt('day-work'), other = p.wt('t5-a');
-  reg(day, ['start', 'T-3']);
-  p.night();
-  fs.writeFileSync(path.join(p.root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md'), '# Overnight plan\n\n## Bucket 1: has a pass/fail\n- T-1\n- T-2\n- T-3\n- T-4\n- T-5\n');
-  // T-1: replaced once, then parked. T-2: replaced once, handed in. T-3: started by day. T-4: its record is damaged. T-5: built in one go.
-  reg(wts[0], ['start', 'T-1'], { night: true }); silent(p, wts[0], 31, ['T-1']);
-  reg(wts[1], ['start', 'T-1'], { night: true }); silent(p, wts[1], 32, ['T-1']);
-  assert.equal(reg(wts[2], ['start', 'T-1'], { night: true }).tag, '3 parked');
-  reg(wts[0], ['start', 'T-2'], { night: true }); silent(p, wts[0], 33, ['T-2']);
-  assert.equal(reg(wts[2], ['start', 'T-2'], { night: true }).code, 0);
-  const head = p.commit(wts[2], 'app.txt', 'done\n');
-  assert.equal(reg(wts[2], ['status', 'T-2', '🔧 BUILT'], { night: true }).code, 0);
-  assert.equal(reg(wts[2], ['start', 'T-3'], { night: true }).tag, '3 day-started');
-  reg(p.root, ['append', 'T-4', '--text', 'a note'], { night: true }); fs.writeFileSync(p.file('T-4'), 'damaged');
-  reg(other, ['start', 'T-5'], { night: true });
-  const journal = fs.readFileSync(path.join(p.state, 'night', fs.readdirSync(path.join(p.state, 'night')).find((f) => f.endsWith('.jsonl'))), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  assert.deepEqual(journal.filter((l) => l.cmd === 'start').map((l) => [l.id, l.exit, l.why || '']), [['T-1', 0, ''], ['T-1', 0, ''], ['T-1', 3, 'parked'], ['T-2', 0, ''], ['T-2', 0, ''], ['T-3', 3, 'day-started'], ['T-5', 0, '']]);
-  const { nightReport } = await import(pathToFileURL(TOOL).href);
-  const r = nightReport(p.root), line = (id) => [...r.open, ...r.built, ...r.parked].find((x) => x.id === id).line;
-  assert.match(line('T-1'), /^planned · touched tonight, last accepted: start · attempt 1 replaced tonight \(quiet 31 min\), branch t1-a left for you · retry used up \(1 of 1\) · parked by the tool: builders stopped · ⚠ 1 refused \(last: start exit 3 T-1 is parked: Two builders stopped halfway .*…\) — Two builders stopped halfway \(branches t1-a, t1-b are left for you\)\. Reopen, or split the task\?$/);
-  assert.equal(line('T-2'), `planned · touched tonight, last accepted: status "🔧 BUILT" · attempt 1 replaced tonight (quiet 33 min), branch t1-a left for you · retry used up (1 of 1) · attempt 2: handed in ${head.slice(0, 7)}`);
-  assert.match(line('T-3'), /^planned · touched tonight, nothing accepted · started by day, not touched · ⚠ 1 refused \(last: start exit 3 T-3 was started by day, not yours to continue/);
-  assert.equal(line('T-4'), 'planned · touched tonight, last accepted: append "a note" · its record could not be read');
-  assert.equal(line('T-5'), 'planned · touched tonight, last accepted: start · attempt 1: no hand-in');
-  assert.deepEqual(r.brief.filter((l) => l.startsWith('PARKED ')), ['PARKED T-1: Two builders stopped halfway (branches t1-a, t1-b are left for you). Reopen, or split the task?']);
-  // an earlier night's attempts are not "tonight"
-  fs.writeFileSync(path.join(p.state, 'overnight-limits.json'), JSON.stringify({ launchCap: 20, stopEpoch: Math.floor(Date.now() / 1000) + 9 * 3600, startEpoch: Math.floor(Date.now() / 1000) }) + '\n');
-  const next = nightReport(p.root);
-  assert.equal([...next.open, ...next.built, ...next.parked, ...next.never].find((x) => x.id === 'T-2').line, 'planned · row is BUILT');
 });
