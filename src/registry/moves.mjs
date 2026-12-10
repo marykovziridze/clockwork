@@ -19,7 +19,7 @@ const MOVES = {
 };
 // Overnight: OVERNIGHT=1, which overnight.sh sets for the night session. guard-bash refuses, overnight, any command that
 // sets or removes OVERNIGHT (OVERNIGHT=0 node …, env -u, unset, export), so the night cannot switch this rule off.
-export const night = () => process.env.OVERNIGHT === '1';
+const night = () => process.env.OVERNIGHT === '1';
 const allowedFrom = (from) => MOVES[from].join(', ') || 'nothing (final)';
 
 // One status write on a task row: returns the status text to write and sets ctx.next, the one command to run next.

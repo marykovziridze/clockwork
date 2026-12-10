@@ -13,7 +13,9 @@ after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
 const once = (fn) => { let p; return () => (p ||= fn()); };
 const pending = (step) => ({ ...opts, todo: supported ? `expected failure until ${step}` : false });
-const FOOT = 'Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.';
+const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+// a task the night closed, as the report lists it
+const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"`;
 const plain = (text) => text.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA');
 
 // ---------------------------------------------------------------- N2, N2b
@@ -79,11 +81,11 @@ test('N4 a task fails its check twice: it is flagged in the ledger and the other
   assert.deepEqual(endChecks(fx, night, { verified: ['T-2', 'T-3'] }), []);
 });
 
-test('N4 a task fails its check twice: the morning report counts the failed checks the journal saw and shows the FLAGGED line', opts, async () => {
+test('N4 a task fails its check twice: the morning report lists it as open, with the night\'s last status, and shows the FLAGGED line', opts, async () => {
   const { fx } = await fails();
   const report = reportText(fx);
-  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (2)', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', '  T-3  verified at SHA · .claude/reports/T-3-verify-SHA.md',
-    'FAILED OR NOT FINISHED (1)', '  T-1  failed 2 checks this night, not rebuilt since · row is OPEN', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', ''].join('\n'));
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 open', 'VERIFIED (2)', closed('T-2'), closed('T-3'),
+    'OPEN (1)', '  T-1  planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha SHA (failed check 2)"', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', ''].join('\n'));
 });
 
 test('N4 a task fails its check twice: the tool parks it with a question, and a third `start` answers exit 3', pending('step 4 (verdict, counting, parking)'), async () => {
@@ -122,21 +124,21 @@ test('the morning after: a day session starts, without the night\'s settings, an
   assert.match(morning.done.facts.list, /T-1 .*✅ VERIFIED[^]*T-2 .*🔧 BUILT[^]*T-3 .*⬜ OPEN/);
 });
 
-test('N10 the morning report: `registry.mjs night` lists done, not finished and never reached, with the last activity', opts, async () => {
+test('N10 the morning report: `registry.mjs night` lists verified, built and never reached, with the last activity', opts, async () => {
   const { morning } = await died();
   const { report } = morning.done.facts;
   assert.equal(report.code, 0, report.stdout);
-  assert.equal(plain(report.stdout), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (1)', '  T-1  verified at SHA · .claude/reports/T-1-verify-SHA.md',
-    'FAILED OR NOT FINISHED (1)', '  T-2  not finished: built at SHA, not checked', 'NEVER REACHED (1)', '  T-3', FOOT, 'OK night DATE'].join('\n'));
+  assert.equal(plain(report.stdout), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 1 built, 1 never reached', 'VERIFIED (1)', closed('T-1'),
+    'BUILT (1)', '  T-2  planned · touched tonight, last accepted: status "🔧 BUILT sha SHA, check not run by the builder"', 'NEVER REACHED (1)', '  T-3  planned', FOOT, 'OK night DATE'].join('\n'));
 });
 
 test('N10 the morning report: with no handover, the next session start names what the night left and saves the report', opts, async () => {
   const { fx, morning } = await died();
   const ctx = plain(morning.done.facts.sessionStart);
-  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 1 done · 0 parked · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/.state/reports/NIGHT-DATE.md)'), ctx);
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM), tasks by their status now: 1 verified (T-1) · 1 built (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/.state/reports/NIGHT-DATE.md)'), ctx);
   const saved = fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f));
   assert.equal(saved.length, 1);
-  assert.match(fs.readFileSync(path.join(fx.project, '.claude/.state/reports', saved[0]), 'utf8'), /FAILED OR NOT FINISHED \(1\)\n {2}T-2 {2}not finished: built at [0-9a-f]{7}, not checked/);
+  assert.match(fs.readFileSync(path.join(fx.project, '.claude/.state/reports', saved[0]), 'utf8'), /BUILT \(1\)\n {2}T-2 {2}planned · touched tonight, last accepted: status "🔧 BUILT sha [0-9a-f]{7}, check not run by the builder"/);
   assert.deepEqual(morning.done.stops.filter((x) => x.blocked), [], 'the saved report does not make the doctor block the day session\'s turn end');
   // the saved report quotes refused commands and may hold absolute paths: it is in the folder the installer git-ignores
   assert.equal(fx.git('check-ignore', `.claude/.state/reports/${saved[0]}`), `.claude/.state/reports/${saved[0]}`);
@@ -150,7 +152,7 @@ test('N10 seen hours later: the report says when the night went quiet and where 
   const report = fx.reg('night');
   assert.equal(report.code, 0, report.out);
   assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time: the window probably stopped\. Look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
-  assert.match(report.out, /FAILED OR NOT FINISHED \(1\)\n {2}T-2 /);
+  assert.match(report.out, /BUILT \(1\)\n {2}T-2 /);
 });
 
 // ---------------------------------------------------------------- N16
@@ -168,13 +170,13 @@ test('N16 the window never starts working: the report exists, says so, and lists
   assert.equal(first.done.crashed, true);
   assert.equal(first.tools.length, 0, 'the window made no tool call');
   assert.equal(firstReport.code, 0, firstReport.text);
-  assert.equal(firstReport.text, ['Night DATE HH:MM → HH:MM · 3 planned',
-    'Launched HH:MM. Nothing was recorded after the launch: the window probably never started working. Every planned task is listed under never reached. Look at .claude/.state/overnight-DATE.log.',
+  assert.equal(firstReport.text, ['Night DATE HH:MM → HH:MM · 3 planned · by status now: 3 never reached',
+    'Launched HH:MM. Nothing was recorded after the launch: the window probably never started working (3 planned tasks). Look at .claude/.state/overnight-DATE.log.',
     'The ledger (PM/overnight/OVERNIGHT-LEDGER.md) does not exist, so no FLAGGED line of the night can be shown.',
-    'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3', FOOT, 'OK night DATE', ''].join('\n'));
+    'NEVER REACHED (3)', '  T-1  planned', '  T-2  planned', '  T-3  planned', FOOT, 'OK night DATE', ''].join('\n'));
   assert.equal(plain(morning.done.facts.report.stdout) + '\n', firstReport.text);
   const ctx = plain(morning.done.facts.sessionStart);
-  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 0 done · 0 parked · 0 failed or not finished · 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: the window probably never started working.'), ctx);
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM), tasks by their status now: 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: the window probably never started working (3 planned tasks).'), ctx);
   assert.ok(fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).some((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f)), 'the day session saved the first night\'s report');
 });
 
@@ -184,7 +186,7 @@ test('N16 a second night: its report replaces the first, and shows the ledger\'s
   assert.ok(launchOf(fx).startEpoch > firstLaunch.startEpoch, 'the launch record holds the latest launch only');
   assert.deepEqual(journalOf(fx), [], 'no task command, no refusal');
   const report = reportText(fx);
-  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3',
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 3 never reached', 'NEVER REACHED (3)', '  T-1  planned', '  T-2  planned', '  T-3  planned',
     'FLAGGED BY THE NIGHT, in its own words (1)', '  the footer copy  HH:MM FLAGGED: no preview route for the branch', FOOT, 'OK night DATE', ''].join('\n'));
   // both nights keep a saved report: the first was saved by the day session, the second gets its own file
   const before = fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => f.startsWith('NIGHT-'));
