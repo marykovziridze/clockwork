@@ -540,11 +540,11 @@ test('third review 3: a note on a row outside the plan, or a minted row with a n
   const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ✅ VERIFIED verifier PASS sha 1111111 |', '| T-6 | six | ⬜ OPEN |', '| T-9 | found on the way | ⬜ OPEN |']);
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
   const at = start + 900, line = (id, cmd, text, exit = 0) => ({ t: at, k: 'reg', id, cmd, exit, text, last: exit ? 'ERR refused' : `OK ${id}` });
-  backdate(root, start, [line('T-1', 'status', '✅ VERIFIED verifier PASS'), line('T-4', 'append', 'seen: the footer is off too'), line('T-5', 'append', 'a note'), line('T-9', 'mint'), line('T-9', 'append', 'see T-1'), line('T-6', 'status', '✅ VERIFIED no report', 1)]);
+  backdate(root, start, [line('T-1', 'status', '✅ VERIFIED verifier PASS'), line('T-4', 'append', 'seen: the footer is off too'), line('T-5', 'append', 'a note'), line('T-9', 'mint'), line('T-9', 'append', 'see T-1')]);
   let r = nightReport(root);
-  assert.deepEqual([r.done.map((x) => x.id), r.unfinished, r.already, r.minted, r.touched], [['T-1'], [], [], [{ id: 'T-9', line: '' }], [{ id: 'T-4', line: 'row is OPEN' }, { id: 'T-5', line: 'row is VERIFIED' }, { id: 'T-6', line: 'row is OPEN' }]]);
+  assert.deepEqual([r.done.map((x) => x.id), r.unfinished, r.already, r.minted, r.touched], [['T-1'], [], [], [{ id: 'T-9', line: '' }], [{ id: 'T-4', line: 'row is OPEN' }, { id: 'T-5', line: 'row is VERIFIED' }]]);
   assert.deepEqual(r.notes, [], 'everything planned is done and nothing is unfinished: no warning');
-  assert.match(r.text, /TASK ROWS THE NIGHT ADDED \(1\)\n {2}T-9\nROWS OUTSIDE THE PLAN THE NIGHT ONLY ADDED A NOTE TO \(3\)\n {2}T-4 {2}row is OPEN\n {2}T-5 {2}row is VERIFIED\n {2}T-6 {2}row is OPEN\n/);
+  assert.match(r.text, /TASK ROWS THE NIGHT ADDED \(1\)\n {2}T-9\nROWS OUTSIDE THE PLAN THE NIGHT ONLY ADDED A NOTE TO \(2\)\n {2}T-4 {2}row is OPEN\n {2}T-5 {2}row is VERIFIED\n/);
   assert.doesNotMatch(r.text, /FAILED OR NOT FINISHED/);
   // a row outside the plan whose STATUS the night moved, and that is not closed, is unfinished, and warns
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify(line('T-4', 'status', '🔧 BUILT sha abc1234')) + '\n');
@@ -618,6 +618,67 @@ test('third review 2: the docs say which saved report is replaced and which neve
     assert.match(text, said, f); assert.match(text, /provisional/i, f);
     assert.doesNotMatch(text, /saved report is never (replaced|overwritten)|\(never overwritten\)|NIGHT-<date>\.md`, never overwritten/, f);
   }
+});
+
+// ---------------------------------------------------------------- fourth review
+test('fourth review 1: a refused command, a tried status, a compact or a dedupe is never "only a note"; a minted row that was then refused is not "added"', () => {
+  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |', '| T-3 | three | ⬜ OPEN |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ⬜ OPEN |', '| T-6 | six | ⬜ OPEN |', '| T-7 | seven | ⬜ OPEN |', '| T-9 | minted | ⬜ OPEN |']);
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-9'] });
+  const line = (id, cmd, exit = 0, text = '') => ({ t: start + 900, k: 'reg', id, cmd, exit, text, last: exit ? 'ERR refused' : `OK ${id}` });
+  backdate(root, start, [line('T-1', 'status', 0, '✅ VERIFIED verifier PASS'),
+    line('T-2', 'status', 1, '✅ VERIFIED no report'), line('T-3', 'append', 1, 'too long'), line('T-4', 'append', 0, 'a note'), line('T-4', 'compact'), line('T-5', 'dedupe'), line('T-6', 'append', 0, 'a note'), line('T-6', 'status', 3, '✅ VERIFIED x'),
+    line('T-7', 'append', 0, 'a note'), line('T-9', 'mint'), line('T-9', 'status', 1, '✅ VERIFIED no report')]);
+  const r = nightReport(root);
+  assert.deepEqual(r.touched.map((x) => x.id), ['T-7'], 'only the row whose every write was an accepted note');
+  assert.deepEqual(r.minted, []);
+  assert.deepEqual(r.unfinished.map((x) => x.id), ['T-9', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6']);
+  assert.match(r.unfinished[0].line, /^not finished: row is OPEN · last: status "✅ VERIFIED no report" · its last command was refused \(exit 1\): ERR refused$/);
+  assert.match(r.unfinished[1].line, /its last command was refused \(exit 1\): ERR refused · not in the plan's Bucket 1$/);
+  assert.match(r.unfinished[5].line, /refused \(exit 3\)/);
+  assert.match(r.notes[0], /the window probably stopped/);
+});
+
+test('fourth review 2: sessions saving at the same moment make one report file, never a second name for the same night', async () => {
+  const root = project();
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
+  const code = `const R = await import(${JSON.stringify(pathToFileURL(TOOL).href)}); const r = R.nightReport(process.argv[1], { save: true }); console.log(JSON.stringify(r.saved || { error: r.saveError }));`;
+  const outs = await Promise.all(Array.from({ length: 16 }, () => new Promise((done) => { let out = ''; const c = spawn(process.execPath, ['--input-type=module', '-e', code, root], { env: ENV }); c.stdout.on('data', (d) => { out += d; }); c.on('close', () => done(JSON.parse(out))); })));
+  const dir = path.join(root, '.claude', 'reports');
+  assert.deepEqual(fs.readdirSync(dir), [`NIGHT-${ymd(start)}.md`], 'one file, no second name, no temp copy');
+  assert.equal(outs.filter((o) => o.wrote).length, 1, JSON.stringify(outs)); assert.ok(outs.every((o) => o.path === `.claude/reports/NIGHT-${ymd(start)}.md`));
+  // the file is never seen half-written: it is linked into place whole
+  const two = project(); const s2 = launch(two, { startAgo: 9 * 3600, stopIn: -3600 });
+  const link = fs.linkSync; let seen = null;
+  fs.linkSync = (from, to) => { seen = { there: fs.existsSync(to), whole: /^# Night report [^]*```\n$/.test(fs.readFileSync(from, 'utf8')) }; return link(from, to); };
+  try { assert.equal(nightReport(two, { save: true }).saved.wrote, true); } finally { fs.linkSync = link; }
+  assert.deepEqual(seen, { there: false, whole: true });
+  // a disk without hard links: the file is still created, and still never overwritten
+  fs.rmSync(path.join(two, '.claude', 'reports', `NIGHT-${ymd(s2)}.md`));
+  fs.linkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  try { assert.equal(nightReport(two, { save: true }).saved.wrote, true); assert.equal(nightReport(two, { save: true }).saved.wrote, false); } finally { fs.linkSync = link; }
+  assert.deepEqual(fs.readdirSync(path.join(two, '.claude', 'reports')), [`NIGHT-${ymd(s2)}.md`]);
+});
+
+test('fourth review 3: a taken name that has gone is written again; one that cannot be read is said so, not called offloaded', () => {
+  const root = project();
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
+  const rel = `.claude/reports/NIGHT-${ymd(start)}.md`, link = fs.linkSync;
+  let calls = 0; // the first try finds the name taken, and by the time it is looked at the file is gone
+  fs.linkSync = (from, to) => { if (++calls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' }); return link(from, to); };
+  let r; try { r = nightReport(root, { save: true }); } finally { fs.linkSync = link; }
+  assert.deepEqual([calls, r.saved], [2, { path: rel, wrote: true, provisional: false }]);
+  // there, but not a file that can be read
+  fs.rmSync(path.join(root, rel)); fs.mkdirSync(path.join(root, rel));
+  r = nightReport(root, { save: true });
+  assert.equal(r.saved, null);
+  assert.equal(r.saveError, `${rel} exists but cannot be read, so it is not known whether it is this night's report: look at the file, then run registry.mjs night --write`);
+  assert.doesNotMatch(r.saveError, /iCloud|not stored on this disk/);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.claude', 'reports')), [path.basename(rel)]);
+});
+
+test('fourth review 4: PRIVACY.md names the night report by the registry folder, with its default', () => {
+  const text = fs.readFileSync(path.resolve(KIT, '..', '..', '..', 'PRIVACY.md'), 'utf8');
+  assert.ok(text.includes('`<registryDir>/reports/NIGHT-<date>.md` (default `.claude/reports/`)'));
 });
 
 // ---------------------------------------------------------------- the hooks that write
