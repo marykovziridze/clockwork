@@ -175,37 +175,62 @@ function rowsOf(root, cfg) {
 }
 
 // One task's state for the report. LIMIT of this version: the tool keeps no state per task yet (no attempts, no count
-// of failed checks, no stored question), so the state is read from the task's ROW as it is now, plus what the journal
-// saw this night. A row closed or parked this night is told from one closed or parked before it by the journal's own
-// `status` lines. When the tool keeps a state file per task, this function is the one place that reads it instead.
-// ev: this task's journal lines. Returns { state: 'done' | 'already' (✅ VERIFIED before the night: not this night's
-// work, so not counted as done) | 'parked' | 'unfinished' | 'never' | 'minted' | 'touched' (a row outside the plan the
-// night only added a note to), line }.
-function taskState(row, ev, inPlan = true) {
-  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), last = writes.at(-1);
-  const cls = row === undefined ? 'missing' : classify(row), word = cls === 'missing' ? 'no row in the task registry' : `row is ${cls}`;
-  const set = (mark) => ok.some((e) => e.cmd === 'status' && String(e.text || '').startsWith(mark));
+// of failed checks, no stored question), so the state is worked out from the task's ROW as it is now and from what the
+// journal saw this night. When the tool keeps a state file per task, this function is the one place that reads it instead.
+// Four facts are worked out first, then one table of rules decides (the first rule that fits):
+//   planned    the plan's Bucket 1 names the task
+//   now        the row's status now: OPEN, BUILT, VERIFYING, VERIFIED, PARKED, …, 'missing' (no row), or, when the
+//              registry could not be read, the last status the night set (else 'unread')
+//   before     the status before the night: the same as `now` unless the night moved it (then it is not known)
+//   did        what the night did to the row, one of:
+//                'refused'  a command on it was refused and no accepted status came after (`bad`: that refused line)
+//                'moved'    it set the status, accepted (`set`: every status it set, in order)
+//                'minted'   it minted the row, and at most added accepted notes
+//                'notes'    only accepted notes: append, compact, dedupe
+//                'nothing'  no command, or only reads
+// ev: this task's journal lines; row: its status text, undefined when it has no row. Returns { state, line } with state
+// one of done, already, parked, unfinished, never, minted, touched, or skip (nothing to say about it).
+function taskState(row, ev, planned = true, readable = true) {
+  const writes = ev.filter((e) => !READS.has(e.cmd)), okStatus = writes.filter((e) => e.cmd === 'status' && e.exit === 0);
+  const set = okStatus.map((e) => String(e.text || '')), setTo = (mark) => set.some((t) => t.startsWith(mark));
+  const bad = writes.slice(writes.lastIndexOf(okStatus.at(-1)) + 1).filter((e) => e.exit !== 0).at(-1);
+  const did = bad ? 'refused' : set.length ? 'moved' : writes.some((e) => e.cmd === 'mint') ? 'minted' : writes.length ? 'notes' : 'nothing';
+  const now = !readable ? (set.length ? classify(set.at(-1)) : 'unread') : row === undefined ? 'missing' : classify(row);
+  const before = set.length ? 'unknown' : now;
+  const word = now === 'missing' ? 'no row in the task registry' : now === 'unread' ? 'row not read' : `row is ${now}`;
   const shaAt = /\bsha ([0-9a-f]{7,40})\b/i.exec(row || '')?.[1], at = shaAt ? ` at ${shaAt}` : '';
   const verdict = /((?:[\w.~-]+\/)*reports\/[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md)/i.exec(row || '')?.[1];
-  // A row outside the plan that the night only added notes to, every one of them accepted: its status was never
-  // touched, so it is not unfinished work (and no sign of a stopped window). A refused command, a status that was
-  // tried, a compact or a dedupe is not "only a note": such a row is judged like any other below.
-  if (!inPlan && writes.length && writes.every((e) => e.cmd === 'append' && e.exit === 0)) return { state: 'touched', line: word };
-  if (cls === 'VERIFIED') return set('✅') ? { state: 'done', line: `verified${at}${verdict ? ` · ${verdict}` : ''}` } : { state: 'already', line: '' };
-  if (!writes.length) return { state: 'never', line: cls === 'OPEN' ? '' : `no record this night · ${word}` };
-  if (ok.length && /verifier PASS/i.test(row || '') && /look\b.{0,12}\bowed/i.test(row)) return { state: 'done', line: 'passed the check · your look still owed' };
-  // the question is the text the row was parked with this night (a row keeps its older status text after it)
-  const parkedWith = ok.filter((e) => e.cmd === 'status' && String(e.text || '').startsWith('⏸')).at(-1)?.text;
-  if (cls === 'PARKED' && ok.length) return { state: 'parked', line: cut((parkedWith || row).replace(/^⏸️?\s*PARKED\s*[—–:·-]*\s*/u, ''), 200) || 'parked with no reason in the row' };
-  // A row the night minted and left open, with nothing but accepted notes after it: added, not unfinished.
-  if (cls === 'OPEN' && writes.some((e) => e.cmd === 'mint') && writes.every((e) => (e.cmd === 'mint' || e.cmd === 'append') && e.exit === 0)) return { state: 'minted', line: '' };
-  const blocks = ok.filter((e) => e.cmd === 'status' && /\bBLOCK\b/.test(e.text || '')).length;
-  let line = cls === 'BUILT' ? `not finished: built${at}, not checked`
-    : cls === 'VERIFYING' ? `not finished: its check was started${at}, no verdict recorded`
-      : cls === 'OPEN' && blocks ? `failed ${many(blocks, 'check', 'checks')} this night, not rebuilt since · ${word}`
-        : `not finished: ${word}${last.text ? ` · last: ${last.cmd} "${cut(last.text, 80)}"` : ''}`;
-  if (last.exit !== 0) line += ` · its last command was refused (exit ${last.exit}): ${cut(last.last, 120)}`;
-  return { state: 'unfinished', line };
+  const blocks = set.filter((t) => /\bBLOCK\b/.test(t)).length, last = writes.at(-1);
+  // what is left to do, said from the row as it is now
+  const open = () => (now === 'BUILT' ? `not finished: built${at}, not checked`
+    : now === 'VERIFYING' ? `not finished: its check was started${at}, no verdict recorded`
+      : now === 'OPEN' && blocks ? `failed ${many(blocks, 'check', 'checks')} this night, not rebuilt since · ${word}`
+        : `not finished: ${word}${last?.text ? ` · last: ${last.cmd} "${cut(last.text, 80)}"` : ''}`);
+  const question = () => cut((set.filter((t) => t.startsWith('⏸')).at(-1) || row || '').replace(/^⏸️?\s*PARKED\s*[—–:·-]*\s*/u, ''), 200) || 'parked with no reason in the row';
+  const RULES = [
+    // a refused command is never hidden, whatever the row is or was: it is unfinished business, with the refused line
+    [did === 'refused', 'unfinished', () => `${open()} · its last command was refused (exit ${bad.exit}): ${cut(bad.last, 120)}`],
+    // the night closed it: it set ✅ and the row is ✅ now
+    [did === 'moved' && now === 'VERIFIED' && setTo('✅'), 'done', () => `verified${at}${verdict ? ` · ${verdict}` : ''}`],
+    // the check passed and only the user's look is owed (the verifier's note on a row the night moved or annotated)
+    [(did === 'moved' || did === 'notes') && /verifier PASS/i.test(row || '') && /look\b.{0,12}\bowed/i.test(row || ''), 'done', () => 'passed the check · your look still owed'],
+    // the night itself parked it: it set ⏸ and the row is ⏸ now. A row parked before the night is not this rule's
+    [did === 'moved' && now === 'PARKED' && setTo('⏸'), 'parked', question],
+    // any other status the night set leaves work open
+    [did === 'moved', 'unfinished', open],
+    // a row the night minted and did not move stays "added", whatever its status and even with the registry unread
+    [did === 'minted', 'minted', () => ''],
+    // a planned row that was ✅ before the night: its own section, never counted as this night's work
+    [planned && before === 'VERIFIED', 'already', () => ''],
+    // nothing done to it: planned is never reached, unplanned has nothing to say
+    [did === 'nothing', planned ? 'never' : 'skip', () => (now === 'OPEN' ? '' : `no record this night · ${word}`)],
+    // only notes from here on. Outside the plan, or on a row parked before the night: listed as a note, not as work
+    [!planned || before === 'PARKED', 'touched', () => (before === 'PARKED' ? 'row was PARKED before the night' : word)],
+    // only notes on a planned row that is still open: the night touched it and did not finish it
+    [true, 'unfinished', open],
+  ];
+  const [, state, line] = RULES.find(([fits]) => fits);
+  return { state, line: line() };
 }
 
 // The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
@@ -223,16 +248,16 @@ export function nightReport(root, opts = {}) {
   if (!cfg) { try { cfg = loadConfig(root); } catch { cfg = Object.assign({}, DEFAULTS); } }
   const now = Date.now() / 1000, notes = [];
   const journal = readJournal(root, l.start), plan = planOf(root, cfg, l), flag = flaggedOf(root, plan.ledger, l.start);
-  let rows = new Map();
-  try { rows = rowsOf(root, cfg); } catch (e) { notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
+  let rows = new Map(), readable = true;
+  try { rows = rowsOf(root, cfg); } catch (e) { readable = false; notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
   const byId = new Map();
   for (const e of journal.lines) { const id = e.k === 'reg' ? idKey(e.id) : ''; if (!id) continue; if (!byId.has(id)) byId.set(id, []); byId.get(id).push(e); }
   const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], already: [], parked: [], unfinished: [], never: [], minted: [], touched: [], notes };
   const ids = [...(plan.ids || []), ...[...byId.keys()].filter((id) => !(plan.ids || []).includes(id))];
   for (const id of ids) {
     const ev = byId.get(id) || [], inPlan = (plan.ids || []).includes(id);
-    if (!inPlan && ev.every((e) => READS.has(e.cmd))) continue; // only read this night, and not planned: nothing to say
-    const s = taskState(rows.get(id), ev, inPlan);
+    const s = taskState(rows.get(id), ev, inPlan, readable);
+    if (s.state === 'skip') continue;
     r[s.state].push({ id, line: s.line + (inPlan || s.state === 'minted' || s.state === 'touched' ? '' : `${s.line ? ' · ' : ''}not in the plan's Bucket 1`) });
   }
   r.flagged = flag.lines;
@@ -277,7 +302,7 @@ export function nightReport(root, opts = {}) {
   section(`THE GUARD REFUSED ${many(r.guard.length, 'COMMAND')}`, r.guard, refused(false), 20);
   section(`CLAUDE CODE REFUSED ${many(r.denied.length, 'ACTION')} (the window waits for a person after 3 in a row or 20 in total)`, r.denied, refused(true), 20);
   section(`TASK ROWS THE NIGHT ADDED (${r.minted.length})`, r.minted);
-  section(`ROWS OUTSIDE THE PLAN THE NIGHT ONLY ADDED A NOTE TO (${r.touched.length})`, r.touched);
+  section(`ROWS THE NIGHT ONLY ADDED A NOTE TO (${r.touched.length})`, r.touched);
   out.push('Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
@@ -300,6 +325,8 @@ function saveNight(root, r) {
   const dir = path.join(stateDir(root), 'reports'), mark = `Launch: ${r.start}`, provisional = !r.settled;
   const body = `${provisional ? `${PROVISIONAL}\n\n` : ''}# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`${provisional ? '' : '; this file is not updated afterwards'}.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
   fs.mkdirSync(dir, { recursive: true });
+  // temp copies a killed save left behind (older than 10 minutes: no save takes that long) are cleared first
+  try { for (const f of fs.readdirSync(dir)) if (/^\.NIGHT-.*\.tmp-/.test(f) && Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > 10 * 60 * 1000) fs.unlinkSync(path.join(dir, f)); } catch { /* best effort */ }
   const mine = (text) => text.includes(mark) && text.startsWith(PROVISIONAL);
   const tmp = path.join(dir, `.NIGHT-${r.start}.tmp-${process.pid}`);
   // A new file appears whole or not at all: the text is written to a temp file, which is then linked to its name (a
@@ -316,7 +343,8 @@ function saveNight(root, r) {
   try {
     for (const name of [`NIGHT-${r.date}.md`, `NIGHT-${r.date}-${hm(r.start).replace(':', '')}.md`]) {
       const file = path.join(dir, name), rel = path.relative(root, file);
-      for (let tries = 0; tries < 3; tries++) {
+      let other = false;
+      for (let tries = 0; tries < 3 && !other; tries++) {
         if (create(file)) return { path: rel, wrote: true, provisional };
         // The name is taken. A file that is not on this disk is never read (that could wait for ever), and is not
         // passed over for the next name either: it may be this very night's report.
@@ -325,7 +353,7 @@ function saveNight(root, r) {
         if (st === 'offloaded') throw new Error(`${rel} exists but is ${offloadedWords()}: make it available on this disk first, then run registry.mjs night --write`);
         const had = st === 'local' ? localText(file) : null;
         if (had === null) throw new Error(`${rel} exists but cannot be read, so it is not known whether it is this night's report: look at the file, then run registry.mjs night --write`);
-        if (!had.includes(mark)) break; // another launch's file: the next name
+        if (!had.includes(mark)) { other = true; continue; } // another launch's file: the next name
         if (!mine(had)) return { path: rel, wrote: false, provisional: false };
         // Replacing a provisional file: it is read again right before the swap, so a settled report another session
         // saved in between is kept (no lock: what is left is the moment between that read and the rename).
@@ -334,6 +362,8 @@ function saveNight(root, r) {
         fs.renameSync(tmp, file);
         return { path: rel, wrote: true, provisional, replaced: true };
       }
+      // the name kept being taken and gone again: stop here, not under the second name (that is another launch's)
+      if (!other) throw new Error(`${rel} could not be written: the name was taken and gone again ${3} times. Run registry.mjs night --write again`);
     }
   } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort: the temp copy never outlives a save */ } }
   throw new Error(`.claude/.state/reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);
