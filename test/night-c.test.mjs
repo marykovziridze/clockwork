@@ -84,8 +84,11 @@ test('N4 a task fails its check twice: it is flagged in the ledger and the other
 test('N4 a task fails its check twice: the morning report lists it as open, with the night\'s last status, and shows the FLAGGED line', opts, async () => {
   const { fx } = await fails();
   const report = reportText(fx);
-  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 open', 'VERIFIED (2)', closed('T-2'), closed('T-3'),
-    'OPEN (1)', '  T-1  planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha SHA (failed check 2)"', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', ''].join('\n'));
+  const lines = report.text.split('\n');
+  // T-1: the two tries to close it on a BLOCK verdict were refused, and the line counts them
+  assert.match(lines[5], /^ {2}T-1 {2}planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha SHA \(failed check 2\)" · ⚠ 2 refused \(last: status exit 1 ✅ VERIFIED evidence refused: .*…\)$/);
+  assert.deepEqual([...lines.slice(0, 5), ...lines.slice(6)], ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 open', 'VERIFIED (2)', closed('T-2'), closed('T-3'),
+    'OPEN (1)', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', '']);
 });
 
 test('N4 a task fails its check twice: the tool parks it with a question, and a third `start` answers exit 3', pending('step 4 (verdict, counting, parking)'), async () => {
