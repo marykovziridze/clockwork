@@ -21,7 +21,7 @@ Task ID and closure criterion · base sha to build on · write-list (the only fi
 
 ## Order of work
 1. **Check your base.** You run in a fresh worktree. `git log -1` and `git merge-base --is-ancestor <base sha> HEAD`. If the base is missing, fetch and rebase onto it, or stop and report; never build on the wrong tree.
-2. **Branch** `t<n>-<slug>`, then take the task from this worktree: `node .claude/tools/registry.mjs start T-<n>`. It answers `ERR`: stop and report its last line; never work around it. Registry rows only via `node .claude/tools/registry.mjs …`; it writes the main copy for you.
+2. **Branch** `t<n>-<slug>`, then take the task from this worktree: `node .claude/tools/registry.mjs start T-<n>`, before your first commit. A registry command that exits 4 ("busy": another session holds the lock): wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and report its last line; never work around it. Registry rows only via `node .claude/tools/registry.mjs …`; it writes the main copy for you.
 3. **Measure before changing.** Read the served markup and computed style of the exact element; the brief is a claim and may be wrong. If it is wrong, stop and say so with the numbers.
 4. **Build inside the write-list only.** A needed file outside it → stop and ask the orchestrator. Defects you notice elsewhere → report them, do not fix them.
 5. **Never fake success.** No success state over something that did not happen, no 200 with an apology body. Placeholder content is flagged in the data so it cannot publish.
