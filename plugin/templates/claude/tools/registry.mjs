@@ -19,7 +19,7 @@
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … night [--write] [--json]  the morning report of the latest overnight launch: done, parked, failed or not finished,
 //        never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
-//        <registryDir>/reports/NIGHT-<date>.md. A settled report is never replaced; a provisional one (saved while the night
+//        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
@@ -1209,7 +1209,7 @@ export function nightMark(root, cwd = '') {
 //   'denied'  Claude Code itself refused a call (the PermissionDenied hook): tool, what, why
 // Parallel writers need no lock: each line is one write of under 512 bytes (the smallest PIPE_BUF) to a file opened
 // for appending, so lines never mix. Long fields are cut to fit, and key-shaped strings are masked, because a refused
-// command is copied into the report. Never throws; false = not written (no night, or the disk refused).
+// command is shown in the report and in chat. Never throws; false = not written (no night, or the disk refused).
 const MAX_LINE = 500;
 const SAVE_GRACE = 30 * 60;
 const KEYISH = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|((?:authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)?\s*|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?\s*[=: ]\s*["']?))[^\s"'&]{6,}/gi;
@@ -1231,7 +1231,9 @@ export function nightJournal(root, e) {
     for (const k of ['id', 'cmd', 'tool', 'agent']) if (e[k]) line[k] = cut(e[k], 40);
     if (Number.isInteger(e.exit)) line.exit = e.exit;
     const what = e.what ?? (e.tool ? whatOf(root, e.tool, e.input) : '');
-    // the project's own path and the home folder are left out: a line is copied into a report that may be committed
+    // The project's own path and the home folder are shortened for readability. That is cosmetic, not a promise: the
+    // journal and the saved report may still hold absolute paths and command text, and both live only under the
+    // git-ignored .claude/.state/ on this machine. Key-shaped strings are masked all the same: a line is shown in chat.
     // One rule, for the project's folder and the home folder, each in its real and its given spelling, longest first:
     //  - left: no path-name character (a letter, digit, _ . ~ -) comes right before it, so /backup<root> and
     //    /Volumes/Disk<home> are other folders and stay whole, while @<root> and file://<root> are shortened; a short
@@ -1363,7 +1365,7 @@ function taskState(row, ev, inPlan = true) {
 //   exists false: no launch on record. Otherwise: start, stop, date, over (the stop time has passed or the window is
 //   gone), settled, lastActivity, planned (IDs, or null), done/already/parked/unfinished/never/minted/touched ([{ id, line }]), flagged, guard,
 //   denied, notes, text (what `registry.mjs night` prints), brief (the lines a day session's start shows), saved.
-// opts.save: true writes <registryDir>/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is
+// opts.save: true writes .claude/.state/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is
 // settled. A settled report is never replaced; a provisional one (saved before the night was settled) is replaced by
 // the first settled save.
 export function nightReport(root, opts = {}) {
@@ -1434,18 +1436,20 @@ export function nightReport(root, opts = {}) {
   r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done${r.already.length ? ` (${r.already.length} more verified before it)` : ''} · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
     ...notes.slice(0, 2), ...r.parked.slice(0, 8).map((x) => `PARKED ${x.id}: ${x.line}`)];
   r.saved = null;
-  if (opts.save === true || (opts.save === 'over' && r.settled)) { try { r.saved = saveNight(root, cfg, r); } catch (e) { r.saveError = e.message; } }
+  if (opts.save === true || (opts.save === 'over' && r.settled)) { try { r.saved = saveNight(root, r); } catch (e) { r.saveError = e.message; } }
   r.brief.push(`Full report: node .claude/tools/registry.mjs night${r.saved ? ` (saved: ${r.saved.path})` : ''}`);
   return r;
 }
 
-// <registryDir>/reports/NIGHT-<date>.md. A report saved once the night is settled is never overwritten: that night keeps
+// .claude/.state/reports/NIGHT-<date>.md: next to the journal, in the folder the installer git-ignores, because a report
+// quotes refused commands and may hold absolute paths; it is not for a commit. (The registry's own reports folder,
+// <registryDir>/reports/, is commonly committed.) A report saved once the night is settled is never overwritten: that night keeps
 // its file (the file names its launch), and a second launch on the same date gets NIGHT-<date>-<HHMM>.md.
 // A report saved before the night is settled (`night --write` from the night's own window) is provisional: its first
 // line says so, and a later save of the same launch replaces it, until the first settled save, which stays.
 const PROVISIONAL = 'Provisional: saved while the night was still running. The first save after the night is settled replaces this file.';
-function saveNight(root, cfg, r) {
-  const dir = path.join(root, cfg.registryDir || '.claude', 'reports'), mark = `Launch: ${r.start}`, provisional = !r.settled;
+function saveNight(root, r) {
+  const dir = path.join(stateDir(root), 'reports'), mark = `Launch: ${r.start}`, provisional = !r.settled;
   const body = `${provisional ? `${PROVISIONAL}\n\n` : ''}# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`${provisional ? '' : '; this file is not updated afterwards'}.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
   fs.mkdirSync(dir, { recursive: true });
   const mine = (text) => text.includes(mark) && text.startsWith(PROVISIONAL);
@@ -1484,7 +1488,7 @@ function saveNight(root, cfg, r) {
       }
     }
   } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort: the temp copy never outlives a save */ } }
-  throw new Error(`reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);
+  throw new Error(`.claude/.state/reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);
 }
 
 // night [--write] [--json]: the report for the latest launch. --write also saves it (see saveNight).

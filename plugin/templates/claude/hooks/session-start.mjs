@@ -272,7 +272,7 @@ function claimFacts(root, sessionName, sessionId, lines, warnings) {
 // The last night, by day only (registry.mjs nightReport): shown when its launch is younger than 36 hours, or while a
 // task it parked is still parked. The report is worked out from what the launcher, the tool and the hooks wrote, so
 // these lines are there even when the night's window died and no handover ran. Once the night is settled (its window
-// is gone, or 30 minutes have passed since the stop time) its report is saved to <registryDir>/reports/NIGHT-<date>.md,
+// is gone, or 30 minutes have passed since the stop time) its report is saved to .claude/.state/reports/NIGHT-<date>.md,
 // if it has no file yet. A settled report is never replaced; a provisional one (saved by `night --write` while the
 // night still ran) is replaced by the first settled save.
 function nightFacts(root, lines, warnings) {
