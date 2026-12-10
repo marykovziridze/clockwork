@@ -286,8 +286,9 @@ test('a builder stops after its first commit: wait with a time, then one takeove
   assert.equal(show.lines.at(-1), `retry: from ${at} (builder 1 may still be working)`, 'show prints the same time, from the main session');
   assert.ok(Math.abs(Date.parse(show.j.task.retryFrom) - (Date.now() + 30 * MIN)) < 2 * MIN);
   // git's own files are a clock too: the mark is old, but the builder committed a minute ago
+  { const st = p.rec('T-1'); st.attempts[0].started = iso(Date.now() - 45 * MIN); fs.writeFileSync(p.file('T-1'), JSON.stringify(st)); }
   setTime(markOf(p, a), Date.now() - 45 * MIN);
-  assert.equal(reg(b, ['start', 'T-1'], { night: true }).tag, '1 quiet-wait', 'a builder whose calls set no mark is still seen through its commits');
+  assert.equal(reg(b, ['start', 'T-1'], { night: true }).tag, '1 quiet-wait', 'started 45 minutes ago, its mark 45 minutes old, but it committed a minute ago: a builder whose calls set no mark is still seen through its commits');
   silent(p, a, 34, ['T-1']);
   assert.equal(reg(p.root, ['show', 'T-1'], { night: true }).lines.at(-1), 'retry: may start now (quiet 34 min)');
   const take = reg(b, ['start', 'T-1'], { night: true });
@@ -522,6 +523,15 @@ test('not a git project: no record is kept, start says so, and BUILT needs no st
   assert.equal(fs.existsSync(path.join(q.state, 'tasks')), false);
 });
 
+test('a git that does not answer in time is not "not a git project": the command stops with exit 4 and writes nothing', { skip: process.platform === 'win32' ? 'the slow git stand-in is a shell script' : false }, () => {
+  const p = project(), bin = path.join(p.dir, 'bin'), real = sh(p.root, 'sh', ['-c', 'command -v git']);
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"--show-toplevel --git-common-dir"*) sleep 12;; esac\nexec "${real}" "$@"\n`); fs.chmodSync(path.join(bin, 'git'), 0o755);
+  const r = reg(p.root, ['status', 'T-1', '🔧 BUILT'], { env: { PATH: `${bin}${path.delimiter}${ENV.PATH}` } });
+  assert.equal(r.code, 4, r.out); assert.equal(r.j.error.code, 'busy'); assert.match(r.j.error.message, /git did not answer in time/);
+  assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/, 'no hand-in without a record');
+});
+
 test('a record that cannot be used is never overwritten: exit 1 by day, exit 3 overnight, for that task only; check names it; reopen moves it aside', () => {
   const p = project(['⬜ OPEN', '⬜ OPEN', '⬜ OPEN', '⬜ OPEN']), a = p.wt('t-a');
   reg(a, ['start', 'T-4']);
@@ -545,6 +555,18 @@ test('a record that cannot be used is never overwritten: exit 1 by day, exit 3 o
   assert.equal(fs.readdirSync(path.join(p.state, 'tasks')).filter((f) => f.startsWith('T-1.json.corrupt-')).length, 1);
   assert.deepEqual(p.rec('T-1').attempts, []); assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: the file was damaged \|$/);
   assert.equal(reg(a, ['start', 'T-1']).code, 0);
+});
+
+test('check accepts a record whose row is archived or gone, and compact leaves the record alone', () => {
+  const p = project([`⬜ OPEN · opened 2026-12-01 · ${'a long first note '.repeat(6)}· ${'a long second note '.repeat(6)}`]), a = p.wt('t-a');
+  reg(a, ['start', 'T-1']);
+  craft(p, record('T-77', [attempt({ worktree: a, commonDir: common(p), base: p.base, end: 'returned' })]));
+  const before = fs.readFileSync(p.file('T-1'), 'utf8');
+  const c = reg(p.root, ['compact', 'T-1']);
+  assert.equal(c.code, 0, c.out); assert.match(p.row('T-1'), /· history reports\/T-1-history\.md/);
+  assert.equal(fs.readFileSync(p.file('T-1'), 'utf8'), before);
+  const check = reg(p.root, ['check']);
+  assert.equal(check.code, 0, check.out);
 });
 
 // ---------------------------------------------------------------- reopen, mint, dedupe

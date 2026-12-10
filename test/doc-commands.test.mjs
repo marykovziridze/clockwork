@@ -52,3 +52,82 @@ test('every documented status/append command is accepted by registry.mjs on a BU
     assert.equal(r.status, 0, `${c.rel}: ${c.kind} "${c.text}" → ${r.stdout.trim().split('\n').pop()}`);
   });
 });
+
+// ---------------------------------------------------------------- the same commands in a git project, by every writer
+// In a git project the tool keeps a record per task: a builder takes the task with `start` from its worktree and sets
+// 🔧 BUILT from there; every other documented status is the main session's. Each writer the kit has is run here: the
+// agents' and skills' markdown, the build-slices prompt, the steps of AGENTS.md (which do not name `start`), and the
+// two tools that mint rows with a status passed through from their source (intake.mjs, the onboarding workflow).
+const GIT_ENV = (() => { const e = { ...process.env, CLOCKWORK_ROOT: '', GIT_AUTHOR_NAME: 'doc-test', GIT_AUTHOR_EMAIL: 'doc@example.invalid', GIT_COMMITTER_NAME: 'doc-test', GIT_COMMITTER_EMAIL: 'doc@example.invalid', GIT_CONFIG_NOSYSTEM: '1' }; for (const k of Object.keys(e)) if (/^(GIT_DIR|GIT_WORK_TREE|OVERNIGHT|CLAUDE_PROJECT_DIR)$/.test(k)) delete e[k]; return e; })();
+const sh = (cwd, cmd, args) => { const r = spawnSync(cmd, args, { cwd, env: GIT_ENV, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')}: ${r.stdout}${r.stderr}`); return r.stdout.trim(); };
+const tool = (cwd, args, env = {}) => { const r = spawnSync(process.execPath, [TOOL, ...args], { cwd, encoding: 'utf8', env: { ...GIT_ENV, ...env } }); return { code: r.status, out: r.stdout, last: r.stdout.trim().split('\n').pop() }; };
+let gits = 0;
+// A git project with one open task and a builder's worktree that holds one commit of its own.
+function gitFixture() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `g${++gits}-`))), root = path.join(dir, 'main'), wt = path.join(dir, 't1-builder');
+  fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ project: 'x', registryDir: '.claude', siteDir: '.' }));
+  fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), '# TASKS\nx\n**Last updated:** 2026-09-01\n> **ID counter — next free: `T-2`**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n| T-1 | a | ⬜ OPEN |\n');
+  fs.writeFileSync(path.join(root, '.gitignore'), '.claude/.state/\n');
+  sh(root, 'git', ['init', '-q', '-b', 'main']); sh(root, 'git', ['add', '-A']); sh(root, 'git', ['commit', '-q', '-m', 'Start']);
+  sh(root, 'git', ['worktree', 'add', '-q', '-b', 't1-builder', wt]);
+  fs.writeFileSync(path.join(wt, 'page.txt'), 'done\n'); sh(wt, 'git', ['add', '--', 'page.txt']); sh(wt, 'git', ['commit', '-q', '-m', 'T-1: the page']);
+  const sha7 = sh(wt, 'git', ['rev-parse', '--short=7', 'HEAD']);
+  fs.writeFileSync(path.join(root, '.claude', 'reports', `T-1-verify-${sha7}.md`), `# verify T-1\nVERDICT: PASS · https://preview.example · ${sha7} · 2026-09-01\n`);
+  return { root, wt, sha7, row: () => fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').split('\n').find((l) => l.startsWith('| T-1 |')) };
+}
+const srcFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? srcFiles(path.join(d, e.name)) : /\.(md|js|mjs)$/.test(e.name) && e.name !== 'registry.mjs' ? [path.join(d, e.name)] : []));
+
+test('the kit tells builders to run start: the builder agent, the build-slices prompt and the overnight skill name it', () => {
+  const named = srcFiles(path.join(KIT, 'templates')).filter((f) => /registry\.mjs start (T-<n>|\$\{s\.id\})|`start T-<n>`/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(KIT, f).split(path.sep).join('/'));
+  for (const f of ['templates/claude/agents/builder.md', 'templates/claude/workflows/build-slices.js', 'templates/claude/skills/overnight/SKILL.md']) assert.ok(named.includes(f), `${f} names start (found in: ${named.join(', ')})`);
+  const g = gitFixture();
+  assert.match(tool(g.wt, ['start', 'T-1']).last, /^OK T-1 attempt 1 started \(t1-builder, branch t1-builder\)$/);
+});
+
+test('in a git project every documented status/append command is accepted from the place the kit names: 🔧 BUILT from the builder\'s worktree after start, the rest from the main checkout', () => {
+  const all = commands();
+  assert.ok(all.some((c) => c.kind === 'status' && c.text.startsWith('🔧 BUILT')), 'a BUILT hand-in is documented');
+  for (const c of all) {
+    const g = gitFixture(), text = fill(c.text).replace(/abc1234/g, g.sha7);
+    assert.equal(tool(g.wt, ['start', 'T-1']).code, 0);
+    const built = c.kind === 'status' && c.text.startsWith('🔧 BUILT');
+    if (!built) assert.equal(tool(g.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+    const r = tool(built ? g.wt : g.root, c.kind === 'status' ? ['status', 'T-1', text] : ['append', 'T-1', '--text', text]);
+    assert.equal(r.code, 0, `${c.rel}: ${c.kind} "${c.text}" → ${r.last}`);
+  }
+});
+
+test('AGENTS.md and solo/AGENTS.md say "Set 🔧 BUILT" and no more: the tool then names the step that is missing, and the hand-in goes through after it', () => {
+  for (const f of ['templates/AGENTS.md', 'templates/solo/AGENTS.md']) {
+    const text = fs.readFileSync(path.join(KIT, f), 'utf8');
+    assert.match(text, /^9\. Set `🔧 BUILT`\./m, f); assert.doesNotMatch(text, /registry\.mjs start/, `${f} has no room for it: the tool teaches the step`);
+  }
+  for (const from of ['wt', 'root']) { // a builder in its worktree; a solo session working in the main checkout by day
+    const g = gitFixture(), refused = tool(g[from], ['status', 'T-1', '🔧 BUILT']);
+    assert.equal(refused.code, 1); assert.match(refused.out, /(^|\n)NEXT: registry\.mjs start T-1 .*\nERR T-1: no attempt is open/); assert.match(g.row(), /\| ⬜ OPEN \|$/);
+    assert.equal(tool(g[from], ['start', 'T-1']).code, 0);
+    assert.equal(tool(g[from], ['status', 'T-1', '🔧 BUILT']).code, 0); assert.match(g.row(), /\| 🔧 BUILT \|$/);
+  }
+});
+
+test('intake.mjs and the onboarding workflow mint rows with a status from their source: no task status makes the mint drop a row it took before, and none lands as built', () => {
+  assert.match(fs.readFileSync(path.join(KIT, 'templates', 'claude', 'skills', 'intake', 'intake.mjs'), 'utf8'), /run\(\['mint', it\.prefix, .*'--status', it\.status\]\)/);
+  assert.match(fs.readFileSync(path.join(KIT, 'onboard', 'workflows', 'onboard.js'), 'utf8'), /mint <prefix> --file <file> --section "<section>" --title "<title>" --cells "<cells>" --status "<status>" --opened none/);
+  const g = gitFixture(), minted = {};
+  for (const status of ['⬜ OPEN', '🔎 VERIFYING', '🔧 BUILT sha abc1234', '🚀 LIVE-UNVERIFIED shipped on the user\'s say-so', '⏸ PARKED waits for the client', '✖ VOID dropped', '✅ VERIFIED abc1234']) {
+    const r = tool(g.root, ['mint', 'T', '--title', 'from a source', '--status', status, '--opened', 'none']);
+    minted[status.split(' ')[1]] = r.code === 0 ? fs.readFileSync(path.join(g.root, '.claude', 'TASKS.md'), 'utf8').split('\n').find((l) => l.startsWith(`| ${r.last.slice(3)} |`)).split(' | ').at(-1).split(' ').slice(0, 2).join(' ') : `refused (${r.code})`;
+  }
+  assert.deepEqual(minted, { OPEN: '⬜ OPEN', VERIFYING: '⬜ OPEN', BUILT: '⬜ OPEN', 'LIVE-UNVERIFIED': '⬜ OPEN', PARKED: '⏸ PARKED', VOID: '✖ VOID', VERIFIED: 'refused (1)' }, 'VERIFIED was refused before this rule too');
+});
+
+test('the night\'s stop-time writes: the main session may add a note and park a task, never hand in a builder\'s task', () => {
+  const g = gitFixture(), night = { OVERNIGHT: '1' };
+  assert.equal(tool(g.wt, ['start', 'T-1'], night).code, 0);
+  assert.equal(tool(g.root, ['append', 'T-1', '--text', 'stop time: the builder was still working'], night).code, 0);
+  const built = tool(g.root, ['status', 'T-1', '🔧 BUILT at the stop time'], night);
+  assert.equal(built.code, 3, built.last); assert.match(built.last, /^ERR T-1 is held by attempt 1 \(t1-builder, branch t1-builder\): 🔧 BUILT is set from that worktree/);
+  assert.match(built.out, /(^|\n)NEXT: from t1-builder: registry\.mjs status T-1 "🔧 BUILT"\n/, 'the refusal names the place to run it from');
+  assert.equal(tool(g.root, ['status', 'T-1', '⏸ PARKED not finished at the stop time'], night).code, 0);
+});
