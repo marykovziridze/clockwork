@@ -228,5 +228,5 @@ for (const [night, step] of [
   ['N5 verifier PASS and refuter BLOCK on one commit: one failed check', 'step 4 (verdict)'],
   ['N6 two identical PARTIAL reports, a stub, a report without a verdict line: parked "could not be checked"', 'step 4 (counting)'],
   ['N8 slices rebased cleanly and with a conflict', 'step 4 (rebase recognition); also needs the Workflow tool in the fake, whose hook input could not be recorded in `claude -p`'],
-  ['N13 one task\'s record is corrupt, another\'s is offloaded, a parked task\'s is deleted: listed failed with the reason', 'step 4 (verdict; the record\'s own refusals are in task-attempts.test.mjs)'],
+  ['N13 one task\'s record is corrupt, another\'s is offloaded, a parked task\'s is deleted: listed failed with the reason', 'step 4 (verdict; the record\'s own refusals are in task-records.test.mjs)'],
 ]) test(night, { skip: `pending: ${step}` }, () => {});
