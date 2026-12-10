@@ -116,7 +116,7 @@ const keyOf = (prefix, num) => `${prefix}-${Number(num)}`;
 const cellText = (s) => String(s).replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
 const chars = (s) => [...s].length;
 const gitEnv = () => { const e = { ...process.env }; for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete e[k]; return e; };
-const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, env: gitEnv() }).trim();
+const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Number(process.env.CLOCKWORK_GIT_TIMEOUT_MS) || 10_000, env: gitEnv() }).trim(); // the variable is for the kit's own tests
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 // ---------- iCloud "Optimize Mac Storage" (seen 2026-09-30) ----------
@@ -483,6 +483,7 @@ function cmdMint(ctx, a) {
     const rows = live.p.rows.filter((r) => r.key === key);
     const cc = live.p.counters.filter((x) => x.prefix === prefix);
     if (rows.length !== 1 || cc.length !== 1 || cc[0].num !== c.num + 1) throw new Error(`${name}: verify after write failed (rows for ${id}: ${rows.length})`);
+    staleAside(ctx, rows[0].key);
     openTask(ctx, a, live, rows[0], { fence: false, minted: true }); // a task's record is made with its row (a row minted ⏸ PARKED is parked in it)
     return id;
   });
@@ -557,6 +558,7 @@ function putRow(live, row, newLine) {
 // One write of a row's status cell (status, append). On a task row in a git project the task's record is opened first
 // (attempts.mjs): a worktree whose attempt was replaced is refused, and a `status` is judged by who holds the task.
 function editStatus(ctx, a, change, kind = 'status') {
+  { const m = /^([A-Z]+)-(\d+)$/.exec(a._[1] || ''); if (m) prepTask(ctx, keyOf(m[1], m[2]), a.file, kind === 'status' ? classify(String(a._[2] || '').replace(/️/g, '')) : ''); }
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live, id } = found;
     const t = openTask(ctx, a, live, found.row), row = t ? t.row : found.row;
@@ -794,6 +796,8 @@ function cmdStatus(ctx, a) {
 //   attempt.night   the stop time of the night it started in (overnight-limits.json stopEpoch): how "per night" is
 //                   counted, so a relaunch in the same night hands out no second retry. null: started by day.
 //   attempt.sha     the builder's own HEAD when it handed in (status … "🔧 BUILT"), read from git, never from the row.
+//   attempt.host    this copy's machine id (.claude/.state/machine-id), not the host name: a Mac's name changes with
+//                   the network it wakes on.
 //   attempt.end     null while it is open; 'superseded' (another builder took over), 'stopped' (the task was parked
 //                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened'.
 //   attempt.left    for a replaced attempt: { at, head, own, why }. own = the commits it made itself.
@@ -822,15 +826,26 @@ function readTask(ctx, key) {
   if (!j || j.v !== 1 || j.id !== key || !Array.isArray(j.attempts)) trouble('state-corrupt', `${key}: its record ${rel} cannot be used (not JSON, or another version or ID). It is not overwritten: look at the file. By day, registry.mjs reopen ${key} --reason "<why>" moves it aside and starts a clean record`);
   return j;
 }
-function writeTask(ctx, st) {
-  const file = taskFile(ctx, st.id), text = JSON.stringify(st, null, 1) + '\n';
+const writeTask = (ctx, st) => writeRecord(ctx, st.id, JSON.stringify(st, null, 1) + '\n');
+function writeRecord(ctx, id, text) {
+  const file = taskFile(ctx, id);
   fs.mkdirSync(taskDir(ctx), { recursive: true });
-  const tmp = path.join(taskDir(ctx), `.${st.id}.json.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  const tmp = path.join(taskDir(ctx), `.${id}.json.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   try {
     fs.writeFileSync(tmp, text);
     for (let i = 0; ; i++) { try { fs.renameSync(tmp, file); break; } catch (e) { if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; sleep(50 * (i + 1)); } }
   } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ } }
-  if (fs.readFileSync(file, 'utf8') !== text) throw new Error(`${st.id}: the task record does not match what was written`);
+  if (fs.readFileSync(file, 'utf8') !== text) throw new Error(`${id}: the task record does not match what was written`);
+}
+// A record that is there before its row is minted belongs to an earlier task of that number (the ID counter went back:
+// a restored backup). It is moved aside, never inherited: its parked flag, fences and half-done change are not the new task's.
+function staleAside(ctx, key) {
+  const file = taskFile(ctx, key);
+  if (!isTaskId(ctx, key) || !projectPlace(ctx) || !exists(file)) return;
+  let to = `${file}.stale-${stampNow()}`;
+  for (let i = 2; exists(to); i++) to = `${file}.stale-${stampNow()}-${i}`;
+  fs.renameSync(file, to);
+  say(`NOTICE: ${key} had a record from an earlier task of that number; it was moved aside as ${path.relative(ctx.root, to)}`);
 }
 // A record made from a row's status word. `sweep`: the one upgrade pass, where a row already past OPEN is `legacy`
 // (it was built before the tool kept records, and is checked as before). Afterwards nothing is legacy.
@@ -851,34 +866,59 @@ const isTaskId = (ctx, key, file) => { const prefix = String(key).split('-')[0];
 // Paths compare without letter case on macOS and Windows, as claims do.
 const placeKey = (p) => (process.platform === 'darwin' || process.platform === 'win32' ? String(p).toLowerCase() : String(p));
 // The checkout a folder is in: its real top folder, the repository's common dir, branch and HEAD. null: not in git.
-function placeOf(dir) {
-  try {
-    const [top, common] = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).split('\n').map(real);
-    let branch = '', head = null;
-    try { branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']); } catch { /* no commit yet */ }
-    try { head = git(dir, ['rev-parse', 'HEAD']); } catch { /* no commit yet */ }
-    return { worktree: top, commonDir: common, branch, head, host: os.hostname() };
-  } catch (e) {
-    // "Not in git" is git saying so. A git that did not answer in time is not that: the command stops and is run
-    // again (exit 4), or a slow moment would let a hand-in through with no record.
+// One git question whose "no" is an answer: null when git says no (not a checkout, no such commit, a folder that is
+// gone). A git that did not answer in time is not a "no": the command stops and is run again (exit 4). Otherwise a
+// slow moment would read as "not a git project" (a hand-in with no record) or as "the worktree is gone" (a takeover).
+function gitTry(dir, args) {
+  try { return git(dir, args); } catch (e) {
     if (e?.code === 'ETIMEDOUT' || e?.signal) throw new Busy(`git did not answer in time in ${dir}, so the task's record cannot be used right now. Run it again`);
     return null;
   }
 }
+function placeOf(dir) {
+  const out = gitTry(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
+  if (out === null) return null;
+  const [top, common] = out.split('\n').map(real);
+  return { worktree: top, commonDir: common, branch: gitTry(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || '', head: gitTry(dir, ['rev-parse', 'HEAD']) };
+}
 // The project's own checkout (ctx.root is always the main copy). null: not a git project.
 function projectPlace(ctx) { if (ctx.place === undefined) ctx.place = placeOf(ctx.root); return ctx.place; }
-// Where this command runs, when that is a checkout of this project (the main one or a linked worktree); else null.
-function herePlace(ctx) {
-  const proj = projectPlace(ctx), here = proj ? placeOf(process.cwd()) : null;
-  if (!here || placeKey(here.commonDir) !== placeKey(proj.commonDir)) return null;
-  return { ...here, main: placeKey(here.worktree) === placeKey(proj.worktree) };
+// This copy of the project, as a machine: a random id written once to .claude/.state/machine-id. The folder is
+// git-ignored, so every clone has its own. Not the host name: that changes when a Mac wakes on another network, and
+// every builder would be locked out of its own task. create false (a read-only command): '' when there is none yet.
+const MACHINE_RE = /^m-[0-9a-f]{16}$/;
+function machineId(ctx, create = true) {
+  if (ctx.machine) return ctx.machine;
+  const file = path.join(ctx.root, '.claude', '.state', 'machine-id');
+  if (offloadState(file) === 'offloaded') trouble('state-offloaded', `${path.relative(ctx.root, file)} is ${offloadedWords()}. ${offloadNote(file)}`);
+  const read = () => { try { const t = fs.readFileSync(file, 'utf8').trim(); return MACHINE_RE.test(t) ? t : ''; } catch { return ''; } };
+  let id = read();
+  for (let i = 0; !id && create && i < 2; i++) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // the first writer wins; a file that holds no id is written anew
+    try { fs.writeFileSync(file, `m-${crypto.randomBytes(8).toString('hex')}\n`, { flag: i ? 'w' : 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    id = read();
+  }
+  return (ctx.machine = id);
 }
-const samePlace = (a, b) => !!a && !!b && placeKey(a.worktree) === placeKey(b.worktree) && placeKey(a.commonDir) === placeKey(b.commonDir) && a.host === b.host;
+// Is the attempt this machine's? Its id is ours; or it holds a host name (a record written before the id existed)
+// and its worktree and repository are folders on this disk.
+const mine = (ctx, att) => (MACHINE_RE.test(att.host || '') ? att.host === machineId(ctx, false) : exists(att.worktree) && exists(att.commonDir));
+// Where this command runs, when that is a checkout of this project (the main one or a linked worktree); else null.
+// Asked once per command, and before the lock is taken: these git calls need nothing the lock protects.
+function herePlace(ctx) {
+  if (ctx.here !== undefined) return ctx.here;
+  const proj = projectPlace(ctx), here = proj ? placeOf(process.cwd()) : null;
+  if (!here || placeKey(here.commonDir) !== placeKey(proj.commonDir)) return (ctx.here = null);
+  return (ctx.here = { ...here, host: machineId(ctx), main: placeKey(here.worktree) === placeKey(proj.worktree) });
+}
+const samePlace = (ctx, here, att) => !!here && !!att && placeKey(here.worktree) === placeKey(att.worktree) && placeKey(here.commonDir) === placeKey(att.commonDir) && mine(ctx, att);
 const openAttempt = (st) => st.attempts.filter((x) => x.end == null).at(-1) || null;
 // HEAD of a worktree folder, only while that folder is still its own checkout (an emptied folder inside the main
-// checkout would otherwise answer with the main checkout's HEAD). null: gone.
+// checkout would otherwise answer with the main checkout's HEAD). null: gone, on git's own word.
 function headIn(worktree) {
-  try { return placeKey(real(git(worktree, ['rev-parse', '--show-toplevel']))) === placeKey(worktree) ? git(worktree, ['rev-parse', 'HEAD']) : null; } catch { return null; }
+  const top = gitTry(worktree, ['rev-parse', '--show-toplevel']);
+  return top !== null && placeKey(real(top)) === placeKey(worktree) ? gitTry(worktree, ['rev-parse', 'HEAD']) : null;
 }
 const whereOf = (ctx, att) => { const rel = path.relative(ctx.root, att.worktree); return `${!rel ? 'the main checkout' : rel.startsWith('..') ? path.basename(att.worktree) : rel}${att.branch ? `, branch ${att.branch}` : ''}`; };
 
@@ -922,21 +962,32 @@ function openTask(ctx, a, live, row, { fence = true, minted = false } = {}) {
     st.pending = null; writeTask(ctx, st);
   }
   const here = herePlace(ctx);
-  // The write fence: once an attempt is replaced, its worktree can no longer write the task, by day or overnight,
-  // however late the old builder wakes. The main checkout is never fenced: the orchestrating session works there.
-  if (fence && here && !here.main && !samePlace(here, openAttempt(st)) && st.attempts.some((x) => x.end === 'superseded' && samePlace(here, x)))
-    stop('replaced', `${row.key}: your attempt was replaced by a new builder; stop and report. Nothing from this worktree is written to the task any more (its branch is left for the user)`, 3);
+  // The write fence: once an attempt is replaced, or the task was parked with it, its worktree can no longer write the
+  // task, by day or overnight, however late the old builder wakes. The main checkout is never fenced: the
+  // orchestrating session works there.
+  const over = fence && here && !here.main && !samePlace(ctx, here, openAttempt(st)) && st.attempts.find((x) => ['superseded', 'stopped'].includes(x.end) && samePlace(ctx, here, x));
+  if (over) stop('replaced', `${row.key}: your attempt was ${over.end === 'stopped' ? 'stopped (the task is parked for the user)' : 'replaced by a new builder'}; stop and report. Nothing from this worktree is written to the task any more (its branch is left for the user)`, 3);
   return { st, here, row };
 }
 // Two files, one change: the record is written first, with `pending` (the row text it is about to write), then the
 // row, then `pending` is cleared. A crash in between is finished by the next command on that ID (openTask).
 // CLOCKWORK_REGISTRY_FAULT (the kit's tests only): task-after-state / task-after-row stop the change at that point.
+// `pending` is for a crash only. When the row write is refused in this process (the registry changed under it, the
+// disk said no), nothing was written to the row, so the record is put back as it was before the error goes on: a
+// hand-in the caller was told failed must not go live with the next command.
 function commitTask(ctx, st, live, row, newLine) {
   const fault = process.env.CLOCKWORK_REGISTRY_FAULT || '', cell = statusOf(row.text);
+  let before = null; try { before = fs.readFileSync(taskFile(ctx, st.id), 'utf8'); } catch { /* no record yet */ }
   st.pending = { from: cell.text.trim(), to: statusOf(newLine).text.trim() };
   writeTask(ctx, st);
   if (fault === 'task-after-state') throw new Error(`injected fault after the record of ${st.id} was written, before its row`);
-  putRow(live, row, newLine);
+  try {
+    if (fault === 'task-row-conflict') throw new Conflict(`injected: ${live.name} changed on disk since it was read`);
+    putRow(live, row, newLine);
+  } catch (e) {
+    if (e instanceof Refusal || e instanceof Conflict || ['EPERM', 'EACCES', 'EROFS', 'ENOSPC', 'EBUSY'].includes(e?.code)) { if (before === null) fs.rmSync(taskFile(ctx, st.id), { force: true }); else writeRecord(ctx, st.id, before); }
+    throw e;
+  }
   if (fault === 'task-after-row') throw new Error(`injected fault after the row of ${st.id} was written, before the record was settled`);
   st.pending = null; writeTask(ctx, st);
 }
@@ -955,20 +1006,34 @@ function fingerprint(worktree, base, head) {
     return { patches, print: sha(patches.join('\n')).slice(0, 12) };
   } catch { return null; }
 }
-const isAncestor = (dir, a, b) => { try { execFileSync('git', ['-C', dir, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore', timeout: 10_000 }); return true; } catch { return false; } };
+const isAncestor = (dir, a, b) => { if (gitTry(dir, ['merge-base', '--is-ancestor', a, b]) === null) return false; return true; };
+// Before the lock: the places, and for the holder's own hand-in the fingerprint of its commits (the slow part: a
+// `git log -p`). Inside the lock the hand-in reads HEAD again and uses this only when nothing moved meanwhile.
+function prepTask(ctx, key, file, to = '') {
+  if (!isTaskId(ctx, key, file) || !projectPlace(ctx)) return;
+  const here = herePlace(ctx);
+  if (to !== 'BUILT' || !here?.head) return;
+  let open = null; try { open = openAttempt(readTask(ctx, key) || { attempts: [] }); } catch { /* the command itself reports the record */ }
+  if (open && samePlace(ctx, here, open)) ctx.pre = { base: open.base, head: here.head, fp: fingerprint(here.worktree, open.base, here.head) };
+}
 
 // Who may write (a `status` on a task row, after the move table has allowed it; `append` is anyone's):
 //   to BUILT from OPEN or BUILT   the holder's worktree: the place equal to the open attempt's worktree, common dir and
-//                                 host. Anyone else: by day with --reason (it is in the row), overnight exit 3.
+//                                 machine. Anyone else: by day with --reason (it is in the row), overnight exit 3.
 //                                 The tool then records the commit itself: HEAD of the holder's worktree.
 //   OPEN → BUILT with no attempt  exit 1, with the `start` command to run
 //   a row back to OPEN            anyone's, as before. An attempt that had handed in ends there ('returned'): the next
 //                                 builder runs `start` and gets a new attempt, not a takeover.
 //   every other move              anyone's, by the move table.
 // A task with no open attempt (a legacy row, or one whose attempt has ended) takes a BUILT note from anyone.
+//   the holder's worktree is gone  by day with --reason: the HEAD of the checkout the command runs in is recorded as
+//                                 the hand-in, with the reason (the branch was merged and its worktree removed).
+//   the task is parked (needsUser) every status is refused, exit 3, by day and overnight; only a move to ✖ VOID goes
+//                                 through (the stored question offers it), and `reopen` by day un-parks.
 // Returns true when the record changed.
 function holderRule(ctx, a, t, id, from, to) {
   const st = t.st, open = openAttempt(st);
+  if (st.needsUser && to !== 'VOID') { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`, 3); }
   if (to === 'BUILT' && (from === 'OPEN' || from === 'BUILT')) {
     const hint = ctx.next; ctx.next = null; // the move table's hint holds only if the hand-in is accepted
     if (!open) {
@@ -977,17 +1042,24 @@ function holderRule(ctx, a, t, id, from, to) {
       ctx.next = `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
       stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. Whoever builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
     }
-    if (!samePlace(t.here, open)) {
-      const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)}): 🔧 BUILT is set from that worktree, after its last commit`;
-      ctx.next = `from ${whereOf(ctx, open).split(',')[0]}: registry.mjs status ${id} "🔧 BUILT"`;
-      if (isNightRun()) stop('not-holder', `${who}. Overnight no exception is made`, 3);
-      if (!(a.reason !== undefined && String(a.reason).trim())) stop('not-holder', `${who}. By day --reason "<why>" hands it in from here`);
+    const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '';
+    let head = headIn(open.worktree), dir = open.worktree, by = null;
+    if (!samePlace(ctx, t.here, open)) {
+      const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)})${head ? ': 🔧 BUILT is set from that worktree, after its last commit' : ', and that worktree is gone'}`;
+      if (head) ctx.next = `from ${whereOf(ctx, open).split(',')[0]}: registry.mjs status ${id} "🔧 BUILT"`;
+      if (isNightRun()) stop(head ? 'not-holder' : 'holder-gone', `${who}. Overnight no exception is made`, 3);
+      if (!reason) stop(head ? 'not-holder' : 'holder-gone', `${who}. By day --reason "<why>" hands it in from here${head ? '' : ': the HEAD of this checkout is then recorded as the hand-in'}`);
       ctx.next = null;
     }
-    const head = headIn(open.worktree);
-    if (!head) stop('holder-gone', `${id}: the worktree of attempt ${open.n} (${whereOf(ctx, open)}) is gone, so its commit cannot be recorded. A new builder runs registry.mjs start ${id}${isNightRun() ? '' : ' --reason "<why>"'} from a fresh worktree`);
-    const first = st.attempts[0]?.base, base = first && isAncestor(open.worktree, first, head) ? first : open.base;
-    Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null }, fingerprint(open.worktree, base, head) || {});
+    if (!head) {
+      // by day, with the user's reason: the work is where this command runs (its branch was merged, its worktree removed)
+      if (isNightRun() || !reason || !t.here?.head) stop('holder-gone', `${id}: the worktree of attempt ${open.n} (${whereOf(ctx, open)}) is gone, so its commit cannot be recorded${isNightRun() ? '' : `. By day, from the checkout that holds the work: registry.mjs status ${id} "🔧 BUILT" --reason "<why>"`}`);
+      head = t.here.head; dir = t.here.worktree; by = { from: t.here.worktree, reason, at: nowIso() };
+    }
+    // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
+    // every commit the main branch gained since as part of this change.)
+    const fp = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre.fp : fingerprint(dir, open.base, head);
+    Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null }, fp || {}, by ? { handedInBy: by } : {});
     ctx.next = hint;
     return true;
   }
@@ -1019,13 +1091,15 @@ function holderRule(ctx, a, t, id, from, to) {
 const fileTime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
 function quietOf(ctx, att) {
   let last = Math.max(Date.parse(att.started) || 0, fileTime(activityFile(ctx.root, att.worktree)), fileTime(wakeFile(ctx.root)));
-  if (headIn(att.worktree)) { try { const gd = git(att.worktree, ['rev-parse', '--absolute-git-dir']); for (const f of ['HEAD', 'index', path.join('logs', 'HEAD')]) last = Math.max(last, fileTime(path.join(gd, f))); } catch { /* the marks decide */ } }
+  const gd = headIn(att.worktree) ? gitTry(att.worktree, ['rev-parse', '--absolute-git-dir']) : null; // a slow git stops the command (exit 4): it is never read as "no commits lately"
+  if (gd) for (const f of ['HEAD', 'index', path.join('logs', 'HEAD')]) last = Math.max(last, fileTime(path.join(gd, f)));
   return { last, ms: Math.max(0, Date.now() - last) };
 }
 // Is the attempt's worktree gone? git no longer lists it, lists it as prunable, or its folder is missing.
 function goneWhy(ctx, att) {
   if (!exists(att.worktree)) return 'folder gone';
-  let list; try { list = git(ctx.root, ['worktree', 'list', '--porcelain']); } catch { return ''; }
+  const list = gitTry(ctx.root, ['worktree', 'list', '--porcelain']);
+  if (list === null) return '';
   const block = list.split(/\r?\n\r?\n+/).find((b) => { const m = /^worktree (.+)$/m.exec(b); return m && placeKey(real(m[1].trim())) === placeKey(att.worktree); });
   return !block ? 'worktree removed' : /^prunable\b/m.test(block) ? 'worktree prunable' : '';
 }
@@ -1048,7 +1122,7 @@ function planContinues(ctx) {
 function retryDecision(ctx, st, open, N) {
   const lim = ctx.cfg.tasks, used = st.attempts.filter((x) => x.takeover && x.night === N.night).length;
   const out = { used, usedUp: used >= lim.takeoverLimit };
-  if (open.host !== os.hostname()) return { ...out, kind: 'other-host' };
+  if (!mine(ctx, open)) return { ...out, kind: 'other-host' };
   if (open.night == null && !planContinues(ctx).includes(st.id)) return { ...out, kind: 'day-started' };
   const gone = goneWhy(ctx, open);
   if (gone) return { ...out, kind: 'stopped', why: gone };
@@ -1065,10 +1139,9 @@ const clock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2,
 // An attempt that stopped before its first commit leaves an empty list.
 function leftOf(ctx, att, newHead, why) {
   let head = headIn(att.worktree);
-  if (!head && att.branch) { try { head = git(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${att.branch}^{commit}`]); } catch { /* the branch is gone too */ } }
+  if (!head && att.branch) head = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${att.branch}^{commit}`]);
   head = head || att.base;
-  let own = [];
-  try { own = git(ctx.root, ['rev-list', '--max-count=500', head, `^${att.base}`, ...(newHead ? [`^${newHead}`] : [])]).split('\n').filter(Boolean); } catch { /* unknown commits: nothing listed */ }
+  const own = (gitTry(ctx.root, ['rev-list', '--max-count=500', head, `^${att.base}`, ...(newHead ? [`^${newHead}`] : [])]) || '').split('\n').filter(Boolean);
   return { at: nowIso(), head, own, why };
 }
 // A new status in front of the row's earlier text, which stays as history after a separator.
@@ -1087,10 +1160,13 @@ const newAttempt = (st, here, N, takeover) => ({ n: st.attempts.length + 1, star
 //   no open attempt                                        a new attempt, OK
 //   another worktree's open attempt, by day                exit 1; with --reason it is taken over at once
 //   another worktree's open attempt, overnight             retryDecision above
-// A takeover needs a fresh worktree: one whose HEAD holds the old attempt's own commits is refused (exit 1).
+// A takeover needs a fresh worktree: one whose HEAD holds the old attempt's own commits is refused (exit 1). One
+// exception, by day (so with the user's --reason): those commits are already in the default branch (origin's, or the
+// main checkout's HEAD). The work was merged; every worktree made from now on holds it, and that is not a stale copy.
 function cmdStart(ctx, a) {
   const id = parseId(a._[1]);
   if (!isTaskId(ctx, id.key, a.file)) refuse(`usage: start <task ID> [--reason "<why>"]; ${a._[1]} is not a task`);
+  prepTask(ctx, id.key, a.file);
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live } = found, key = found.row.key;
     const t = openTask(ctx, a, live, found.row);
@@ -1102,7 +1178,7 @@ function cmdStart(ctx, a) {
     if (!here) stop('no-place', `start is run from the checkout the task is built in; this folder is not a checkout of this project`);
     if (N.on && here.main) stop('main-checkout', `run it from the builder's worktree: overnight no task is built in the main checkout`);
     const open = openAttempt(st);
-    if (open && samePlace(here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    if (open && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
     if (cls !== 'OPEN') stop(['BUILT', 'VERIFYING'].includes(cls) ? 'built' : 'not-open', ['BUILT', 'VERIFYING'].includes(cls) ? `${key} is built: verify it (the row is ${cls}); nothing to start` : `${key} is ${cls}, not ⬜ OPEN: an attempt starts on an open task`);
     if (!here.head) stop('no-place', 'this checkout has no commit yet: commit once, then start');
     if (!open) {
@@ -1120,15 +1196,16 @@ function cmdStart(ctx, a) {
       why = `by day: ${cellText(a.reason)}`;
     } else {
       const d = retryDecision(ctx, st, open, N);
-      if (d.kind === 'other-host') stop('other-host', `${held} on another machine (${open.host}); whether it stopped cannot be judged from here`, 3);
+      if (d.kind === 'other-host') stop('other-host', `${held} on another machine; whether it stopped cannot be judged from here`, 3);
       if (d.kind === 'day-started') stop('day-started', `${key} was started by day, not yours to continue: the plan does not list it under "Continue overnight (tasks started by day)". It is left as it is`, 3);
       if (d.kind === 'wait') stop('quiet-wait', `${held}; builder ${open.n} may still be working. ${d.usedUp ? `The task has used its ${ctx.cfg.tasks.takeoverLimit} takeover(s) this night: if it is still quiet at ${clock(d.from)}, start parks it` : `A retry may start at ${clock(d.from)}`}. Take another item and come back: registry.mjs show ${key} prints the time`);
       if (d.usedUp) park(ctx, t, live, N, d.why);
       why = d.why;
     }
     const left = leftOf(ctx, open, here.head, why);
-    const made = (() => { try { return Number(git(ctx.root, ['rev-list', '--count', `${open.base}..${left.head}`])) > 0; } catch { return false; } })();
-    if (made && (here.head === left.head || isAncestor(ctx.root, left.head, here.head))) stop('not-fresh', `this worktree already holds the commits of attempt ${open.n} (${left.head.slice(0, 7)}): a takeover starts in a fresh worktree from the base, without them`);
+    const made = Number(gitTry(ctx.root, ['rev-list', '--count', `${open.base}..${left.head}`]) || 0) > 0;
+    const merged = !N.on && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, left.head, h));
+    if (made && !merged && (here.head === left.head || isAncestor(ctx.root, left.head, here.head))) stop('not-fresh', `this worktree already holds the commits of attempt ${open.n} (${left.head.slice(0, 7)}): a takeover starts in a fresh worktree from the base, without them`);
     Object.assign(open, { end: 'superseded', ended: left.at, left });
     const att = newAttempt(st, here, N, true);
     st.attempts.push(att); st.legacy = false;
@@ -1143,7 +1220,9 @@ function cmdStart(ctx, a) {
 // in the record and in the row, and answer exit 3. The night goes on with the next item.
 function park(ctx, t, live, N, why) {
   const { st, row } = t, open = openAttempt(st);
-  const stopped = st.attempts.filter((x) => x === open || (x.end === 'superseded' && x.night === N.night)), branches = stopped.map((x) => x.branch).filter(Boolean);
+  // the builders that stopped this night: the one open now, and each one replaced by a takeover of this night (an
+  // attempt started by day and taken over tonight is one of them, though its own start was not at night)
+  const stopped = st.attempts.filter((x) => x === open || (x.end === 'superseded' && st.attempts.some((y) => y.n === x.n + 1 && y.takeover && y.night === N.night))), branches = stopped.map((x) => x.branch).filter(Boolean);
   const question = cellText(`${stopped.length === 2 ? 'Two' : stopped.length} builder${stopped.length === 1 ? '' : 's'} stopped halfway (${branches.length ? `${branches.length === 1 ? 'branch' : 'branches'} ${branches.join(', ')} ${branches.length === 1 ? 'is' : 'are'} left for you` : 'no branch is left'}). Reopen, or split the task?`);
   Object.assign(open, { end: 'stopped', ended: nowIso(), left: leftOf(ctx, open, null, why) });
   st.needsUser = { why: 'builders-stopped', since: nowIso(), question };
@@ -1153,7 +1232,8 @@ function park(ctx, t, live, N, why) {
 
 // reopen T-12 --reason "<what the user said>": the user un-parks a task, by day only. Clears the flag, ends an attempt
 // still open, and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
-// (T-12.json.corrupt-<stamp>) and a clean one started. Replaced worktrees stay fenced.
+// (T-12.json.corrupt-<stamp>) and a clean one started. Replaced and stopped worktrees stay fenced: the work goes on
+// in a fresh one.
 function cmdReopen(ctx, a) {
   const id = parseId(a._[1]);
   if (!isTaskId(ctx, id.key, a.file)) refuse(`usage: reopen <task ID> --reason "<what the user said>"; ${a._[1]} is not a task`);

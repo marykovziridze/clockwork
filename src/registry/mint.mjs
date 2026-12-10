@@ -7,7 +7,7 @@ import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
 import { locked, writeChecked } from './storage.mjs';
 import { branchCheck, budgetCheck, bumpLastUpdated, fileFor, insertRow, normStatus, parseId } from './shared.mjs';
 import { SEG_SEP, compactCheck } from './compact.mjs';
-import { commitTask, holderRule, isTaskId, openTask } from './attempts.mjs';
+import { commitTask, holderRule, isTaskId, openTask, prepTask, staleAside } from './attempts.mjs';
 
 // ---------- subcommands ----------
 export function cmdMint(ctx, a) {
@@ -48,6 +48,7 @@ export function cmdMint(ctx, a) {
     const rows = live.p.rows.filter((r) => r.key === key);
     const cc = live.p.counters.filter((x) => x.prefix === prefix);
     if (rows.length !== 1 || cc.length !== 1 || cc[0].num !== c.num + 1) throw new Error(`${name}: verify after write failed (rows for ${id}: ${rows.length})`);
+    staleAside(ctx, rows[0].key);
     openTask(ctx, a, live, rows[0], { fence: false, minted: true }); // a task's record is made with its row (a row minted ⏸ PARKED is parked in it)
     return id;
   });
@@ -122,6 +123,7 @@ export function putRow(live, row, newLine) {
 // One write of a row's status cell (status, append). On a task row in a git project the task's record is opened first
 // (attempts.mjs): a worktree whose attempt was replaced is refused, and a `status` is judged by who holds the task.
 export function editStatus(ctx, a, change, kind = 'status') {
+  { const m = /^([A-Z]+)-(\d+)$/.exec(a._[1] || ''); if (m) prepTask(ctx, keyOf(m[1], m[2]), a.file, kind === 'status' ? classify(String(a._[2] || '').replace(/️/g, '')) : ''); }
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live, id } = found;
     const t = openTask(ctx, a, live, found.row), row = t ? t.row : found.row;
