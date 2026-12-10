@@ -146,12 +146,12 @@ test('N10 the morning report: with no handover, the next session start names wha
   assert.equal(fx.reg('check').code, 0);
 });
 
-test('N10 seen hours later: the report says when the night went quiet and where to look', opts, async () => {
+test('N10 seen hours later: the report states when the last activity was, and where to look', opts, async () => {
   const { fx } = await died();
   shiftNight(fx, 5 * 3600); // the night ran from 5 hours ago to 4 hours ago, and its window died in the first minute
   const report = fx.reg('night');
   assert.equal(report.code, 0, report.out);
-  assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time: the window probably stopped\. Look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
+  assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time\. If tasks below are still open, the window may have stopped: look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
   assert.match(report.out, /BUILT \(1\)\n {2}T-2 /);
 });
 

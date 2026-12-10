@@ -1260,7 +1260,9 @@ export function nightJournal(root, e) {
     return true;
   } catch { return false; }
 }
-// Commands that only read (they never make a task "reached"), and the ones that act on the task row they name.
+// Commands that only read, and the ones that act on the task row they name. A read is not "touched tonight" and does
+// not list a task outside the plan; a journalled read (`show`) still takes a planned task out of NEVER REACHED, which
+// means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
 const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe']);
@@ -1334,37 +1336,37 @@ function rowsOf(root, cfg) {
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
 // One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
-  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NEVER REACHED']];
+  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['nostatus', 'ROW HAS NO KNOWN STATUS'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NEVER REACHED']];
 const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built', OPEN: 'open', PARKED: 'parked', VOID: 'out', 'LIVE-UNVERIFIED': 'out' };
-const WAITS = new Set(['VERIFIED', 'PARKED', 'VOID', 'LIVE-UNVERIFIED']); // nothing is left for a night to do on such a row
 // One task: its section and its line. The facts on a line, and no others: planned or not; "minted tonight" (the
 // journal has the mint); "touched tonight" with the night's last accepted command; the status the night last set, when
-// that is not the last command; and ⚠ refused, when the last refused command on the task was not followed by an
-// accepted command of the same name. A parked row also shows its own text: that is the question.
+// that is not the last command; and ⚠ with how many of the night's commands on the task were refused, and the last of
+// them (counted whether or not a later try went through: nothing is judged). A parked row also shows its own text:
+// that is the question.
 // row: the status text, undefined when there is no row. ev: the task's journal lines. null: nothing to list.
 function taskEntry(id, row, ev, planned, readable) {
   const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status').at(-1);
   if (!planned && !writes.length) return null;
   const now = !readable ? 'unread' : row === undefined ? 'missing' : classify(row);
-  const badAt = writes.map((e) => e.exit !== 0).lastIndexOf(true);
-  const refused = badAt >= 0 && !writes.slice(badAt + 1).some((e) => e.exit === 0 && e.cmd === writes[badAt].cmd) ? writes[badAt] : null;
-  const section = planned && !ev.length ? 'never' : SECTION_OF[now] || 'unknown';
+  const bad = writes.filter((e) => e.exit !== 0), known = !!SECTION_OF[now];
+  const rowWord = now === 'missing' ? 'no row in the task registry' : now === 'unread' ? 'the task registry could not be read' : known ? `row is ${now}` : 'the row has no known status';
+  const section = planned && !ev.length ? 'never' : SECTION_OF[now] || (now === 'missing' || now === 'unread' ? 'unknown' : 'nostatus');
   const facts = [planned ? 'planned' : 'not in the plan'];
   if (ok.some((e) => e.cmd === 'mint')) facts.push('minted tonight');
   if (writes.length) facts.push(lastOk ? `touched tonight, last accepted: ${lastOk.cmd}${lastOk.text ? ` "${cut(lastOk.text, 60)}"` : ''}` : 'touched tonight, nothing accepted');
   if (lastSet && lastSet !== lastOk) facts.push(`the night last set ${classify(String(lastSet.text || ''))}`);
-  if (section === 'unknown') facts.push(now === 'missing' ? 'no row in the task registry' : now === 'unread' ? 'the task registry could not be read' : 'the row has no known status');
-  if (section === 'never' && now !== 'OPEN') facts.push(now === 'missing' ? 'no row in the task registry' : now === 'unread' ? 'the task registry could not be read' : `row is ${now}`);
-  if (refused) facts.push(`⚠ refused: exit ${refused.exit} ${cut(String(refused.last || '').replace(/^ERR\s*/, ''), 100)}`);
-  const question = section === 'parked' ? cut(row.trim().replace(/^⏸️?\s*PARKED\s*[—–:·-]*\s*/u, ''), 160) || 'no reason in the row' : '';
-  return { id, section, now, planned, touched: writes.length > 0, refused: !!refused, question, line: facts.join(' · ') + (question ? ` — ${question}` : '') };
+  if (section === 'unknown' || (section === 'never' && now !== 'OPEN')) facts.push(rowWord);
+  if (bad.length) facts.push(`⚠ ${bad.length} refused (last: ${bad.at(-1).cmd} exit ${bad.at(-1).exit} ${cut(String(bad.at(-1).last || '').replace(/^ERR\s*/, ''), 100)})`);
+  // the question: the row's text without its marker, bold or not ("**⏸ PARKED** — …")
+  const question = section === 'parked' ? cut(row.replace(/^[*_\s]+/, '').replace(/^⏸️?\s*PARKED\s*(?:\*\*|__)?\s*[—–:·-]*\s*/u, ''), 160) || 'no reason in the row' : '';
+  return { id, section, now, planned, touched: writes.length > 0, refused: bad.length > 0, question, line: facts.join(' · ') + (question ? ` — ${question}` : '') };
 }
 
 // The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
 // read (the plan, the ledger, the task registry, a journal line) becomes a note in the report, not an error.
 //   exists false: no launch on record. Otherwise: start, stop, date, over (the stop time has passed or the window is
 //   gone), settled, lastActivity, planned (IDs, or null), one list per section (verified, verifying, built, open,
-//   parked, out, unknown, never: [{ id, line, now, planned, touched, refused, question }]), flagged, guard, denied,
+//   parked, out, nostatus, unknown, never: [{ id, line, now, planned, touched, refused, question }]), flagged, guard, denied,
 //   notes, text (what `registry.mjs night` prints), brief (the lines a day session's start shows), saved.
 // opts.save: true writes .claude/.state/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is
 // settled. A settled report is never replaced; a provisional one (saved before the night was settled) is replaced by
@@ -1399,14 +1401,13 @@ export function nightReport(root, opts = {}) {
   r.over = (l.stop > 0 && now >= l.stop) || !locked;
   r.settled = !locked || (l.stop > 0 && now >= l.stop + SAVE_GRACE);
   const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
-  // Nothing is left for the night to do: every planned task is verified, parked, void or live-unverified now, and no
-  // task the night wrote to has a refused command standing or is still built, verifying or open.
-  const allDone = planned.size > 0 && listed.every((t) => !t.planned || WAITS.has(t.now)) && !listed.some((t) => t.touched && (t.refused || ['BUILT', 'VERIFYING', 'OPEN'].includes(t.now)));
   if (plan.note) notes.unshift(plan.note);
+  // A long silence before the stop time is stated as a fact, with no verdict: whether it matters is read from the
+  // sections below (a night that finished early is silent too).
   if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working${plan.ids ? ` (${many(plan.ids.length, 'planned task', 'planned tasks')})` : ''}. Look at ${log}.`);
-  else if (end - r.lastActivity > 30 * 60 && !allDone) {
-    notes.unshift(`${now >= l.stop && l.stop ? `Last activity ${hm(r.lastActivity)}, ${span(l.stop - r.lastActivity)} before the stop time: the window probably stopped.` : `Last activity ${hm(r.lastActivity)}, ${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}: the window may have stopped.`}`
-      + `${journal.lines.at(-1)?.k === 'denied' ? ' Its last recorded events are refusals by Claude Code: it was probably waiting at a prompt.' : ''} Look at ${log}.`);
+  else if (end - r.lastActivity > 30 * 60) {
+    notes.unshift(`Last activity ${hm(r.lastActivity)}, ${now >= l.stop && l.stop ? `${span(l.stop - r.lastActivity)} before the stop time` : `${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}`}.`
+      + `${journal.lines.at(-1)?.k === 'denied' ? ' The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt.' : ''} If tasks below are still open, the window may have stopped: look at ${log}.`);
   }
   if (flag.note) notes.push(flag.note);
   if (journal.bad) notes.push(`${many(journal.bad, 'journal line', 'journal lines')} could not be read and ${journal.bad === 1 ? 'is' : 'are'} left out.`);
