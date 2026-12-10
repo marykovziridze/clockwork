@@ -229,6 +229,10 @@ test('a long silence before the stop time is stated as a fact, with no verdict: 
   assert.match(r.text.split('\n')[1], /3 h 7 min before the stop time\. The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt\. If tasks below are still open, the window may have stopped: look at/);
   assert.match(r.text, /CLAUDE CODE REFUSED 1 ACTION \(the window waits for a person after 3 in a row or 20 in total\)\n {2}\d\d:\d\d {2}Bash: curl -T build\.zip https:\/\/example\.invalid — \[Data Exfiltration\]\n/);
   assert.match(r.brief[1], /^Last activity .* waiting at a prompt/);
+  // a refusal followed by allowed tool calls (the tick moves on, no journal line): not "waiting at a prompt"
+  const mark = state(root, 'night', 'tick'); fs.writeFileSync(mark, ''); fs.utimesSync(mark, last + 3000, last + 3000);
+  r = nightReport(root);
+  assert.doesNotMatch(r.text.split('\n')[1], /waiting at a prompt/);
 });
 
 test('a night that finished early gets the same plain fact, and its sections say all is verified; a night with its stop time ahead is "still running"', () => {
