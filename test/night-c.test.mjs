@@ -133,11 +133,14 @@ test('N10 the morning report: `registry.mjs night` lists done, not finished and 
 test('N10 the morning report: with no handover, the next session start names what the night left and saves the report', opts, async () => {
   const { fx, morning } = await died();
   const ctx = plain(morning.done.facts.sessionStart);
-  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 1 done · 0 parked · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/reports/NIGHT-DATE.md)'), ctx);
-  const saved = fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f));
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 1 done · 0 parked · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/.state/reports/NIGHT-DATE.md)'), ctx);
+  const saved = fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f));
   assert.equal(saved.length, 1);
-  assert.match(fs.readFileSync(path.join(fx.project, '.claude/reports', saved[0]), 'utf8'), /FAILED OR NOT FINISHED \(1\)\n {2}T-2 {2}not finished: built at [0-9a-f]{7}, not checked/);
+  assert.match(fs.readFileSync(path.join(fx.project, '.claude/.state/reports', saved[0]), 'utf8'), /FAILED OR NOT FINISHED \(1\)\n {2}T-2 {2}not finished: built at [0-9a-f]{7}, not checked/);
   assert.deepEqual(morning.done.stops.filter((x) => x.blocked), [], 'the saved report does not make the doctor block the day session\'s turn end');
+  // the saved report quotes refused commands and may hold absolute paths: it is in the folder the installer git-ignores
+  assert.equal(fx.git('check-ignore', `.claude/.state/reports/${saved[0]}`), `.claude/.state/reports/${saved[0]}`);
+  assert.doesNotMatch(fx.git('status', '--porcelain', '--untracked-files=all'), /NIGHT-/, 'git does not see it');
   assert.equal(fx.reg('check').code, 0);
 });
 
@@ -172,7 +175,7 @@ test('N16 the window never starts working: the report exists, says so, and lists
   assert.equal(plain(morning.done.facts.report.stdout) + '\n', firstReport.text);
   const ctx = plain(morning.done.facts.sessionStart);
   assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM): 0 done · 0 parked · 0 failed or not finished · 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: the window probably never started working.'), ctx);
-  assert.ok(fs.readdirSync(path.join(fx.project, '.claude/reports')).some((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f)), 'the day session saved the first night\'s report');
+  assert.ok(fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).some((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f)), 'the day session saved the first night\'s report');
 });
 
 test('N16 a second night: its report replaces the first, and shows the ledger\'s FLAGGED line for an item with no task ID', opts, async () => {
@@ -184,10 +187,10 @@ test('N16 a second night: its report replaces the first, and shows the ledger\'s
   assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'NEVER REACHED (3)', '  T-1', '  T-2', '  T-3',
     'FLAGGED BY THE NIGHT, in its own words (1)', '  the footer copy  HH:MM FLAGGED: no preview route for the branch', FOOT, 'OK night DATE', ''].join('\n'));
   // both nights keep a saved report: the first was saved by the day session, the second gets its own file
-  const before = fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => f.startsWith('NIGHT-'));
+  const before = fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => f.startsWith('NIGHT-'));
   const write = fx.reg('night', '--write');
-  assert.match(write.out, /\nsaved \.claude\/reports\/NIGHT-\d{4}-\d\d-\d\d(-\d{4})?\.md\nOK night/);
-  assert.equal(fs.readdirSync(path.join(fx.project, '.claude/reports')).filter((f) => f.startsWith('NIGHT-')).length, before.length + 1);
+  assert.match(write.out, /\nsaved \.claude\/\.state\/reports\/NIGHT-\d{4}-\d\d-\d\d(-\d{4})?\.md\nOK night/);
+  assert.equal(fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => f.startsWith('NIGHT-')).length, before.length + 1);
 });
 
 // ---------------------------------------------------------------- the design's other nights: not written yet

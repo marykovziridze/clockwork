@@ -19,7 +19,7 @@
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … night [--write] [--json]  the morning report of the latest overnight launch: done, parked, failed or not finished,
 //        never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
-//        <registryDir>/reports/NIGHT-<date>.md. A settled report is never replaced; a provisional one (saved while the night
+//        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server

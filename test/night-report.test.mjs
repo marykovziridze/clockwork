@@ -303,18 +303,18 @@ test('--write saves reports/NIGHT-<date>.md once and never overwrites; a second 
   const root = project();
   const start = launch(root, { startAgo: 120 });
   const first = reg(root, ['night', '--write']);
-  const file = path.join(root, '.claude', 'reports', `NIGHT-${ymd(start)}.md`);
-  assert.match(first.out, new RegExp(`\\nsaved \\.claude/reports/NIGHT-${ymd(start)}\\.md\\nOK night`));
+  const file = path.join(root, '.claude', '.state', 'reports', `NIGHT-${ymd(start)}.md`);
+  assert.match(first.out, new RegExp(`\\nsaved \\.claude/.state/reports/NIGHT-${ymd(start)}\\.md\\nOK night`));
   const body = fs.readFileSync(file, 'utf8');
   assert.match(body, new RegExp(`^# Night report ${ymd(start)}\\n\\nLaunch: ${start} · saved .*\\n\\n\`\`\`\\nNight ${ymd(start)} `));
   reg(root, ['status', 'T-1', '🔧 BUILT sha abc1234'], { night: true });
   const again = reg(root, ['night', '--write']);
-  assert.match(again.out, /\nalready saved: \.claude\/reports\/NIGHT-.*\(a settled report is never overwritten\)\nOK night/);
+  assert.match(again.out, /\nalready saved: \.claude\/\.state\/reports\/NIGHT-.*\(a settled report is never overwritten\)\nOK night/);
   assert.equal(fs.readFileSync(file, 'utf8'), body);
   assert.equal(JSON.parse(reg(root, ['night', '--write', '--json']).last).result.saved.wrote, false);
   const second = launch(root, { startAgo: 30 });
   const r = nightReport(root, { save: true });
-  const want = hm(second) === hm(start) && ymd(second) === ymd(start) ? null : ymd(second) === ymd(start) ? `.claude/reports/NIGHT-${ymd(second)}-${hm(second).replace(':', '')}.md` : `.claude/reports/NIGHT-${ymd(second)}.md`;
+  const want = hm(second) === hm(start) && ymd(second) === ymd(start) ? null : ymd(second) === ymd(start) ? `.claude/.state/reports/NIGHT-${ymd(second)}-${hm(second).replace(':', '')}.md` : `.claude/.state/reports/NIGHT-${ymd(second)}.md`;
   if (want) { assert.deepEqual(r.saved, { path: want, wrote: true, provisional: false }); assert.equal(fs.readFileSync(file, 'utf8'), body); }
   assert.equal(nightReport(root).saved, null, 'reading the report saves nothing');
 });
@@ -325,7 +325,7 @@ test('review 3: session start\'s save waits until the night is settled: the wind
   launch(closing, { startAgo: 3600, stopIn: -600 }); fs.writeFileSync(state(closing, 'overnight.lock'), 'pid=1\n');
   let r = nightReport(closing, { save: 'over' });
   assert.deepEqual([r.over, r.settled, r.saved], [true, false, null]);
-  assert.ok(!fs.existsSync(path.join(closing, '.claude', 'reports')), 'nothing was saved while the window may still work');
+  assert.ok(!fs.existsSync(path.join(closing, '.claude', '.state', 'reports')), 'nothing was saved while the window may still work');
   assert.match(sessionStart(closing), /The last night \(launched [^\n]*\n(?:[^\n]*\n)*?Full report: node \.claude\/tools\/registry\.mjs night\n/, 'shown, without "(saved: …)"');
   // the window closes: its lock is released, and the report is saved with what the night did last
   reg(closing, ['status', 'T-1', '🔧 BUILT sha abc1234'], { night: true });
@@ -478,7 +478,7 @@ test('second review 5: a report saved before the night is settled is provisional
   fs.writeFileSync(state(root, 'overnight.lock'), 'pid=1\n'); // the window is open, writing its handover at the stop time
   reg(root, ['status', 'T-1', '🔧 BUILT sha abc1234'], { night: true });
   const first = reg(root, ['night', '--write'], { night: true });
-  const rel = `.claude/reports/NIGHT-${ymd(start)}.md`, file = path.join(root, rel);
+  const rel = `.claude/.state/reports/NIGHT-${ymd(start)}.md`, file = path.join(root, rel);
   assert.match(first.out, new RegExp(`\\nsaved ${rel.replace(/\./g, '\\.')} \\(provisional: the night is still running; a save after it is settled replaces it\\)\\nOK night`));
   assert.match(fs.readFileSync(file, 'utf8'), /^Provisional: saved while the night was still running\. The first save after the night is settled replaces this file\.\n\n# Night report /);
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /T-2 {2}not finished/);
@@ -500,42 +500,6 @@ test('second review 5: a report saved before the night is settled is provisional
 });
 
 // ---------------------------------------------------------------- third review
-test('third review 1: paths in a journal line, one rule, by table', () => {
-  // A stand-in project whose real path differs from the spelling the journal is given (as /private/tmp/p and /tmp/p).
-  const made = project();
-  const start = launch(made);
-  const R = path.join(TMP, 'deep', 'proj'), L = path.join(TMP, 'lnk-proj'), H = os.homedir();
-  fs.mkdirSync(path.dirname(R), { recursive: true }); fs.renameSync(made, R); fs.symlinkSync(R, L);
-  const table = [
-    // shortened: the project
-    [`cat ${R}/a.js`, 'cat a.js'], [`cat ${L}/src/a.js ${R}/b/c.js`, 'cat src/a.js b/c.js'], [`ls ${R}/.git`, 'ls .git'],
-    [`ls ${R}`, 'ls <project>'], [`ls "${R}/"`, 'ls "<project>/"'], [`cd ${R}/;ls`, 'cd <project>/;ls'], [`cd ${L}/ && ls`, 'cd <project>/ && ls'],
-    [`an edit outside ${R}.`, 'an edit outside <project>.'], [`refused: "${R}." is`, 'refused: "<project>." is'], [`(${R})`, '(<project>)'],
-    // shortened: after any sign that is not part of a path name
-    [`curl -d @${R}/x.json`, 'curl -d @x.json'], [`cc -I${R}/inc -o${R}/out`, 'cc -Iinc -oout'], [`node file://${R}/x.mjs`, 'node file://x.mjs'],
-    [`X=${R}/a --out=${R}/b a:${R}/c !${R}/d *${R}/e +${R}/f`, 'X=a --out=b a:c !d *e +f'], [`'${R}/q' \`${R}/r\``, "'q' `r`"],
-    // shortened: the home folder, its slash kept
-    [`cat ${H}/.npmrc`, 'cat ~/.npmrc'], [`ls ${H}`, 'ls ~'], [`@${H}/x.json -I${H}/inc file://${H}/y`, '@~/x.json -I~/inc file://~/y'], [`See ${H}.`, 'See ~.'], [`cd ${H}/;ls`, 'cd ~/;ls'],
-    // left whole: a sibling folder, and the same path inside another path
-    [`ls ${R}-backup/a.txt`, null], [`ls ${R}.old`, null], [`ls ${R}.git/config`, null], [`ls ${R}2/x`, null], [`ls ${R}_x`, null], [`ls ${H}-old/x ${H}.bak`, null],
-    [`cat /backup${R}/x.js`, null], [`cat /Volumes/Disk${H}/notes.txt`, null], [`cat x${L}/a`, null], [`cat ~${H}/b`, null], [`cat .${R}/c`, null], [`cat -${R}/d`, null], [`cat --I${R}/d`, null],
-  ];
-  for (const [what, want] of table) {
-    assert.equal(nightJournal(L, { k: 'guard', tool: 'Bash', what, why: `${what} is refused` }), true, what);
-    const l = journalOf(R, start).at(-1);
-    assert.equal(l.what, want ?? what, what); assert.equal(l.why, `${want ?? what} is refused`, what);
-  }
-  // every example of the review's message, with stand-in folders
-  const P = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'm-')));
-  const fake = path.join(P, 'proj'); fs.mkdirSync(path.join(fake, '.claude', '.state'), { recursive: true });
-  fs.writeFileSync(path.join(fake, '.claude', '.state', 'overnight-limits.json'), JSON.stringify({ launchCap: 1, stopEpoch: now() + 600, startEpoch: now() - 5 }));
-  const say = (what) => { nightJournal(fake, { k: 'guard', tool: 'Bash', what }); return fs.readFileSync(path.join(fake, '.claude', '.state', 'night', fs.readdirSync(path.join(fake, '.claude', '.state', 'night'))[0]), 'utf8').trim().split('\n').map((x) => JSON.parse(x)).at(-1).what; };
-  assert.equal(say(`@${fake}/x.json -I${fake}/inc -o${fake}/out file://${fake}/x.mjs !${fake}/a *${fake}/b +${fake}/c`), '@x.json -Iinc -oout file://x.mjs !a *b +c');
-  assert.equal(say(`cd ${fake}/;ls`), 'cd <project>/;ls'); assert.equal(say(`outside ${fake}.`), 'outside <project>.');
-  assert.equal(say(`cat ${fake}/b/a.js /backup${fake}/b/x.js`), `cat b/a.js /backup${fake}/b/x.js`);
-  assert.equal(say(`ls ${fake}-backup`), `ls ${fake}-backup`);
-});
-
 test('third review 3: a note on a row outside the plan, or a minted row with a note, is not unfinished work and raises no "stopped" warning', () => {
   const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ✅ VERIFIED verifier PASS sha 1111111 |', '| T-6 | six | ⬜ OPEN |', '| T-9 | found on the way | ⬜ OPEN |']);
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
@@ -560,7 +524,7 @@ function provisional() {
   const start = launch(root, { startAgo: 3600, stopIn: -60 });
   fs.writeFileSync(state(root, 'overnight.lock'), 'pid=1\n');
   assert.equal(nightReport(root, { save: true }).saved.provisional, true);
-  const file = path.join(root, '.claude', 'reports', `NIGHT-${ymd(start)}.md`);
+  const file = path.join(root, '.claude', '.state', 'reports', `NIGHT-${ymd(start)}.md`);
   return { root, start, file, dir: path.dirname(file), body: fs.readFileSync(file, 'utf8') };
 }
 
@@ -596,10 +560,10 @@ test('third review 6: a report file that is not on this disk stops the save; no 
   process.env.CLOCKWORK_FAKE_OFFLOADED = file;
   let r; try { r = nightReport(root, { save: true }); } finally { if (had === undefined) delete process.env.CLOCKWORK_FAKE_OFFLOADED; else process.env.CLOCKWORK_FAKE_OFFLOADED = had; }
   assert.equal(r.saved, null);
-  assert.match(r.saveError, /^\.claude\/reports\/NIGHT-\d{4}-\d\d-\d\d\.md exists but is .*: make it available on this disk first, then run registry\.mjs night --write$/);
+  assert.match(r.saveError, /^\.claude\/\.state\/reports\/NIGHT-\d{4}-\d\d-\d\d\.md exists but is .*: make it available on this disk first, then run registry\.mjs night --write$/);
   assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]); assert.equal(fs.readFileSync(file, 'utf8'), body);
   const cli = reg(root, ['night', '--write'], { env: { CLOCKWORK_FAKE_OFFLOADED: file } });
-  assert.equal(cli.code, 0); assert.match(cli.out, /\nWARN: the report was not saved \(\.claude\/reports\/NIGHT-.* make it available on this disk first/);
+  assert.equal(cli.code, 0); assert.match(cli.out, /\nWARN: the report was not saved \(\.claude\/\.state\/reports\/NIGHT-.* make it available on this disk first/);
 });
 
 test('third review 7: a night that never started, with every planned task verified before it, does not point at a never-reached list', () => {
@@ -643,9 +607,9 @@ test('fourth review 2: sessions saving at the same moment make one report file, 
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
   const code = `const R = await import(${JSON.stringify(pathToFileURL(TOOL).href)}); const r = R.nightReport(process.argv[1], { save: true }); console.log(JSON.stringify(r.saved || { error: r.saveError }));`;
   const outs = await Promise.all(Array.from({ length: 16 }, () => new Promise((done) => { let out = ''; const c = spawn(process.execPath, ['--input-type=module', '-e', code, root], { env: ENV }); c.stdout.on('data', (d) => { out += d; }); c.on('close', () => done(JSON.parse(out))); })));
-  const dir = path.join(root, '.claude', 'reports');
+  const dir = path.join(root, '.claude', '.state', 'reports');
   assert.deepEqual(fs.readdirSync(dir), [`NIGHT-${ymd(start)}.md`], 'one file, no second name, no temp copy');
-  assert.equal(outs.filter((o) => o.wrote).length, 1, JSON.stringify(outs)); assert.ok(outs.every((o) => o.path === `.claude/reports/NIGHT-${ymd(start)}.md`));
+  assert.equal(outs.filter((o) => o.wrote).length, 1, JSON.stringify(outs)); assert.ok(outs.every((o) => o.path === `.claude/.state/reports/NIGHT-${ymd(start)}.md`));
   // the file is never seen half-written: it is linked into place whole
   const two = project(); const s2 = launch(two, { startAgo: 9 * 3600, stopIn: -3600 });
   const link = fs.linkSync; let seen = null;
@@ -653,16 +617,16 @@ test('fourth review 2: sessions saving at the same moment make one report file, 
   try { assert.equal(nightReport(two, { save: true }).saved.wrote, true); } finally { fs.linkSync = link; }
   assert.deepEqual(seen, { there: false, whole: true });
   // a disk without hard links: the file is still created, and still never overwritten
-  fs.rmSync(path.join(two, '.claude', 'reports', `NIGHT-${ymd(s2)}.md`));
+  fs.rmSync(path.join(two, '.claude', '.state', 'reports', `NIGHT-${ymd(s2)}.md`));
   fs.linkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
   try { assert.equal(nightReport(two, { save: true }).saved.wrote, true); assert.equal(nightReport(two, { save: true }).saved.wrote, false); } finally { fs.linkSync = link; }
-  assert.deepEqual(fs.readdirSync(path.join(two, '.claude', 'reports')), [`NIGHT-${ymd(s2)}.md`]);
+  assert.deepEqual(fs.readdirSync(path.join(two, '.claude', '.state', 'reports')), [`NIGHT-${ymd(s2)}.md`]);
 });
 
 test('fourth review 3: a taken name that has gone is written again; one that cannot be read is said so, not called offloaded', () => {
   const root = project();
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
-  const rel = `.claude/reports/NIGHT-${ymd(start)}.md`, link = fs.linkSync;
+  const rel = `.claude/.state/reports/NIGHT-${ymd(start)}.md`, link = fs.linkSync;
   let calls = 0; // the first try finds the name taken, and by the time it is looked at the file is gone
   fs.linkSync = (from, to) => { if (++calls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' }); return link(from, to); };
   let r; try { r = nightReport(root, { save: true }); } finally { fs.linkSync = link; }
@@ -673,12 +637,21 @@ test('fourth review 3: a taken name that has gone is written again; one that can
   assert.equal(r.saved, null);
   assert.equal(r.saveError, `${rel} exists but cannot be read, so it is not known whether it is this night's report: look at the file, then run registry.mjs night --write`);
   assert.doesNotMatch(r.saveError, /iCloud|not stored on this disk/);
-  assert.deepEqual(fs.readdirSync(path.join(root, '.claude', 'reports')), [path.basename(rel)]);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.claude', '.state', 'reports')), [path.basename(rel)]);
 });
 
-test('fourth review 4: PRIVACY.md names the night report by the registry folder, with its default', () => {
-  const text = fs.readFileSync(path.resolve(KIT, '..', '..', '..', 'PRIVACY.md'), 'utf8');
-  assert.ok(text.includes('`<registryDir>/reports/NIGHT-<date>.md` (default `.claude/reports/`)'));
+test('the saved report: PRIVACY.md and the tool say where it is, and that it and the journal may hold absolute paths', () => {
+  const kit = path.resolve(KIT, '..', '..', '..'), privacy = fs.readFileSync(path.join(kit, 'PRIVACY.md'), 'utf8');
+  assert.match(privacy, /`reports\/NIGHT-<date>\.md`[^\n]*Both may contain absolute paths and command text, and both stay in this git-ignored folder/);
+  assert.doesNotMatch(privacy, /paths are left out|<registryDir>\/reports\/NIGHT/);
+  for (const f of ['CHANGELOG.md', 'src/registry/cli.mjs', 'src/registry/night.mjs', 'plugin/templates/claude/hooks/session-start.mjs']) assert.ok(fs.readFileSync(path.join(kit, f), 'utf8').includes('.claude/.state/reports/NIGHT-<date>.md'), f);
+  assert.doesNotMatch(fs.readFileSync(path.join(kit, 'src/registry/night.mjs'), 'utf8'), /may be committed/);
+  // a project with another registry folder: the report still goes to the state folder, not next to the registries
+  const root = project();
+  fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ registryDir: 'PM/registry', siteDir: '.' }));
+  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
+  assert.deepEqual(nightReport(root, { save: true }).saved, { path: `.claude/.state/reports/NIGHT-${ymd(start)}.md`, wrote: true, provisional: false });
+  assert.ok(!fs.existsSync(path.join(root, 'PM', 'registry', 'reports')) && !fs.existsSync(path.join(root, '.claude', 'reports')));
 });
 
 // ---------------------------------------------------------------- the hooks that write
@@ -771,7 +744,7 @@ test('session start by day: the last night\'s count line, its PARKED lines and w
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').replace('| T-1 | one | ⬜ OPEN |', '| T-1 | one | ⏸ PARKED Failed 2 checks. Reopen, or void it? |').replace('| T-2 | two | ⬜ OPEN |', '| T-2 | two | 🔧 BUILT sha abc1234 |'));
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '⏸ PARKED Failed 2 checks. Reopen, or void it?', last: 'OK T-1' }, { t: start + 7 * 3600 + 3000, k: 'reg', id: 'T-2', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-2' }]);
   const ctx = sessionStart(root);
-  const saved = `.claude/reports/NIGHT-${ymd(start)}.md`;
+  const saved = `.claude/.state/reports/NIGHT-${ymd(start)}.md`;
   assert.ok(ctx.includes(`The last night (launched ${ymd(start)} ${hm(start)}, stop time ${hm(start + 8 * 3600)}): 0 done · 1 parked (T-1) · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nPARKED T-1: Failed 2 checks. Reopen, or void it?\nFull report: node .claude/tools/registry.mjs night (saved: ${saved})`), ctx);
   assert.match(fs.readFileSync(path.join(root, saved), 'utf8'), /PARKED — needs your answer \(1\)\n {2}T-1 {2}Failed 2 checks/);
   // the night's own window (OVERNIGHT=1) gets no such lines
