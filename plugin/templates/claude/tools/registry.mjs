@@ -1357,8 +1357,8 @@ function taskEntry(id, row, ev, planned, readable) {
   if (lastSet && lastSet !== lastOk) facts.push(`the night last set ${classify(String(lastSet.text || ''))}`);
   if (section === 'unknown' || (section === 'never' && now !== 'OPEN')) facts.push(rowWord);
   if (bad.length) facts.push(`⚠ ${bad.length} refused (last: ${bad.at(-1).cmd} exit ${bad.at(-1).exit} ${cut(String(bad.at(-1).last || '').replace(/^ERR\s*/, ''), 100)})`);
-  // the question: the row's text without its marker, bold or not ("**⏸ PARKED** — …")
-  const question = section === 'parked' ? cut(row.replace(/^[*_\s]+/, '').replace(/^⏸️?\s*PARKED\s*(?:\*\*|__)?\s*[—–:·-]*\s*/u, ''), 160) || 'no reason in the row' : '';
+  // the question: the row's text without its marker, bold or not ("**⏸ PARKED** — …", "⏸ **PARKED** — …", "⏸ waits …")
+  const question = section === 'parked' ? cut(row.replace(/^[*_\s]*⏸️?[*_\s]*(?:PARKED(?![\w-]))?[*_\s]*[—–:·-]*\s*/u, '').replace(/[*_\s]+$/, ''), 160) || 'no reason in the row' : '';
   return { id, section, now, planned, touched: writes.length > 0, refused: bad.length > 0, question, line: facts.join(' · ') + (question ? ` — ${question}` : '') };
 }
 
@@ -1407,7 +1407,7 @@ export function nightReport(root, opts = {}) {
   if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working${plan.ids ? ` (${many(plan.ids.length, 'planned task', 'planned tasks')})` : ''}. Look at ${log}.`);
   else if (end - r.lastActivity > 30 * 60) {
     notes.unshift(`Last activity ${hm(r.lastActivity)}, ${now >= l.stop && l.stop ? `${span(l.stop - r.lastActivity)} before the stop time` : `${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}`}.`
-      + `${journal.lines.at(-1)?.k === 'denied' ? ' The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt.' : ''} If tasks below are still open, the window may have stopped: look at ${log}.`);
+      + `${journal.lines.at(-1)?.k === 'denied' && journal.lines.at(-1).t >= r.lastActivity - 5 ? ' The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt.' : ''} If tasks below are still open, the window may have stopped: look at ${log}.`);
   }
   if (flag.note) notes.push(flag.note);
   if (journal.bad) notes.push(`${many(journal.bad, 'journal line', 'journal lines')} could not be read and ${journal.bad === 1 ? 'is' : 'are'} left out.`);
