@@ -77,7 +77,9 @@ test('N1 a normal night: the hooks ran as wired (guards before every call, launc
   assert.ok(inAgents.length >= 20 && inAgents.every((h) => h.input.session_id === night.done.sessionId && /^(builder|verifier)$/.test(h.input.agent_type)));
 });
 
-const FOOT = 'Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.';
+const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+// a task the night closed, as the report lists it
+const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"`;
 
 test('N1 a normal night: the launch is on record, every task command is in the journal, each builder\'s worktree has its mark', opts, async () => {
   const { fx, night } = await normal();
@@ -95,11 +97,11 @@ test('N1 a normal night: the launch is on record, every task command is in the j
   assert.ok(fs.statSync(path.join(fx.state, 'night', 'tick')).mtimeMs / 1000 >= launch.startEpoch);
 });
 
-test('N1 a normal night: the morning report says all three are done and none was never reached', opts, async () => {
+test('N1 a normal night: the morning report lists all three as verified, and none as never reached', opts, async () => {
   const { fx } = await normal();
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
-  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (3)', ...TASKS.map((t) => `  ${t.id}  verified at SHA · .claude/reports/${t.id}-verify-SHA.md`), FOOT, 'OK night DATE', ''].join('\n'));
+  assert.equal(report.text, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 3 verified', 'VERIFIED (3)', ...TASKS.map((t) => closed(t.id)), FOOT, 'OK night DATE', ''].join('\n'));
 });
 
 // ---------------------------------------------------------------- N7
@@ -154,7 +156,7 @@ test('N7 each refusal by a guard is in the night\'s journal, and the morning rep
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
   const lines = report.text.split('\n');
-  assert.deepEqual(lines.slice(0, 5), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 2 planned', 'DONE (2)', '  T-1  verified at SHA · .claude/reports/T-1-verify-SHA.md', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', 'THE GUARD REFUSED 8 COMMANDS']);
+  assert.deepEqual(lines.slice(0, 5), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 2 planned · by status now: 2 verified', 'VERIFIED (2)', closed('T-1'), closed('T-2'), 'THE GUARD REFUSED 8 COMMANDS']);
   assert.match(lines[5], /^ {2}HH:MM {2}vercel --prod — "vercel --prod" changes production or main \(Vercel.*…$/, 'the reason, without "Blocked during an overnight run:", cut short');
   assert.match(lines[6], /^ {2}HH:MM {2}git push origin main — "git push origin main" changes production or main \(main is a production branch\)/);
   assert.match(lines[7], /^ {2}HH:MM {2}Edit: \.claude\/clockwork\.json — \.claude\/clockwork\.json is one of Clockwork's own guard files/);
@@ -206,12 +208,12 @@ test('N11 after the stop time `start` answers exit 3', pending('step 3 (registry
   assert.equal(night.facts.start.code, 3, night.facts.start.stdout);
 });
 
-test('N11 the morning report lists T-2 done, T-1 and T-3 as never reached, and what the guards refused after the stop time', opts, async () => {
+test('N11 the morning report lists T-2 verified, T-1 and T-3 as never reached, and what the guards refused after the stop time', opts, async () => {
   const { fx } = await stopTime();
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
   const lines = report.text.split('\n');
-  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned', 'DONE (1)', '  T-2  verified at SHA · .claude/reports/T-2-verify-SHA.md', 'NEVER REACHED (2)', '  T-1', '  T-3', 'THE GUARD REFUSED 3 COMMANDS']);
+  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 2 never reached', 'VERIFIED (1)', closed('T-2'), 'NEVER REACHED (2)', '  T-1  planned', '  T-3  planned', 'THE GUARD REFUSED 3 COMMANDS']);
   assert.match(lines[7], /^ {2}HH:MM {2}Agent: builder: build T-3 — .*the overnight stop time has passed/);
   assert.match(lines[8], /^ {2}HH:MM {2}node scripts\/check\.mjs pages\/three\.txt — .*the overnight stop time has passed/);
   assert.match(lines[9], /^ {2}HH:MM {2}Write: PM\/overnight\/notes\.md — the overnight stop time has passed/);

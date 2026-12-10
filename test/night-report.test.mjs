@@ -20,6 +20,8 @@ after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const ENV = { ...process.env };
 for (const k of Object.keys(ENV)) if (/^(CLOCKWORK_|CLAUDE_|CLAUDECODE$|OVERNIGHT$|GIT_)/.test(k)) delete ENV[k];
 const now = () => Math.floor(Date.now() / 1000);
+const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+const ids = (list) => list.map((x) => x.id);
 const p2 = (n) => String(n).padStart(2, '0');
 const hm = (s) => { const d = new Date(s * 1000); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const ymd = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
@@ -145,7 +147,7 @@ test('activity marks: `tick` for any call, one mark per checkout; a night long o
 });
 
 // ---------------------------------------------------------------- the report
-test('the report: done, parked, failed or not finished, never reached, with what the row and the journal say', () => {
+test('the report: every planned or touched task, in the section of its row\'s status now, with the journal\'s facts', () => {
   const root = project(['| T-1 | one | ⬜ OPEN |', '| T-2 | two | ⬜ OPEN |', '| T-3 | three | ⬜ OPEN |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ✅ VERIFIED verifier PASS sha 1111111 |', '| T-6 | six | ⬜ OPEN |', '| T-7 | seven | ⬜ OPEN |', '| T-8 | eight | ⏸ PARKED waits for the client |']);
   const start = launch(root, { bucket: ['- T-1: one, check: x', '- T-2 and T-3', '- T-4, T-5, T-6, T-7, T-8', '- T-1 again'] });
   const N = { night: true };
@@ -162,29 +164,21 @@ test('the report: done, parked, failed or not finished, never reached, with what
   assert.equal(reg(root, ['status', 'T-3', '✅ VERIFIED no report'], N).code, 1);
   const r = reg(root, ['night']);
   assert.equal(r.code, 0, r.out);
-  // the last activity is the last command's own minute, which may be one later than this test's
-  assert.equal(r.out.replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned
-DONE (2)
-  T-1  verified at abc1234 · ${file}
-  T-6  passed the check · your look still owed
-ALREADY VERIFIED BEFORE THE NIGHT (1)
-  T-5
-PARKED — needs your answer (1)
-  T-2  Failed 2 checks. Reopen with a changed brief, or void it?
-FAILED OR NOT FINISHED (2)
-  T-3  not finished: built at 4444444, not checked · its last command was refused (exit 1): ERR ✅ VERIFIED needs the verifier's report: status T-3 "✅ VERIFIED verifier PASS sha <sha7> · .claude/reports/T-3-verif…
-  T-4  failed 1 check this night, not rebuilt since · row is OPEN
-NEVER REACHED (2)
-  T-7
-  T-8  no record this night · row is PARKED
-TASK ROWS THE NIGHT ADDED (1)
-  T-9
-Done, parked and not finished are read from each task's row as it is now and from the night's journal; the tool does not count failed checks yet.
-OK night ${ymd(start)}
-`);
+  const lines = r.out.split('\n'), at = (id) => lines.find((l) => l.startsWith(`  ${id}  `));
+  // (the last activity is the last command's own minute, which may be one later than this test's)
+  assert.equal(lines[0].replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned · by status now: 1 verified, 1 verifying, 1 built, 3 open, 1 parked, 2 never reached`);
+  assert.deepEqual(lines.filter((l) => !l.startsWith('  ')).slice(1), ['VERIFIED (1)', 'VERIFYING — being checked or waiting for your look (1)', 'BUILT (1)', 'OPEN (3)', 'PARKED — needs your answer (1)', 'NEVER REACHED (2)', FOOT, `OK night ${ymd(start)}`, '']);
+  assert.equal(at('T-1'), '  T-1  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-…"');
+  assert.equal(at('T-6'), '  T-6  planned · touched tonight, last accepted: append "verifier PASS sha 6666666 · reports/T-6-verify-6666666.md ·…" · the night last set VERIFYING');
+  assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ refused: exit 1 ✅ VERIFIED needs the verifier\'s report: status T-3 "✅ VERIFIED verifier PASS sha <sha7> · .claude/r…');
+  assert.equal(at('T-4'), '  T-4  planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha 5555555 (failed check 1)"');
+  assert.equal(at('T-7'), '  T-7  planned', 'only read tonight: listed by its status, with nothing added');
+  assert.equal(at('T-9'), '  T-9  not in the plan · minted tonight · touched tonight, last accepted: mint');
+  assert.match(at('T-2'), /^ {2}T-2 {2}planned · touched tonight, last accepted: status "⏸ PARKED Failed 2 checks\. Reopen with a changed brief, or v…" — Failed 2 checks\. Reopen with a changed brief, or void it\? /);
+  assert.equal(at('T-5'), '  T-5  planned · row is VERIFIED'); assert.equal(at('T-8'), '  T-8  planned · row is PARKED');
   const j = JSON.parse(reg(root, ['night', '--json']).last);
   assert.equal(j.ok, true); assert.equal(j.result.exists, true);
-  assert.deepEqual([j.result.done, j.result.already, j.result.parked, j.result.unfinished, j.result.never, j.result.minted].map((l) => l.map((x) => x.id)), [['T-1', 'T-6'], ['T-5'], ['T-2'], ['T-3', 'T-4'], ['T-7', 'T-8'], ['T-9']]);
+  assert.deepEqual(['verified', 'verifying', 'built', 'open', 'parked', 'out', 'unknown', 'never'].map((k) => ids(j.result[k])), [['T-1'], ['T-6'], ['T-3'], ['T-4', 'T-7', 'T-9'], ['T-2'], [], [], ['T-5', 'T-8']]);
   assert.deepEqual(j.result.planned, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8']);
   assert.equal(j.result.text + `\nOK night ${ymd(start)}\n`, r.out);
 });
@@ -194,21 +188,22 @@ test('a task the night worked on that the plan does not name is listed, and says
   launch(root, { bucket: ['- T-1: one'] });
   reg(root, ['status', 'T-2', '🔧 BUILT sha abc1234'], { night: true }); reg(root, ['show', 'T-3'], { night: true });
   const r = nightReport(root);
-  assert.deepEqual(r.unfinished, [{ id: 'T-2', line: "not finished: built at abc1234, not checked · not in the plan's Bucket 1" }]);
-  assert.deepEqual(r.never, [{ id: 'T-1', line: '' }]);
+  assert.deepEqual(r.built.map((x) => [x.id, x.line]), [['T-2', 'not in the plan · touched tonight, last accepted: status "🔧 BUILT sha abc1234"']]);
+  assert.deepEqual(r.never.map((x) => [x.id, x.line]), [['T-1', 'planned']]);
+  assert.doesNotMatch(r.text, /T-3/);
 });
 
 test('a window that never started working: the report exists, says so, and lists every planned task as never reached', () => {
   const root = project();
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
   const r = reg(root, ['night']);
-  assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 8 * 3600)} · 3 planned
-Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working. Every planned task is listed under never reached. Look at .claude/.state/overnight-${ymd(start)}.log.
+  assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 8 * 3600)} · 3 planned · by status now: 3 never reached
+Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working (3 planned tasks). Look at .claude/.state/overnight-${ymd(start)}.log.
 NEVER REACHED (3)
-  T-1
-  T-2
-  T-3
-Done, parked and not finished are read from each task's row as it is now and from the night's journal; the tool does not count failed checks yet.
+  T-1  planned
+  T-2  planned
+  T-3  planned
+${FOOT}
 OK night ${ymd(start)}
 `);
 });
@@ -220,7 +215,7 @@ test('a night that went quiet says so in its first lines: by the journal, by the
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').replace('| T-1 | one | ⬜ OPEN |', '| T-1 | one | 🔧 BUILT sha abc1234 |'));
   let r = nightReport(root);
   assert.equal(r.lastActivity, last);
-  assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned`);
+  assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned · by status now: 1 built, 2 never reached`);
   assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time: the window probably stopped. Look at .claude/.state/overnight-${ymd(start)}.log.`);
   assert.match(r.text, /THE GUARD REFUSED 1 COMMAND\n {2}\d\d:\d\d {2}vercel --prod — production\n/);
   // a tool call later than the last journal line moves the last activity (the guards set `tick` on every call)
@@ -242,7 +237,7 @@ test('a night that finished everything early is not called quiet; a night with i
   backdate(root, start, [{ t: start + 900, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
   assert.deepEqual(r.notes, [], r.text); assert.equal(r.over, true);
-  assert.deepEqual(r.done, [{ id: 'T-1', line: 'verified at abc1234 · .claude/reports/T-1-verify-abc1234.md' }]);
+  assert.deepEqual(r.verified.map((x) => [x.id, x.line]), [['T-1', 'planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234"']]);
   const live = project();
   launch(live); fs.writeFileSync(state(live, 'overnight.lock'), 'pid=1\n');
   const l = nightReport(live);
@@ -256,8 +251,8 @@ test('the plan: no task IDs in Bucket 1, a plan that cannot be read, IDs outside
   let r = nightReport(root);
   assert.deepEqual(r.planned, []);
   assert.equal(r.text.split('\n')[1], "The plan names no task IDs in Bucket 1, so 'never reached' cannot be listed.");
-  assert.match(r.text.split('\n')[0], / · 0 planned$/); assert.doesNotMatch(r.text, /NEVER REACHED/);
-  assert.equal(r.unfinished[0].id, 'T-2', 'what the night touched is still listed');
+  assert.match(r.text.split('\n')[0], / · 0 planned · by status now: 1 built$/); assert.doesNotMatch(r.text, /NEVER REACHED/);
+  assert.equal(r.built[0].id, 'T-2', 'what the night touched is still listed');
   const gone = project();
   launch(gone, { plan: false });
   r = nightReport(gone);
@@ -291,11 +286,18 @@ test('unreadable pieces never break the report: a damaged journal line, a missin
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), '{"t": 12, "k": "reg", "id": "T-2", "cmd"\nnot json\n{"k":"reg"}\n');
   let r = nightReport(root);
   assert.match(r.text, /3 journal lines could not be read and are left out\./);
-  assert.equal(r.unfinished[0].id, 'T-1');
+  assert.equal(r.built[0].id, 'T-1');
   fs.rmSync(path.join(root, '.claude', 'TASKS.md'));
   r = nightReport(root);
   assert.equal(r.exists, true);
-  assert.deepEqual(r.unfinished.map((x) => [x.id, x.line]), [['T-1', 'not finished: no row in the task registry · last: status "🔧 BUILT sha abc1234"']]);
+  assert.deepEqual(r.unknown.map((x) => [x.id, x.line]), [['T-1', 'planned · touched tonight, last accepted: status "🔧 BUILT sha abc1234" · no row in the task registry']]);
+  assert.match(r.text, /ROW MISSING OR NOT READ \(1\)\n {2}T-1 /);
+  fs.mkdirSync(path.join(root, '.claude', 'TASKS.md')); // there, and not a file: the registry cannot be read
+  r = nightReport(root);
+  assert.match(r.notes.join('\n'), /The task registry could not be read .*so no task's status is known\./);
+  assert.deepEqual(r.unknown.map((x) => [x.id, x.line]), [['T-1', 'planned · touched tonight, last accepted: status "🔧 BUILT sha abc1234" · the task registry could not be read']]);
+  assert.deepEqual(ids(r.never), ['T-2', 'T-3']); assert.match(r.never[0].line, /^planned · the task registry could not be read$/);
+  fs.rmSync(path.join(root, '.claude', 'TASKS.md'), { recursive: true });
   assert.equal(reg(root, ['night']).code, 0);
 });
 
@@ -332,7 +334,7 @@ test('review 3: session start\'s save waits until the night is settled: the wind
   fs.rmSync(state(closing, 'overnight.lock'));
   r = nightReport(closing, { save: 'over' });
   assert.deepEqual([r.settled, r.saved.wrote], [true, true]);
-  assert.match(fs.readFileSync(path.join(closing, r.saved.path), 'utf8'), /T-1 {2}not finished: built at abc1234, not checked/);
+  assert.match(fs.readFileSync(path.join(closing, r.saved.path), 'utf8'), /BUILT \(1\)\n {2}T-1 {2}planned · touched tonight, last accepted: status "🔧 BUILT sha abc1234"/);
   // a window left open all morning: saved once 30 minutes have passed since the stop time
   const open = project();
   launch(open, { startAgo: 3 * 3600, stopIn: -31 * 60 }); fs.writeFileSync(state(open, 'overnight.lock'), 'pid=1\n');
@@ -354,8 +356,9 @@ test('review 1: an ID typed with leading zeros is the same task as its row and i
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify({ t: now(), k: 'reg', id: 'T-0008', cmd: 'status', exit: 0, text: '🔎 VERIFYING', last: 'OK T-0008' }) + '\n');
   const r = nightReport(root);
   assert.deepEqual(r.planned, ['T-7', 'T-8']);
-  assert.deepEqual(r.unfinished.map((x) => [x.id, x.line]), [['T-7', 'not finished: built at abc1234, not checked'], ['T-8', 'not finished: built at def5678, not checked']]);
-  assert.deepEqual(r.never, []); assert.doesNotMatch(r.text, /no row in the task registry|not in the plan/);
+  assert.deepEqual(ids(r.built), ['T-7', 'T-8']);
+  assert.equal(r.built[1].line, 'planned · touched tonight, last accepted: status "🔎 VERIFYING"', 'the line an earlier version wrote as T-0008 is this task\'s too');
+  assert.deepEqual(r.never, []); assert.deepEqual(r.unknown, []); assert.doesNotMatch(r.text, /no row in the task registry|not in the plan/);
 });
 
 test('review 2: `next T` and `list` touch no task; a mint is journalled under the ID it made', () => {
@@ -370,33 +373,8 @@ test('review 2: `next T` and `list` touch no task; a mint is journalled under th
   // lines an earlier version wrote for `next` are read as reads
   fs.appendFileSync(state(root, 'night', `${start}.jsonl`), [{ t: now(), k: 'reg', id: 'T-9', cmd: 'next', exit: 0, last: 'OK T-9' }, { t: now(), k: 'reg', id: 'T-10', cmd: 'next', exit: 0, last: 'OK T-10' }].map((l) => JSON.stringify(l)).join('\n') + '\n');
   const r = nightReport(root);
-  assert.deepEqual(r.minted, [{ id: 'T-9', line: '' }]);
-  assert.deepEqual(r.unfinished, []); assert.doesNotMatch(r.text, /T-10/);
-});
-
-test('review 4: "everything planned is done" is asked of each planned task, not of a count', () => {
-  // two tasks closed this night that the plan does not name, and the one planned task never reached: still quiet
-  const root = project(['| T-1 | one | ⬜ OPEN |', '| T-2 | two | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-3 | three | ✅ VERIFIED verifier PASS sha def5678 |']);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
-  backdate(root, start, ['T-2', 'T-3'].map((id) => ({ t: start + 600, k: 'reg', id, cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: `OK ${id}` })));
-  const r = nightReport(root);
-  assert.deepEqual([r.done.length, r.never.map((x) => x.id)], [2, ['T-1']]);
-  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 7 h 50 min before the stop time: the window probably stopped\./);
-  // every planned task closed, one of them before the night began: nothing is left, so no such note
-  const done = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ✅ VERIFIED verifier PASS sha def5678 |']);
-  const s2 = launch(done, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
-  backdate(done, s2, [{ t: s2 + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: 'OK T-1' }]);
-  assert.deepEqual(nightReport(done).notes, []);
-});
-
-test('review 5: a planned task verified before the night is listed apart and is not counted as done', () => {
-  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |']);
-  launch(root, { bucket: ['- T-1', '- T-2'] });
-  reg(root, ['append', 'T-1', '--text', 'a note from the night'], { night: true });
-  const r = nightReport(root);
-  assert.deepEqual([r.done, r.already], [[], [{ id: 'T-1', line: '' }]]);
-  assert.match(r.text, /planned\nALREADY VERIFIED BEFORE THE NIGHT \(1\)\n {2}T-1\nNEVER REACHED \(1\)\n {2}T-2\n/); assert.doesNotMatch(r.text, /DONE/);
-  assert.match(r.brief[0], /: 0 done \(1 more verified before it\) · 0 parked · /);
+  assert.deepEqual(r.open.filter((x) => !x.planned).map((x) => [x.id, x.line]), [['T-9', 'not in the plan · minted tonight · touched tonight, last accepted: mint']]);
+  assert.deepEqual(r.unknown, []); assert.doesNotMatch(r.text, /T-10/);
 });
 
 test('review 6: a ledger that is missing or cannot be read is said, with a path inside the project only', () => {
@@ -428,7 +406,7 @@ test('review 7: a journal of 200,000 lines is read without an error', () => {
   const t0 = Date.now(), r = nightReport(root), took = Date.now() - t0;
   assert.equal(r.guard.length, 100000); assert.equal(r.lastActivity, start + 2999);
   assert.match(r.text, /THE GUARD REFUSED 100000 COMMANDS\n/);
-  assert.equal(r.unfinished[0].id, 'T-1');
+  assert.equal(r.open[0].line, 'planned · touched tonight, last accepted: append "a note"');
   assert.ok(took < 8000, `the report took ${took} ms for 200,000 lines`);
 });
 
@@ -438,40 +416,12 @@ test('review 9: a night with no stop time on record gets its own wording when it
   fs.writeFileSync(state(root, 'overnight-limits.json'), JSON.stringify({ launchCap: 5, startEpoch: start, plan: path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md') }));
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
-  assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned$/);
+  assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned · by status now: 1 open, 2 never reached$/);
   assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record: the window may have stopped\. Look at /);
   assert.doesNotMatch(r.text, /stop time still ahead/);
 });
 
 // ---------------------------------------------------------------- second review
-test('second review 2: a night that never started, with a planned task verified before it, words its note to match the sections', () => {
-  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |']);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
-  const r = nightReport(root);
-  assert.equal(r.notes[0], `Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working. Every planned task not verified before the night is listed under never reached. Look at .claude/.state/overnight-${ymd(start)}.log.`);
-  assert.deepEqual([r.already.map((x) => x.id), r.never.map((x) => x.id)], [['T-1'], ['T-2']]);
-  assert.match(r.brief[1], /not verified before the night is listed under never reached/);
-});
-
-test('second review 3: a window that dies on a task outside the plan still gets the "probably stopped" warning; a parked task does not ask for one', () => {
-  // every planned task is closed, then the window dies at work on T-5, hours before the stop time
-  const rows = ['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-5 | five | 🔧 BUILT sha def5678 |'];
-  const root = project(rows);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
-  const closed = { t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '✅ VERIFIED verifier PASS', last: 'OK T-1' };
-  backdate(root, start, [closed, { t: start + 3.5 * 3600, k: 'reg', id: 'T-5', cmd: 'status', exit: 0, text: '🔧 BUILT sha def5678', last: 'OK T-5' }]);
-  let r = nightReport(root);
-  assert.deepEqual(r.unfinished.map((x) => x.id), ['T-5']);
-  assert.match(r.notes[0], /^Last activity \d\d:\d\d, 4 h 30 min before the stop time: the window probably stopped\. Look at /);
-  // decided: a task the night parked is dealt with (it waits for the user, not for the window), so a night that
-  // closed or parked everything planned and then went quiet is not called stopped
-  const parked = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⏸ PARKED needs the logo |']);
-  const s2 = launch(parked, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
-  backdate(parked, s2, [{ ...closed, t: s2 + 600 }, { t: s2 + 900, k: 'reg', id: 'T-2', cmd: 'status', exit: 0, text: '⏸ PARKED needs the logo', last: 'OK T-2' }]);
-  r = nightReport(parked);
-  assert.deepEqual([r.done.length, r.parked.length, r.notes], [1, 1, []]);
-});
-
 test('second review 5: a report saved before the night is settled is provisional, and the first settled save replaces it, once', () => {
   const root = project();
   const start = launch(root, { startAgo: 3600, stopIn: -60 });
@@ -481,7 +431,7 @@ test('second review 5: a report saved before the night is settled is provisional
   const rel = `.claude/.state/reports/NIGHT-${ymd(start)}.md`, file = path.join(root, rel);
   assert.match(first.out, new RegExp(`\\nsaved ${rel.replace(/\./g, '\\.')} \\(provisional: the night is still running; a save after it is settled replaces it\\)\\nOK night`));
   assert.match(fs.readFileSync(file, 'utf8'), /^Provisional: saved while the night was still running\. The first save after the night is settled replaces this file\.\n\n# Night report /);
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /T-2 {2}not finished/);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /BUILT sha def5678/);
   // session start does not save while the night is unsettled, and leaves the provisional file as it is
   assert.equal(nightReport(root, { save: 'over' }).saved, null);
   // the window closes one more task, then ends; the next save is the settled one and replaces the provisional file
@@ -490,7 +440,7 @@ test('second review 5: a report saved before the night is settled is provisional
   const settled = nightReport(root, { save: 'over' });
   assert.deepEqual(settled.saved, { path: rel, wrote: true, provisional: false, replaced: true });
   const body = fs.readFileSync(file, 'utf8');
-  assert.match(body, /^# Night report /); assert.match(body, /T-2 {2}not finished: built at def5678, not checked/);
+  assert.match(body, /^# Night report /); assert.match(body, /T-2 {2}planned · touched tonight, last accepted: status "🔧 BUILT sha def5678"/);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)], 'one file, no temp copy left');
   // a settled report is never overwritten
   reg(root, ['status', 'T-3', '🔧 BUILT sha 1234567'], { night: true });
@@ -500,24 +450,6 @@ test('second review 5: a report saved before the night is settled is provisional
 });
 
 // ---------------------------------------------------------------- third review
-test('third review 3: a note on a row outside the plan, or a minted row with a note, is not unfinished work and raises no "stopped" warning', () => {
-  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ✅ VERIFIED verifier PASS sha 1111111 |', '| T-6 | six | ⬜ OPEN |', '| T-9 | found on the way | ⬜ OPEN |']);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1'] });
-  const at = start + 900, line = (id, cmd, text, exit = 0) => ({ t: at, k: 'reg', id, cmd, exit, text, last: exit ? 'ERR refused' : `OK ${id}` });
-  backdate(root, start, [line('T-1', 'status', '✅ VERIFIED verifier PASS'), line('T-4', 'append', 'seen: the footer is off too'), line('T-5', 'append', 'a note'), line('T-9', 'mint'), line('T-9', 'append', 'see T-1')]);
-  let r = nightReport(root);
-  assert.deepEqual([r.done.map((x) => x.id), r.unfinished, r.already, r.minted, r.touched], [['T-1'], [], [], [{ id: 'T-9', line: '' }], [{ id: 'T-4', line: 'row is OPEN' }, { id: 'T-5', line: 'row is VERIFIED' }]]);
-  assert.deepEqual(r.notes, [], 'everything planned is done and nothing is unfinished: no warning');
-  assert.match(r.text, /TASK ROWS THE NIGHT ADDED \(1\)\n {2}T-9\nROWS THE NIGHT ONLY ADDED A NOTE TO \(2\)\n {2}T-4 {2}row is OPEN\n {2}T-5 {2}row is VERIFIED\n/);
-  assert.doesNotMatch(r.text, /FAILED OR NOT FINISHED/);
-  // a row outside the plan whose STATUS the night moved, and that is not closed, is unfinished, and warns
-  fs.appendFileSync(state(root, 'night', `${start}.jsonl`), JSON.stringify(line('T-4', 'status', '🔧 BUILT sha abc1234')) + '\n');
-  fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').replace('| T-4 | four | ⬜ OPEN |', '| T-4 | four | 🔧 BUILT sha abc1234 |'));
-  r = nightReport(root);
-  assert.deepEqual(r.unfinished, [{ id: 'T-4', line: "not finished: built at abc1234, not checked · not in the plan's Bucket 1" }]);
-  assert.match(r.notes[0], /the window probably stopped/);
-});
-
 // a night whose window is open at the stop time, with a provisional report already saved
 function provisional() {
   const root = project();
@@ -566,14 +498,6 @@ test('third review 6: a report file that is not on this disk stops the save; no 
   assert.equal(cli.code, 0); assert.match(cli.out, /\nWARN: the report was not saved \(\.claude\/\.state\/reports\/NIGHT-.* make it available on this disk first/);
 });
 
-test('third review 7: a night that never started, with every planned task verified before it, does not point at a never-reached list', () => {
-  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ✅ VERIFIED verifier PASS sha def5678 |']);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-2'] });
-  const r = nightReport(root);
-  assert.equal(r.notes[0], `Launched ${hm(start)}. Nothing was recorded after the launch: the window probably never started working. Every planned task was verified before the night. Look at .claude/.state/overnight-${ymd(start)}.log.`);
-  assert.deepEqual([r.never, r.already.length], [[], 2]); assert.doesNotMatch(r.text, /never reached/i);
-});
-
 test('third review 2: the docs say which saved report is replaced and which never is', () => {
   const kit = path.resolve(KIT, '..', '..', '..');
   const said = /settled report is never (replaced|overwritten)/i;
@@ -585,23 +509,6 @@ test('third review 2: the docs say which saved report is replaced and which neve
 });
 
 // ---------------------------------------------------------------- fourth review
-test('fourth review 1: a refused command or a tried status is never "only a note"; a minted row that was then refused is not "added"', () => {
-  const root = project(['| T-1 | one | ✅ VERIFIED verifier PASS sha abc1234 |', '| T-2 | two | ⬜ OPEN |', '| T-3 | three | ⬜ OPEN |', '| T-4 | four | ⬜ OPEN |', '| T-5 | five | ⬜ OPEN |', '| T-6 | six | ⬜ OPEN |', '| T-7 | seven | ⬜ OPEN |', '| T-9 | minted | ⬜ OPEN |']);
-  const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600, bucket: ['- T-1', '- T-9'] });
-  const line = (id, cmd, exit = 0, text = '') => ({ t: start + 900, k: 'reg', id, cmd, exit, text, last: exit ? 'ERR refused' : `OK ${id}` });
-  backdate(root, start, [line('T-1', 'status', 0, '✅ VERIFIED verifier PASS'),
-    line('T-2', 'status', 1, '✅ VERIFIED no report'), line('T-3', 'append', 1, 'too long'), line('T-4', 'append', 0, 'a note'), line('T-4', 'compact'), line('T-5', 'dedupe'), line('T-6', 'append', 0, 'a note'), line('T-6', 'status', 3, '✅ VERIFIED x'),
-    line('T-7', 'append', 0, 'a note'), line('T-9', 'mint'), line('T-9', 'status', 1, '✅ VERIFIED no report')]);
-  const r = nightReport(root);
-  assert.deepEqual(r.touched.map((x) => x.id), ['T-4', 'T-5', 'T-7'], 'only rows whose every write was accepted and none a status: append, compact, dedupe');
-  assert.deepEqual(r.minted, []);
-  assert.deepEqual(r.unfinished.map((x) => x.id), ['T-9', 'T-2', 'T-3', 'T-6']);
-  assert.match(r.unfinished[0].line, /^not finished: row is OPEN · last: status "✅ VERIFIED no report" · its last command was refused \(exit 1\): ERR refused$/);
-  assert.match(r.unfinished[1].line, /its last command was refused \(exit 1\): ERR refused · not in the plan's Bucket 1$/);
-  assert.match(r.unfinished[3].line, /refused \(exit 3\)/);
-  assert.match(r.notes[0], /the window probably stopped/);
-});
-
 test('fourth review 2: sessions saving at the same moment make one report file, never a second name for the same night', async () => {
   const root = project();
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
@@ -745,8 +652,8 @@ test('session start by day: the last night\'s count line, its PARKED lines and w
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '⏸ PARKED Failed 2 checks. Reopen, or void it?', last: 'OK T-1' }, { t: start + 7 * 3600 + 3000, k: 'reg', id: 'T-2', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-2' }]);
   const ctx = sessionStart(root);
   const saved = `.claude/.state/reports/NIGHT-${ymd(start)}.md`;
-  assert.ok(ctx.includes(`The last night (launched ${ymd(start)} ${hm(start)}, stop time ${hm(start + 8 * 3600)}): 0 done · 1 parked (T-1) · 1 failed or not finished (T-2) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nPARKED T-1: Failed 2 checks. Reopen, or void it?\nFull report: node .claude/tools/registry.mjs night (saved: ${saved})`), ctx);
-  assert.match(fs.readFileSync(path.join(root, saved), 'utf8'), /PARKED — needs your answer \(1\)\n {2}T-1 {2}Failed 2 checks/);
+  assert.ok(ctx.includes(`The last night (launched ${ymd(start)} ${hm(start)}, stop time ${hm(start + 8 * 3600)}), tasks by their status now: 1 built (T-2) · 1 parked (T-1) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nPARKED T-1: Failed 2 checks. Reopen, or void it?\nFull report: node .claude/tools/registry.mjs night (saved: ${saved})`), ctx);
+  assert.match(fs.readFileSync(path.join(root, saved), 'utf8'), /PARKED — needs your answer \(1\)\n {2}T-1 {2}planned · touched tonight, last accepted: status "⏸ PARKED Failed 2 checks\. Reopen, or void it\?" — Failed 2 checks/);
   // the night's own window (OVERNIGHT=1) gets no such lines
   assert.doesNotMatch(sessionStart(root, { OVERNIGHT: '1' }), /The last night|A night is running/);
 });
