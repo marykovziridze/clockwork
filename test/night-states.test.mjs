@@ -32,6 +32,7 @@ function project({ rows = {}, planned = [], lines = [] } = {}) {
 // The last two are rows that carry a PASS and an owed look from an earlier day.
 const OLD_PASS = "verifier PASS sha 0000000 · reports/T-0-verify-0000000.md · the user's look owed";
 const STATUS = { OPEN: '⬜ OPEN', BUILT: '🔧 BUILT sha abc1234', PARKED: '⏸ PARKED waits for the client', VERIFIED: '✅ VERIFIED verifier PASS sha abc1234',
+  VOID: '✖ VOID dropped by the client', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED shipped on the user\'s say-so',
   'VERIFYING-old-pass': `🔎 VERIFYING · ${OLD_PASS}`, 'VERIFIED-old-pass': `✅ VERIFIED the user's look · ${OLD_PASS}` };
 const busy = (id, cmd, text) => ({ id, cmd, exit: 4, text, last: 'ERR registry lock busy' });
 const ok = (id, cmd, text) => ({ id, cmd, exit: 0, text, last: `OK ${id}` });
@@ -51,27 +52,39 @@ const DID = {
   mintedRetried: (id) => ({ lines: [ok(id, 'mint'), busy(id, 'append', 'a note'), ok(id, 'append', 'a note')], to: null }),
   // this night's own check passed and only the user's look is owed
   lookOwed: (id) => ({ lines: [ok(id, 'status', '🔧 BUILT sha def5678'), ok(id, 'status', '🔎 VERIFYING'), ok(id, 'append', "verifier PASS sha def5678 · reports/x.md · the user's look owed")], to: "🔎 VERIFYING · verifier PASS sha def5678 · the user's look owed" }),
+  // …and then a later status overtook that note: a failed check, a park
+  lookThenBlock: (id) => ({ lines: [...DID.lookOwed(id).lines, ok(id, 'status', '⬜ OPEN verifier BLOCK sha def5678 (failed check 1)')], to: '⬜ OPEN verifier BLOCK sha def5678 (failed check 1)' }),
+  lookThenParked: (id) => ({ lines: [...DID.lookOwed(id).lines, ok(id, 'status', '⏸ PARKED the client must choose a colour')], to: '⏸ PARKED the client must choose a colour' }),
+  // "PASS not reached" is not a pass
+  notReached: (id) => ({ lines: [ok(id, 'status', '🔎 VERIFYING'), ok(id, 'append', "verifier PASS not reached · the user's look owed")], to: "🔎 VERIFYING · verifier PASS not reached · the user's look owed" }),
+  voided: (id) => ({ lines: [ok(id, 'status', '✖ VOID a duplicate of another task')], to: '✖ VOID a duplicate of another task' }),
 };
 // The section each combination lands in. D done · A verified before the night · P parked by the night · U failed or
 // not finished · N never reached · M added by the night · T only a note · - not listed.
-// Columns: nothing, notes, minted, built, closed, parked, refused, retried, closedRetried, mintedRetried, lookOwed.
+// O void or shipped without a pass.
+// Columns: nothing, notes, minted, built, closed, parked, refused · retried, closedRetried, mintedRetried, lookOwed ·
+// lookThenBlock, lookThenParked, notReached, voided.
 const EXPECTED = {
-  'planned OPEN':                 'N U M U D P U  U D M D',
-  'planned BUILT':                'N U M U D P U  U D M D',
-  'planned PARKED':               'N T M U D P U  T D M D', // parked before the night and only annotated: a note, not PARKED
-  'planned VERIFIED':             'A A M U D P U  A D M D', // verified before: its own section, unless a command on it was refused
-  'planned missing':              'N U M U U U U  U U M U', // the journal says closed or parked, but there is no row to confirm it
-  'planned VERIFYING-old-pass':   'N U M U D P U  U D M D', // an old PASS in the row is not this night's: a note does not make it done
-  'planned VERIFIED-old-pass':    'A A M U D P U  A D M D',
-  'unplanned OPEN':               '- T M U D P U  T D M D',
-  'unplanned BUILT':              '- T M U D P U  T D M D',
-  'unplanned PARKED':             '- T M U D P U  T D M D',
-  'unplanned VERIFIED':           '- T M U D P U  T D M D',
-  'unplanned missing':            '- T M U U U U  T U M U',
-  'unplanned VERIFYING-old-pass': '- T M U D P U  T D M D',
-  'unplanned VERIFIED-old-pass':  '- T M U D P U  T D M D',
+  'planned OPEN':                 'N U M U D P U  U D M D  U P U O',
+  'planned BUILT':                'N U M U D P U  U D M D  U P U O',
+  'planned PARKED':               'N T M U D P U  T D M D  U P U O', // parked before the night and only annotated: a note, not PARKED
+  'planned VERIFIED':             'A A M U D P U  A D M D  U P U O', // verified before: its own section, unless a command on it was refused
+  'planned VOID':                 'O O M U D P U  O D M D  U P U O', // dealt with before the night: not "never reached"
+  'planned LIVE-UNVERIFIED':      'O O M U D P U  O D M D  U P U O',
+  'planned missing':              'N U M U U U U  U U M U  U U U U', // the journal says closed or parked, but there is no row to confirm it
+  'planned VERIFYING-old-pass':   'N U M U D P U  U D M D  U P U O', // an old PASS in the row is not this night's: a note does not make it done
+  'planned VERIFIED-old-pass':    'A A M U D P U  A D M D  U P U O',
+  'unplanned OPEN':               '- T M U D P U  T D M D  U P U O',
+  'unplanned BUILT':              '- T M U D P U  T D M D  U P U O',
+  'unplanned PARKED':             '- T M U D P U  T D M D  U P U O',
+  'unplanned VERIFIED':           '- T M U D P U  T D M D  U P U O',
+  'unplanned VOID':               '- T M U D P U  T D M D  U P U O',
+  'unplanned LIVE-UNVERIFIED':    '- T M U D P U  T D M D  U P U O',
+  'unplanned missing':            '- T M U U U U  T U M U  U U U U',
+  'unplanned VERIFYING-old-pass': '- T M U D P U  T D M D  U P U O',
+  'unplanned VERIFIED-old-pass':  '- T M U D P U  T D M D  U P U O',
 };
-const SECTION = { D: 'done', A: 'already', P: 'parked', U: 'unfinished', N: 'never', M: 'minted', T: 'touched' };
+const SECTION = { D: 'done', A: 'already', P: 'parked', O: 'out', U: 'unfinished', N: 'never', M: 'minted', T: 'touched' };
 
 test('the state of a task, by matrix: planned × the row before the night × what the night did', () => {
   const rows = {}, planned = [], lines = [], want = [];
@@ -86,7 +99,7 @@ test('the state of a task, by matrix: planned × the row before the night × wha
       want.push({ id, cell, what: `${key}, the night: ${did}` });
     });
   }
-  assert.equal(want.length, 14 * 11);
+  assert.equal(want.length, 18 * 15);
   const r = nightReport(project({ rows, planned, lines }).root);
   const got = new Map();
   for (const s of Object.values(SECTION)) for (const x of r[s]) { assert.ok(!got.has(x.id), `${x.id} is listed twice`); got.set(x.id, s); }
@@ -100,6 +113,11 @@ test('the state of a task, by matrix: planned × the row before the night × wha
   assert.equal(line('planned PARKED', 'parked'), 'Failed 2 checks. Reopen, or void it?');
   assert.equal(line('planned VERIFYING-old-pass', 'notes'), 'not finished: its check was started at 0000000, no verdict recorded');
   assert.equal(line('planned OPEN', 'lookOwed'), 'passed the check · your look still owed');
+  assert.equal(line('planned OPEN', 'lookThenParked'), 'the client must choose a colour', 'the parked question is kept');
+  assert.equal(line('planned OPEN', 'lookThenBlock'), 'failed 1 check this night, not rebuilt since · row is OPEN');
+  assert.equal(line('planned OPEN', 'notReached'), 'not finished: its check was started, no verdict recorded');
+  assert.equal(line('planned VOID', 'nothing'), 'row is VOID'); assert.equal(line('planned LIVE-UNVERIFIED', 'notes'), 'row is LIVE-UNVERIFIED · the night only added a note');
+  assert.equal(line('unplanned OPEN', 'voided'), 'row is VOID, set this night');
   assert.equal(line('planned OPEN', 'closedRetried'), 'verified at def5678');
   assert.equal(line('planned PARKED', 'nothing'), 'no record this night · row is PARKED');
   assert.match(line('planned VERIFIED', 'refused'), /^not finished: row is VERIFIED · last: append "a later note" · its last command was refused/);
@@ -136,6 +154,13 @@ test('planned rows that are parked, by the night or before it, count as dealt wi
   // the same night with one planned task left open does warn
   r = nightReport(project({ rows: { ...rows, 'T-4': STATUS.OPEN }, planned: ['T-1', 'T-2', 'T-3', 'T-4'], lines: [...closed, ok('T-2', 'append', 'a note')] }).root);
   assert.match(r.notes[0], /^Last activity \d\d:\d\d, 7 h 50 min before the stop time: the window probably stopped\./);
+  // planned rows that are void or shipped without a pass are dealt with too, and are in the count, with an ellipsis past 8
+  const many = Object.fromEntries(Array.from({ length: 10 }, (_, k) => [`T-${k + 10}`, k % 2 ? STATUS.VOID : STATUS['LIVE-UNVERIFIED']]));
+  const noted = Object.fromEntries(Array.from({ length: 9 }, (_, k) => [`T-${k + 30}`, STATUS.PARKED]));
+  r = nightReport(project({ rows: { 'T-1': STATUS.VERIFIED, ...many, ...noted }, planned: ['T-1', ...Object.keys(many), ...Object.keys(noted)], lines: [...closed, ...Object.keys(noted).map((id) => ok(id, 'append', 'a note'))] }).root);
+  assert.deepEqual([r.out.length, r.never, r.notes], [10, [], []]);
+  assert.match(r.text, /VOID OR SHIPPED WITHOUT A PASS — nothing left for the night \(10\)\n {2}T-10 {2}row is LIVE-UNVERIFIED\n {2}T-11 {2}row is VOID\n/);
+  assert.match(r.brief[0], / · 0 never reached · 10 void or shipped without a pass \(T-10, T-11, T-12, T-13, T-14, T-15, T-16, T-17, …\) · 9 planned only noted \(T-30, T-31, T-32, T-33, T-34, T-35, T-36, T-37, …\) · /);
   // a note on a row outside the plan is not in the planned count
   r = nightReport(project({ rows, planned: ['T-1'], lines: [...closed, ok('T-2', 'append', 'a note')] }).root);
   assert.doesNotMatch(r.brief[0], /only noted/);
