@@ -185,17 +185,18 @@ function taskState(row, ev, inPlan = true) {
   const set = (mark) => ok.some((e) => e.cmd === 'status' && String(e.text || '').startsWith(mark));
   const shaAt = /\bsha ([0-9a-f]{7,40})\b/i.exec(row || '')?.[1], at = shaAt ? ` at ${shaAt}` : '';
   const verdict = /((?:[\w.~-]+\/)*reports\/[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md)/i.exec(row || '')?.[1];
-  if (!inPlan && writes.length && !ok.some((e) => e.cmd === 'status')) return { state: writes.some((e) => e.cmd === 'mint') ? 'minted' : 'touched', line: writes.some((e) => e.cmd === 'mint') ? '' : word };
+  // A row outside the plan that the night only added notes to, every one of them accepted: its status was never
+  // touched, so it is not unfinished work (and no sign of a stopped window). A refused command, a status that was
+  // tried, a compact or a dedupe is not "only a note": such a row is judged like any other below.
+  if (!inPlan && writes.length && writes.every((e) => e.cmd === 'append' && e.exit === 0)) return { state: 'touched', line: word };
   if (cls === 'VERIFIED') return set('✅') ? { state: 'done', line: `verified${at}${verdict ? ` · ${verdict}` : ''}` } : { state: 'already', line: '' };
   if (!writes.length) return { state: 'never', line: cls === 'OPEN' ? '' : `no record this night · ${word}` };
   if (ok.length && /verifier PASS/i.test(row || '') && /look\b.{0,12}\bowed/i.test(row)) return { state: 'done', line: 'passed the check · your look still owed' };
   // the question is the text the row was parked with this night (a row keeps its older status text after it)
   const parkedWith = ok.filter((e) => e.cmd === 'status' && String(e.text || '').startsWith('⏸')).at(-1)?.text;
   if (cls === 'PARKED' && ok.length) return { state: 'parked', line: cut((parkedWith || row).replace(/^⏸️?\s*PARKED\s*[—–:·-]*\s*/u, ''), 200) || 'parked with no reason in the row' };
-  // A row the night minted, or one outside the plan that it only added a note to: its status was never moved by the
-  // night, so it is not unfinished work (and no sign of a stopped window). Listed apart.
-  const moved = ok.some((e) => e.cmd === 'status');
-  if (!moved && writes.some((e) => e.cmd === 'mint')) return { state: 'minted', line: '' };
+  // A row the night minted and left open, with nothing but accepted notes after it: added, not unfinished.
+  if (cls === 'OPEN' && writes.some((e) => e.cmd === 'mint') && writes.every((e) => (e.cmd === 'mint' || e.cmd === 'append') && e.exit === 0)) return { state: 'minted', line: '' };
   const blocks = ok.filter((e) => e.cmd === 'status' && /\bBLOCK\b/.test(e.text || '')).length;
   let line = cls === 'BUILT' ? `not finished: built${at}, not checked`
     : cls === 'VERIFYING' ? `not finished: its check was started${at}, no verdict recorded`
@@ -295,27 +296,42 @@ function saveNight(root, cfg, r) {
   const dir = path.join(root, cfg.registryDir || '.claude', 'reports'), mark = `Launch: ${r.start}`, provisional = !r.settled;
   const body = `${provisional ? `${PROVISIONAL}\n\n` : ''}# Night report ${r.date}\n\n${mark} · saved ${ymd(Date.now() / 1000)} ${hm(Date.now() / 1000)} by \`registry.mjs night --write\`${provisional ? '' : '; this file is not updated afterwards'}.\n\n\`\`\`\n${r.text}\n\`\`\`\n`;
   fs.mkdirSync(dir, { recursive: true });
-  for (const name of [`NIGHT-${r.date}.md`, `NIGHT-${r.date}-${hm(r.start).replace(':', '')}.md`]) {
-    const file = path.join(dir, name), rel = path.relative(root, file);
-    try { fs.writeFileSync(file, body, { flag: 'wx' }); return { path: rel, wrote: true, provisional }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    // A file that is there but not on this disk is never read (that could wait for ever), and is not passed over for
-    // the next name either: it may be this very night's report.
-    if (offloadState(file) !== 'local') throw new Error(`${rel} exists but is ${offloadedWords()}: make it available on this disk first, then run registry.mjs night --write`);
-    const mine = (text) => text.includes(mark) && text.startsWith(PROVISIONAL);
-    const had = localText(file) || '';
-    if (!had.includes(mark)) continue; // another launch's file
-    if (!mine(had)) return { path: rel, wrote: false, provisional: false };
-    // Replacing a provisional file: the temp copy never outlives a failed write, and the file is read again right
-    // before the swap, so a settled report another session saved in between is kept (no lock: what is left is the
-    // moment between that read and the rename).
-    const tmp = `${file}.tmp-${process.pid}`;
-    try {
-      fs.writeFileSync(tmp, body);
-      if (!mine(localText(file) || '')) return { path: rel, wrote: false, provisional: false };
-      fs.renameSync(tmp, file);
-    } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ } }
-    return { path: rel, wrote: true, provisional, replaced: true };
-  }
+  const mine = (text) => text.includes(mark) && text.startsWith(PROVISIONAL);
+  const tmp = path.join(dir, `.NIGHT-${r.start}.tmp-${process.pid}`);
+  // A new file appears whole or not at all: the text is written to a temp file, which is then linked to its name (a
+  // link never replaces a file that is there). So a session saving at the same moment never reads a half-written
+  // report and takes it for another launch's. Where the disk has no hard links, the file is created directly.
+  const create = (file) => {
+    fs.writeFileSync(tmp, body);
+    try { fs.linkSync(tmp, file); } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      try { fs.writeFileSync(file, body, { flag: 'wx' }); } catch (e2) { if (e2.code === 'EEXIST') return false; throw e2; }
+    }
+    return true;
+  };
+  try {
+    for (const name of [`NIGHT-${r.date}.md`, `NIGHT-${r.date}-${hm(r.start).replace(':', '')}.md`]) {
+      const file = path.join(dir, name), rel = path.relative(root, file);
+      for (let tries = 0; tries < 3; tries++) {
+        if (create(file)) return { path: rel, wrote: true, provisional };
+        // The name is taken. A file that is not on this disk is never read (that could wait for ever), and is not
+        // passed over for the next name either: it may be this very night's report.
+        const st = offloadState(file);
+        if (st === 'missing') continue; // it went away in between: write it again
+        if (st === 'offloaded') throw new Error(`${rel} exists but is ${offloadedWords()}: make it available on this disk first, then run registry.mjs night --write`);
+        const had = st === 'local' ? localText(file) : null;
+        if (had === null) throw new Error(`${rel} exists but cannot be read, so it is not known whether it is this night's report: look at the file, then run registry.mjs night --write`);
+        if (!had.includes(mark)) break; // another launch's file: the next name
+        if (!mine(had)) return { path: rel, wrote: false, provisional: false };
+        // Replacing a provisional file: it is read again right before the swap, so a settled report another session
+        // saved in between is kept (no lock: what is left is the moment between that read and the rename).
+        fs.writeFileSync(tmp, body);
+        if (!mine(localText(file) || '')) return { path: rel, wrote: false, provisional: false };
+        fs.renameSync(tmp, file);
+        return { path: rel, wrote: true, provisional, replaced: true };
+      }
+    }
+  } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort: the temp copy never outlives a save */ } }
   throw new Error(`reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);
 }
 
