@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { NeedsHuman, Refusal } from './defs.mjs';
+import { Busy, NeedsHuman, Refusal } from './defs.mjs';
 import { exists, git, offloadNote, offloadState, offloadedWords, real, sha, sleep } from './helpers.mjs';
 import { classify, statusOf } from './parse.mjs';
 import { putRow, withStatus } from './mint.mjs';
@@ -84,7 +84,12 @@ function placeOf(dir) {
     try { branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']); } catch { /* no commit yet */ }
     try { head = git(dir, ['rev-parse', 'HEAD']); } catch { /* no commit yet */ }
     return { worktree: top, commonDir: common, branch, head, host: os.hostname() };
-  } catch { return null; }
+  } catch (e) {
+    // "Not in git" is git saying so. A git that did not answer in time is not that: the command stops and is run
+    // again (exit 4), or a slow moment would let a hand-in through with no record.
+    if (e?.code === 'ETIMEDOUT' || e?.signal) throw new Busy(`git did not answer in time in ${dir}, so the task's record cannot be used right now. Run it again`);
+    return null;
+  }
 }
 // The project's own checkout (ctx.root is always the main copy). null: not a git project.
 export function projectPlace(ctx) { if (ctx.place === undefined) ctx.place = placeOf(ctx.root); return ctx.place; }
@@ -196,12 +201,14 @@ export function holderRule(ctx, a, t, id, from, to) {
       ctx.next = hint;
       if (from === 'BUILT') return false;
       ctx.next = `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
-      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. A builder first runs: registry.mjs start ${id} (from its worktree), builds, commits, then sets 🔧 BUILT from there`);
+      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. Whoever builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
     }
     if (!samePlace(t.here, open)) {
       const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)}): 🔧 BUILT is set from that worktree, after its last commit`;
+      ctx.next = `from ${whereOf(ctx, open).split(',')[0]}: registry.mjs status ${id} "🔧 BUILT"`;
       if (isNightRun()) stop('not-holder', `${who}. Overnight no exception is made`, 3);
       if (!(a.reason !== undefined && String(a.reason).trim())) stop('not-holder', `${who}. By day --reason "<why>" hands it in from here`);
+      ctx.next = null;
     }
     const head = headIn(open.worktree);
     if (!head) stop('holder-gone', `${id}: the worktree of attempt ${open.n} (${whereOf(ctx, open)}) is gone, so its commit cannot be recorded. A new builder runs registry.mjs start ${id}${isNightRun() ? '' : ' --reason "<why>"'} from a fresh worktree`);
