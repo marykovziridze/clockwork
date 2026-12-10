@@ -1342,7 +1342,8 @@ function rowsOf(root, cfg) {
 //                'notes'    only accepted notes: append, compact, dedupe
 //                'nothing'  no command, or only reads
 // ev: this task's journal lines; row: its status text, undefined when it has no row. Returns { state, line } with state
-// one of done, already, parked, unfinished, never, minted, touched, or skip (nothing to say about it).
+// one of done, already, parked, out (void, or shipped without a pass), unfinished, never, minted, touched, or skip
+// (nothing to say about it).
 function taskState(row, ev, planned = true, readable = true) {
   const writes = ev.filter((e) => !READS.has(e.cmd)), okStatus = writes.filter((e) => e.cmd === 'status' && e.exit === 0);
   const set = okStatus.map((e) => String(e.text || '')), setTo = (cls) => set.some((t) => classify(t) === cls);
@@ -1351,11 +1352,15 @@ function taskState(row, ev, planned = true, readable = true) {
   const tail = writes.slice(writes.lastIndexOf(okStatus.at(-1)) + 1);
   const retried = (e, k) => tail.slice(k + 1).some((x) => x.exit === 0 && x.cmd === e.cmd && (!e.text || !x.text || x.text === e.text));
   const bad = tail.filter((e, k) => e.exit !== 0 && !retried(e, k)).at(-1);
-  // what the night itself wrote on the row: the statuses it set and the notes it added, accepted ones only
-  const said = writes.filter((e) => e.exit === 0 && (e.cmd === 'status' || e.cmd === 'append')).map((e) => String(e.text || '')).join(' · ');
+  // what the night itself wrote on the row last: the last status it set and the notes it added after that (all its
+  // notes when it set none), accepted ones only. An earlier note is overtaken by a later status.
+  const said = [set.at(-1) || '', ...tail.filter((e) => e.exit === 0 && e.cmd === 'append').map((e) => String(e.text || ''))].join(' · ');
+  // PASS in the form the verify-task skill writes it, with its sha: "verifier PASS not reached" is not a pass
+  const passed = /verifier PASS sha [0-9a-f]{7,40}\b/i.test(said) && /look\b.{0,12}\bowed/i.test(said);
   const did = bad ? 'refused' : set.length ? 'moved' : writes.some((e) => e.cmd === 'mint') ? 'minted' : writes.length ? 'notes' : 'nothing';
   const now = !readable ? (set.length ? classify(set.at(-1)) : 'unread') : row === undefined ? 'missing' : classify(row);
   const before = set.length ? 'unknown' : now;
+  const out = now === 'VOID' || now === 'LIVE-UNVERIFIED'; // nothing is left for a night to do on such a row
   const word = now === 'missing' ? 'no row in the task registry' : now === 'unread' ? 'row not read' : `row is ${now}`;
   const shaAt = /\bsha ([0-9a-f]{7,40})\b/i.exec(row || '')?.[1], at = shaAt ? ` at ${shaAt}` : '';
   const verdict = /((?:[\w.~-]+\/)*reports\/[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md)/i.exec(row || '')?.[1];
@@ -1375,9 +1380,12 @@ function taskState(row, ev, planned = true, readable = true) {
     [did === 'minted', 'minted', () => ''],
     // a planned row that was ✅ before the night: its own section, never counted as this night's work
     [planned && before === 'VERIFIED', 'already', () => ''],
-    // The check passed this night and only the user's look is owed: said by the night's OWN status or note. A PASS
-    // that the row carries from an earlier day does not count, and neither does one for a row that is not there.
-    [(did === 'moved' || did === 'notes') && now !== 'missing' && /verifier PASS/i.test(said) && /look\b.{0,12}\bowed/i.test(said), 'done', () => 'passed the check · your look still owed'],
+    // The check passed this night and only the user's look is owed: the row is 🔎 VERIFYING now, and the night's OWN
+    // last status or a note after it says so. A PASS the row carries from an earlier day does not count, and a note
+    // that a later status overtook (a BLOCK, a park) does not either.
+    [(did === 'moved' || did === 'notes') && now === 'VERIFYING' && passed, 'done', () => 'passed the check · your look still owed'],
+    // ✖ VOID or 🚀 LIVE-UNVERIFIED now, on a planned row or by the night's own move: dealt with, not the night's to finish
+    [out && (planned || did === 'moved'), 'out', () => `${word}${did === 'moved' ? ', set this night' : did === 'notes' ? ' · the night only added a note' : ''}`],
     // the night itself parked it: it set ⏸ and the row is ⏸ now. A row parked before the night is not this rule's
     [did === 'moved' && now === 'PARKED' && setTo('PARKED'), 'parked', question],
     // any other status the night set leaves work open
@@ -1396,7 +1404,7 @@ function taskState(row, ev, planned = true, readable = true) {
 // The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
 // read (the plan, the ledger, the task registry, a journal line) becomes a note in the report, not an error.
 //   exists false: no launch on record. Otherwise: start, stop, date, over (the stop time has passed or the window is
-//   gone), settled, lastActivity, planned (IDs, or null), done/already/parked/unfinished/never/minted/touched ([{ id, line }]), flagged, guard,
+//   gone), settled, lastActivity, planned (IDs, or null), done/already/parked/out/unfinished/never/minted/touched ([{ id, line }]), flagged, guard,
 //   denied, notes, text (what `registry.mjs night` prints), brief (the lines a day session's start shows), saved.
 // opts.save: true writes .claude/.state/reports/NIGHT-<date>.md if this night has none; 'over' only once the night is
 // settled. A settled report is never replaced; a provisional one (saved before the night was settled) is replaced by
@@ -1412,17 +1420,17 @@ export function nightReport(root, opts = {}) {
   try { rows = rowsOf(root, cfg); } catch (e) { readable = false; notes.push(`The task registry could not be read (${cut(e.message, 120)}): every state below comes from the journal alone.`); }
   const byId = new Map();
   for (const e of journal.lines) { const id = e.k === 'reg' ? idKey(e.id) : ''; if (!id) continue; if (!byId.has(id)) byId.set(id, []); byId.get(id).push(e); }
-  const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], already: [], parked: [], unfinished: [], never: [], minted: [], touched: [], notes };
+  const r = { exists: true, start: l.start, stop: l.stop, date: ymd(l.start), planned: plan.ids, done: [], already: [], parked: [], out: [], unfinished: [], never: [], minted: [], touched: [], notes };
   const ids = [...(plan.ids || []), ...[...byId.keys()].filter((id) => !(plan.ids || []).includes(id))];
-  const waiting = new Set(); // planned rows that are ⏸ PARKED now, by this night or before it: they wait for the user
+  const waiting = new Set(); // planned rows that are ⏸ PARKED, ✖ VOID or 🚀 LIVE-UNVERIFIED now: not the window's to finish
   r.plannedNoted = [];       // planned rows the night only added a note to
   for (const id of ids) {
     const ev = byId.get(id) || [], inPlan = (plan.ids || []).includes(id);
     const s = taskState(rows.get(id), ev, inPlan, readable);
     if (s.state === 'skip') continue;
-    if (inPlan && s.now === 'PARKED') waiting.add(id);
+    if (inPlan && ['PARKED', 'VOID', 'LIVE-UNVERIFIED'].includes(s.now)) waiting.add(id);
     if (inPlan && s.state === 'touched') r.plannedNoted.push(id);
-    r[s.state].push({ id, line: s.line + (inPlan || s.state === 'minted' || s.state === 'touched' ? '' : `${s.line ? ' · ' : ''}not in the plan's Bucket 1`) });
+    r[s.state].push({ id, line: s.line + (inPlan || s.state === 'minted' || s.state === 'touched' || s.state === 'out' ? '' : `${s.line ? ' · ' : ''}not in the plan's Bucket 1`) });
   }
   r.flagged = flag.lines;
   r.guard = journal.lines.filter((e) => e.k === 'guard');
@@ -1437,7 +1445,7 @@ export function nightReport(root, opts = {}) {
   r.settled = !locked || (l.stop > 0 && now >= l.stop + SAVE_GRACE);
   const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
   // Nothing is left for the night to do: every planned task was closed this night, closed before it began, or is
-  // parked (by this night or before it: a parked task waits for the user, not for the window), and no task the night
+  // parked, void or shipped without a pass (such a task waits for the user, not for the window), and no task the night
   // touched, planned or not, is unfinished.
   const settledIds = new Set([...[...r.done, ...r.already, ...r.parked].map((x) => x.id), ...waiting]);
   const allDone = !!plan.ids?.length && plan.ids.every((id) => settledIds.has(id)) && !r.unfinished.length;
@@ -1461,6 +1469,7 @@ export function nightReport(root, opts = {}) {
   section(`DONE (${r.done.length})`, r.done);
   section(`ALREADY VERIFIED BEFORE THE NIGHT (${r.already.length})`, r.already);
   section(`PARKED — needs your answer (${r.parked.length})`, r.parked);
+  section(`VOID OR SHIPPED WITHOUT A PASS — nothing left for the night (${r.out.length})`, r.out);
   section(`FAILED OR NOT FINISHED (${r.unfinished.length})`, r.unfinished);
   section(`NEVER REACHED (${r.never.length})`, r.never);
   section(`FLAGGED BY THE NIGHT, in its own words (${r.flagged.length})`, r.flagged);
@@ -1471,7 +1480,7 @@ export function nightReport(root, opts = {}) {
   out.push('Done, parked and not finished are read from each task\'s row as it is now and from the night\'s journal; the tool does not count failed checks yet.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
-  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done${r.already.length ? ` (${r.already.length} more verified before it)` : ''} · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)}${r.plannedNoted.length ? ` · ${r.plannedNoted.length} planned only noted (${r.plannedNoted.slice(0, 8).join(', ')})` : ''} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
+  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}): ${r.done.length} done${r.already.length ? ` (${r.already.length} more verified before it)` : ''} · ${r.parked.length} parked${idsOf(r.parked)} · ${r.unfinished.length} failed or not finished${idsOf(r.unfinished)} · ${r.never.length} never reached${idsOf(r.never)}${r.out.length ? ` · ${r.out.length} void or shipped without a pass${idsOf(r.out)}` : ''}${r.plannedNoted.length ? ` · ${r.plannedNoted.length} planned only noted${idsOf(r.plannedNoted.map((id) => ({ id })))}` : ''} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
     ...notes.slice(0, 2), ...r.parked.slice(0, 8).map((x) => `PARKED ${x.id}: ${x.line}`)];
   r.saved = null;
   if (opts.save === true || (opts.save === 'over' && r.settled)) { try { r.saved = saveNight(root, r); } catch (e) { r.saveError = e.message; } }
