@@ -108,7 +108,8 @@ test('a task by matrix: planned × the row\'s status now × what the night did: 
 });
 
 test('the status the night last set, the last accepted command, and every refused command counted, cleared by nothing', () => {
-  const { root } = project({ rows: { 'T-1': STATUS.VERIFIED, 'T-2': STATUS.BUILT, 'T-3': STATUS.OPEN, 'T-4': STATUS.OPEN, 'T-5': STATUS.BUILT }, planned: ['T-1', 'T-2', 'T-3', 'T-4'], lines: [
+  const { root } = project({ rows: { 'T-1': STATUS.VERIFIED, 'T-2': STATUS.BUILT, 'T-3': STATUS.OPEN, 'T-4': STATUS.OPEN, 'T-5': STATUS.BUILT, 'T-6': STATUS.OPEN }, planned: ['T-1', 'T-2', 'T-3', 'T-4'], lines: [
+    { id: 'T-6', cmd: 'append', exit: 4, why: 'busy', text: 'a note', last: 'ERR registry lock busy' }, { id: 'T-6', cmd: 'status', exit: 2, why: 'crash', text: '🔧 BUILT', last: 'ERR crash: boom' },
     no('T-1', 'status', '✅ VERIFIED no report'), ok('T-1', 'status', ' ✅ VERIFIED verifier PASS sha abc1234'), ok('T-1', 'append', 'closed, see the report'),
     ok('T-2', 'status', '🔧 BUILT sha abc1234'), no('T-2', 'status', '✅ VERIFIED no report'), ok('T-2', 'append', 'a later note'),
     { id: 'T-3', cmd: 'append', exit: 4, text: 'a note', last: 'ERR registry lock busy' }, ok('T-3', 'append', 'a note'), no('T-3', 'compact'),
@@ -117,15 +118,16 @@ test('the status the night last set, the last accepted command, and every refuse
   const r = nightReport(root), line = (id) => [...r.verified, ...r.built, ...r.open].find((x) => x.id === id).line;
   assert.equal(line('T-1'), 'planned · touched tonight, last accepted: append "closed, see the report" · the night last set VERIFIED · ⚠ 1 refused (last: status exit 1 refused: no report)', 'a refusal is stated even when the same command went through later');
   assert.equal(line('T-2'), 'planned · touched tonight, last accepted: append "a later note" · the night last set BUILT · ⚠ 1 refused (last: status exit 1 refused: no report)');
-  assert.equal(line('T-3'), 'planned · touched tonight, last accepted: append "a note" · ⚠ 2 refused (last: compact exit 1 refused: no report)');
+  assert.equal(line('T-3'), 'planned · touched tonight, last accepted: append "a note" · ⚠ 1 refused, 1 busy (last: compact exit 1 refused: no report)', 'exit 4 is the lock being held, not a refusal');
   assert.equal(line('T-4'), 'planned · touched tonight, nothing accepted · ⚠ 1 refused (last: append exit 1 refused: no report)');
+  assert.equal(line('T-6'), 'not in the plan · touched tonight, nothing accepted · ⚠ 1 busy, 1 crashed (last: status exit 2 crash: boom)');
   assert.equal(line('T-5'), 'not in the plan · minted tonight · touched tonight, last accepted: status "🔧 BUILT sha abc1234"');
-  assert.match(r.brief[0], /tasks by their status now: 1 verified \(T-1\) · 2 built \(T-2, T-5\) · 2 open \(T-3, T-4\) · ⚠ 4 with a refused command \(T-1, T-2, T-3, T-4\) · 0 flagged/);
+  assert.match(r.brief[0], /tasks by their status now: 1 verified \(T-1\) · 2 built \(T-2, T-5\) · 3 open \(T-3, T-4, T-6\) · ⚠ 4 with a refused command \(T-1, T-2, T-3, T-4\) · ⚠ 1 with a crashed command \(T-6\) · 0 flagged/);
 });
 
 test('a long silence before the stop time: one plain fact, the same whatever the tasks are; none when the night worked to its end', () => {
   const closed = ok('T-1', 'status', '✅ VERIFIED verifier PASS sha abc1234');
-  const FACT = /^Last activity \d\d:\d\d, 7 h 50 min before the stop time\. If tasks below are still open, the window may have stopped: look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/;
+  const FACT = /^Last activity \d\d:\d\d, 7 h 50 min before the stop time\. The night's window is gone: its lock is released\. The heartbeat log: \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/;
   // everything planned verified · a planned task still being checked · no row for a planned task · nothing planned at all
   for (const [rows, planned] of [[{ 'T-1': STATUS.VERIFIED }, ['T-1']], [{ 'T-1': STATUS.VERIFIED, 'T-2': STATUS.VERIFYING }, ['T-1', 'T-2']], [{ 'T-1': STATUS.VERIFIED }, ['T-1', 'T-8']], [{ 'T-1': STATUS.VERIFIED }, []]]) {
     const r = nightReport(project({ rows, planned, lines: [closed] }).root);
@@ -189,4 +191,11 @@ test('the handover line copies the report\'s lines and says the file is local; P
   const privacy = fs.readFileSync(path.join(KIT, 'PRIVACY.md'), 'utf8').split('\n').find((l) => l.includes('.claude/.state/'));
   assert.equal(privacy.split('(').length, privacy.split(')').length, 'every ( has its )');
   assert.doesNotMatch(privacy, /readability only\)/);
+});
+
+test('a parked row\'s question keeps its own bold and its leading minus; only the marker, its separator and the wrapper\'s closing mark go', () => {
+  const rows = { 'T-1': '⏸ PARKED — waits for **the client**', 'T-2': '**⏸ PARKED — waits for the client**', 'T-3': '⏸ PARKED -5 °C in the hall: heat it or move?', 'T-4': '⏸ PARKED - is _this_ the right logo_v2_',
+    'T-5': '_⏸ PARKED: waits_', 'T-6': '**⏸ PARKED**', 'T-7': '⏸ waits for **Sam** and *Kim*' };
+  const r = nightReport(project({ rows, planned: Object.keys(rows), lines: Object.keys(rows).map((id) => ok(id, 'append', 'a note')) }).root);
+  assert.deepEqual(r.parked.map((x) => x.question), ['waits for **the client**', 'waits for the client', '-5 °C in the hall: heat it or move?', 'is _this_ the right logo_v2_', 'waits', 'no reason in the row', 'waits for **Sam** and *Kim*']);
 });

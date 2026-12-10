@@ -154,7 +154,7 @@ test('N10 seen hours later: the report states when the last activity was, and wh
   shiftNight(fx, 5 * 3600); // the night ran from 5 hours ago to 4 hours ago, and its window died in the first minute
   const report = fx.reg('night');
   assert.equal(report.code, 0, report.out);
-  assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time\. If tasks below are still open, the window may have stopped: look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
+  assert.match(report.out.split('\n')[1], /^Last activity \d\d:\d\d, (5\d min|1 h 0 min) before the stop time\. The night's window is gone: its lock is released\. The heartbeat log: \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/);
   assert.match(report.out, /BUILT \(1\)\n {2}T-2 /);
 });
 
@@ -174,12 +174,12 @@ test('N16 the window never starts working: the report exists, says so, and lists
   assert.equal(first.tools.length, 0, 'the window made no tool call');
   assert.equal(firstReport.code, 0, firstReport.text);
   assert.equal(firstReport.text, ['Night DATE HH:MM → HH:MM · 3 planned · by status now: 3 never reached',
-    'Launched HH:MM. Nothing was recorded after the launch: the window probably never started working (3 planned tasks). Look at .claude/.state/overnight-DATE.log.',
+    'Launched HH:MM. Nothing was recorded after the launch: no shell command, edit or agent launch, no task command, no refusal (3 planned tasks). Look at .claude/.state/overnight-DATE.log.',
     'The ledger (PM/overnight/OVERNIGHT-LEDGER.md) does not exist, so no FLAGGED line of the night can be shown.',
     'NEVER REACHED (3)', '  T-1  planned', '  T-2  planned', '  T-3  planned', FOOT, 'OK night DATE', ''].join('\n'));
   assert.equal(plain(morning.done.facts.report.stdout) + '\n', firstReport.text);
   const ctx = plain(morning.done.facts.sessionStart);
-  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM), tasks by their status now: 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: the window probably never started working (3 planned tasks).'), ctx);
+  assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM), tasks by their status now: 3 never reached (T-1, T-2, T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nLaunched HH:MM. Nothing was recorded after the launch: no shell command, edit or agent launch, no task command, no refusal (3 planned tasks).'), ctx);
   assert.ok(fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).some((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f)), 'the day session saved the first night\'s report');
 });
 
