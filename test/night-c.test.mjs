@@ -140,7 +140,7 @@ test('N10 the morning report: with no handover, the next session start names wha
   assert.deepEqual(morning.done.stops.filter((x) => x.blocked), [], 'the saved report does not make the doctor block the day session\'s turn end');
   // the saved report quotes refused commands and may hold absolute paths: it is in the folder the installer git-ignores
   assert.equal(fx.git('check-ignore', `.claude/.state/reports/${saved[0]}`), `.claude/.state/reports/${saved[0]}`);
-  assert.doesNotMatch(fx.git('status', '--porcelain', '--untracked-files=all'), /NIGHT-/, 'git does not see it');
+  assert.doesNotMatch(fx.git('status', '--porcelain', '--untracked-files=all'), /\.state|reports\/NIGHT-/, 'git does not see it');
   assert.equal(fx.reg('check').code, 0);
 });
 
