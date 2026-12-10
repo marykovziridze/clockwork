@@ -9,13 +9,26 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 ## The whole-night test
 
-`test/night-b.test.mjs` and `test/night-c.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
+`test/night-b.test.mjs`, `test/night-c.test.mjs` and `test/night-d.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
 
 ## The night's journal and the morning report
 
 `src/registry/night.mjs` holds all of it: `nightJournal` (one appended line per event, each a single write of under 512 bytes, so parallel hooks need no lock), `nightMark` (the activity marks), `nightReport` and the `night` command. `registry.mjs` journals its own task commands overnight; `guard-bash.mjs`, `guard-edit.mjs` and `night-journal.mjs` (the `PermissionDenied` hook in `overnight-settings.json`) call the two writers through the built `registry.mjs`, and `session-start.mjs` calls `nightReport`. The writers never throw and print nothing: a line or mark that cannot be written must not change a guard's answer, and `node dev/guard-corpus.mjs` must stay identical. `test/night-report.test.mjs` covers the module and the hooks; the whole nights check the report text.
 
-Two limits to keep in mind. For now the report sorts by each task's status in the morning and adds only facts the journal holds (`taskEntry` in `night.mjs`): it does not work out what was done tonight, because the tool keeps no record per task yet; the exact story of each task arrives with the per-task records, and that function is the place to change then. And a refusal by a `permissions.deny` rule is journalled only if Claude Code fires `PermissionDenied` for it, which is not known (the event is documented for auto mode's denials).
+Two limits to keep in mind. The report sorts by each task's status in the morning and adds only facts: what the journal holds (`taskEntry` in `night.mjs`) and what the task's record holds about its attempts (`recordFacts`). It does not work out which check passed or failed, because checks are not counted yet; those two functions are the place to change then. Nothing is ever read out of a row's or a note's free text. And a refusal by a `permissions.deny` rule is journalled only if Claude Code fires `PermissionDenied` for it, which is not known (the event is documented for auto mode's denials).
+
+## The task records
+
+`src/registry/attempts.mjs` holds the record per task (`.claude/.state/tasks/T-<n>.json`: read, write, the upgrade pass and its stamp, who may write) and `src/registry/start.mjs` holds `start`, the takeover, parking, `reopen` and the lines `show` adds. The rules, each stated once as a table in a comment and tested as a matrix in `test/task-attempts.test.mjs`:
+
+- **`start`** (the table at `cmdStart`), **the takeover** (`retryDecision`: whose machine, started by night or by day, the worktree fresh, quiet or gone, the night's takeover free or used) and **who may write** (`holderRule`). `show` prints the takeover decision as `retry:` from the same function `start` acts on.
+- **State is structured, never text.** A decision reads the record, git and the night's marks. A row's text is read back once only: its status word, on the day its record is made (`newRecord`).
+- **Two files, one change** (`commitTask`): the record is written first with `pending` (the row text it is about to write), then the row, then `pending` is cleared; the next command on that task finishes a change a crash left half done. `CLOCKWORK_REGISTRY_FAULT=task-after-state` or `task-after-row` stops a change at that point, for the tests.
+- **The upgrade.** The first task command in a project writes a record for every task row and then `.claude/.state/tasks/.upgraded`. Only in that pass is a row that is already built `legacy`; a record made later starts from the row with nothing legacy, so deleting a parked task's record does not un-park it.
+- **Quiet time** (`quietOf`) is the latest of the worktree's activity mark, git's own files in it, the night's wake-up time and the attempt's start. A test moves time by setting those back; the shipped code fakes no clock.
+- Not built yet: counting checks (`verdict`), the fence that keeps a replaced attempt's own commits from being verified (`left.own` is recorded for it), and the freeze of every command on a parked task (today `start` is refused; a plain `status` still moves the row).
+
+A refusal with a reason word carries it in `--json` as `error.reason`, and overnight in the journal line's `why`.
 
 ## The built files
 
