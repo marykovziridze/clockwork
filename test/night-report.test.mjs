@@ -20,7 +20,7 @@ after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const ENV = { ...process.env };
 for (const k of Object.keys(ENV)) if (/^(CLOCKWORK_|CLAUDE_|CLAUDECODE$|OVERNIGHT$|GIT_)/.test(k)) delete ENV[k];
 const now = () => Math.floor(Date.now() / 1000);
-const FOOT = 'Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.';
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
 const ids = (list) => list.map((x) => x.id);
 const p2 = (n) => String(n).padStart(2, '0');
 const hm = (s) => { const d = new Date(s * 1000); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
@@ -134,7 +134,7 @@ test('activity marks: `tick` for any call, one mark per checkout; a night long o
   const wt = path.join(root, '.claude', 'worktrees', 'agent-1');
   fs.mkdirSync(path.join(wt, 'src'), { recursive: true }); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: elsewhere\n');
   assert.equal(nightMark(root, path.join(wt, 'src')), true);
-  const mark = state(root, 'night', 'activity', crypto.createHash('sha256').update(fs.realpathSync(wt)).digest('hex').slice(0, 16));
+  const mark = state(root, 'night', 'activity', crypto.createHash('sha256').update(['darwin', 'win32'].includes(process.platform) ? fs.realpathSync(wt).toLowerCase() : fs.realpathSync(wt)).digest('hex').slice(0, 16)); // letter case is ignored where the disk ignores it
   assert.ok(fs.existsSync(mark)); assert.ok(fs.existsSync(state(root, 'night', 'tick')));
   const old = new Date(Date.now() - 3600e3); fs.utimesSync(mark, old, old);
   assert.equal(nightMark(root, wt), true);

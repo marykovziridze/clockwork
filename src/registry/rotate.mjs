@@ -6,6 +6,7 @@ import { chars, exists, keyOf, offloadNote, offloadState, sha, today } from './h
 import { archiveOf, regPath } from './config.mjs';
 import { cellsOf, classify, isPointer, isStub, isVoidDuplicate, parse, readReg, statusOf } from './parse.mjs';
 import { heartbeat, locked, writeChecked } from './storage.mjs';
+import { readTask, taskKeys } from './attempts.mjs';
 import { doBackup, registryFiles } from './dedupe.mjs';
 
 export function cmdBackup(ctx, a) { return locked(ctx, () => path.relative(ctx.root, doBackup(ctx, a.reason))); }
@@ -146,6 +147,9 @@ export function cmdCheck(ctx) {
     }
     const dir = path.join(ctx.root, ctx.cfg.registryDir);
     if (exists(dir)) for (const n of fs.readdirSync(dir)) if (/ \d+\.md$/.test(n) && REGISTRIES.includes(n.replace(/ \d+\.md$/, '.md'))) warns.push(`${ctx.cfg.registryDir}/${n} looks like an iCloud conflict copy; compare and remove it by hand`);
+    // Task records: one that cannot be used is an error (the commands on that task refuse until it is put right);
+    // a record whose row is archived or gone is fine, rotate and compact never touch the records.
+    for (const key of taskKeys(ctx)) { try { readTask(ctx, key); } catch (e) { errors.push(e.message); } }
     for (const w of warns) say(`WARN: ${w}`);
     for (const e of errors) say(`ERROR: ${e}`);
     for (const f of skipped) say(offloadNote(regPath(ctx, f)));
