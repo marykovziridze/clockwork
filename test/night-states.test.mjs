@@ -30,7 +30,7 @@ function project({ rows = {}, planned = [], lines = [] } = {}) {
   return { root, start };
 }
 const STATUS = { OPEN: '⬜ OPEN', BUILT: '🔧 BUILT sha abc1234', VERIFYING: "🔎 VERIFYING · verifier PASS sha 0000000 · the user's look owed", VERIFIED: '✅ VERIFIED verifier PASS sha abc1234',
-  PARKED: '⏸ PARKED waits for the client', VOID: '✖ VOID dropped by the client', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED shipped on the user\'s say-so' };
+  PARKED: '**⏸ PARKED** — waits for the client', NOSTATUS: 'in progress, see the notes', VOID: '✖ VOID dropped by the client', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED shipped on the user\'s say-so' };
 const ok = (id, cmd, text) => ({ id, cmd, exit: 0, text, last: `OK ${id}` });
 const no = (id, cmd, text) => ({ id, cmd, exit: 1, text, last: 'ERR refused: no report' });
 // What the night did to a task, as journal lines.
@@ -44,7 +44,7 @@ const DID = {
 };
 // The section each combination lands in, by the row's status NOW, whatever the night did. Columns: none, read, write,
 // refused, retried, mint. V verified · C verifying · B built · O open · P parked · X void or live-unverified ·
-// ? row missing · N never reached · - not listed.
+// S no known status · ? row missing · N never reached · - not listed.
 const EXPECTED = {
   'planned OPEN':              'N O O O O O',
   'planned BUILT':             'N B B B B B',
@@ -53,6 +53,7 @@ const EXPECTED = {
   'planned PARKED':            'N P P P P P',
   'planned VOID':              'N X X X X X',
   'planned LIVE-UNVERIFIED':   'N X X X X X',
+  'planned NOSTATUS':          'N S S S S S', // a row with no status marker: its own section
   'planned missing':           'N ? ? ? ? ?',
   'unplanned OPEN':            '- - O O O O',
   'unplanned BUILT':           '- - B B B B',
@@ -61,14 +62,15 @@ const EXPECTED = {
   'unplanned PARKED':          '- - P P P P',
   'unplanned VOID':            '- - X X X X',
   'unplanned LIVE-UNVERIFIED': '- - X X X X',
+  'unplanned NOSTATUS':        '- - S S S S',
   'unplanned missing':         '- - ? ? ? ?',
 };
-const SECTION = { V: 'verified', C: 'verifying', B: 'built', O: 'open', P: 'parked', X: 'out', '?': 'unknown', N: 'never' };
+const SECTION = { V: 'verified', C: 'verifying', B: 'built', O: 'open', P: 'parked', X: 'out', S: 'nostatus', '?': 'unknown', N: 'never' };
 // The tags after "planned" or "not in the plan", per column (a missing row adds its own, a parked row its question).
 const TAGS = {
   none: '', read: '', write: ' · touched tonight, last accepted: append "a note"',
-  refused: ' · touched tonight, last accepted: append "a note" · ⚠ refused: exit 1 refused: no report',
-  retried: ' · touched tonight, last accepted: append "a note"',
+  refused: ' · touched tonight, last accepted: append "a note" · ⚠ 1 refused (last: status exit 1 refused: no report)',
+  retried: ' · touched tonight, last accepted: append "a note" · ⚠ 1 refused (last: append exit 1 refused: no report)', // counted, not judged
   mint: ' · minted tonight · touched tonight, last accepted: mint',
 };
 
@@ -85,61 +87,66 @@ test('a task by matrix: planned × the row\'s status now × what the night did: 
       want.push({ id, cell, did, plan, status, what: `${key}, the night: ${did}` });
     });
   }
-  assert.equal(want.length, 16 * 6);
+  assert.equal(want.length, 18 * 6);
   const r = nightReport(project({ rows, planned, lines }).root);
   const got = new Map();
   for (const s of Object.values(SECTION)) for (const x of r[s]) { assert.ok(!got.has(x.id), `${x.id} is listed twice`); got.set(x.id, { section: s, ...x }); }
   const wrong = want.filter((w) => (got.get(w.id)?.section || '-') !== (SECTION[w.cell] || '-')).map((w) => `${w.what}: expected ${SECTION[w.cell] || 'not listed'}, got ${got.get(w.id)?.section || 'not listed'}`);
   assert.deepEqual(wrong, []);
   for (const w of want.filter((x) => x.cell !== '-')) {
-    const row = w.status === 'missing' ? ' · no row in the task registry' : w.cell === 'N' && w.status !== 'OPEN' ? ` · row is ${w.status}` : '';
+    const row = w.status === 'missing' ? ' · no row in the task registry' : w.cell === 'N' && w.status === 'NOSTATUS' ? ' · the row has no known status' : w.cell === 'N' && w.status !== 'OPEN' ? ` · row is ${w.status}` : '';
     const refusedAt = TAGS[w.did].indexOf(' · ⚠'), facts = refusedAt < 0 ? TAGS[w.did] + row : TAGS[w.did].slice(0, refusedAt) + row + TAGS[w.did].slice(refusedAt);
     const question = w.cell === 'P' ? ' — waits for the client' : '';
     assert.equal(got.get(w.id).line, `${w.plan === 'planned' ? 'planned' : 'not in the plan'}${facts}${question}`, w.what);
-    assert.deepEqual([got.get(w.id).refused, got.get(w.id).touched], [w.did === 'refused', !['none', 'read'].includes(w.did)], w.what);
+    assert.deepEqual([got.get(w.id).refused, got.get(w.id).touched], [['refused', 'retried'].includes(w.did), !['none', 'read'].includes(w.did)], w.what);
   }
   // nothing is inferred from note text: a row that carries "verifier PASS … look owed" is listed as VERIFYING, no more
   assert.doesNotMatch(r.text, /\bdone\b|passed the check|before the night|look still owed/i);
   assert.match(r.text, /VERIFYING — being checked or waiting for your look \(9\)\n/);
+  assert.match(r.text, /ROW HAS NO KNOWN STATUS \(9\)\n {2}T-\d+ {2}planned\n/);
+  assert.doesNotMatch(r.text, /row is (none|other)|\*\*/, 'no class name of the code and no bold marker in the text');
 });
 
-test('the status the night last set, the last accepted command, and a refusal that a later accepted command of the same name clears', () => {
+test('the status the night last set, the last accepted command, and every refused command counted, cleared by nothing', () => {
   const { root } = project({ rows: { 'T-1': STATUS.VERIFIED, 'T-2': STATUS.BUILT, 'T-3': STATUS.OPEN, 'T-4': STATUS.OPEN, 'T-5': STATUS.BUILT }, planned: ['T-1', 'T-2', 'T-3', 'T-4'], lines: [
     no('T-1', 'status', '✅ VERIFIED no report'), ok('T-1', 'status', ' ✅ VERIFIED verifier PASS sha abc1234'), ok('T-1', 'append', 'closed, see the report'),
     ok('T-2', 'status', '🔧 BUILT sha abc1234'), no('T-2', 'status', '✅ VERIFIED no report'), ok('T-2', 'append', 'a later note'),
-    { id: 'T-3', cmd: 'append', exit: 4, text: 'a note', last: 'ERR registry lock busy' }, ok('T-3', 'append', 'a note'),
+    { id: 'T-3', cmd: 'append', exit: 4, text: 'a note', last: 'ERR registry lock busy' }, ok('T-3', 'append', 'a note'), no('T-3', 'compact'),
     no('T-4', 'append', 'too long'),
     ok('T-5', 'mint'), ok('T-5', 'status', '🔧 BUILT sha abc1234')] });
   const r = nightReport(root), line = (id) => [...r.verified, ...r.built, ...r.open].find((x) => x.id === id).line;
-  assert.equal(line('T-1'), 'planned · touched tonight, last accepted: append "closed, see the report" · the night last set VERIFIED');
-  assert.equal(line('T-2'), 'planned · touched tonight, last accepted: append "a later note" · the night last set BUILT · ⚠ refused: exit 1 refused: no report', 'a note after it does not clear a refused status');
-  assert.equal(line('T-3'), 'planned · touched tonight, last accepted: append "a note"', 'busy, then accepted');
-  assert.equal(line('T-4'), 'planned · touched tonight, nothing accepted · ⚠ refused: exit 1 refused: no report');
+  assert.equal(line('T-1'), 'planned · touched tonight, last accepted: append "closed, see the report" · the night last set VERIFIED · ⚠ 1 refused (last: status exit 1 refused: no report)', 'a refusal is stated even when the same command went through later');
+  assert.equal(line('T-2'), 'planned · touched tonight, last accepted: append "a later note" · the night last set BUILT · ⚠ 1 refused (last: status exit 1 refused: no report)');
+  assert.equal(line('T-3'), 'planned · touched tonight, last accepted: append "a note" · ⚠ 2 refused (last: compact exit 1 refused: no report)');
+  assert.equal(line('T-4'), 'planned · touched tonight, nothing accepted · ⚠ 1 refused (last: append exit 1 refused: no report)');
   assert.equal(line('T-5'), 'not in the plan · minted tonight · touched tonight, last accepted: status "🔧 BUILT sha abc1234"');
-  assert.match(r.brief[0], /tasks by their status now: 1 verified \(T-1\) · 2 built \(T-2, T-5\) · 2 open \(T-3, T-4\) · ⚠ 2 with a refused command \(T-2, T-4\) · 0 flagged/);
+  assert.match(r.brief[0], /tasks by their status now: 1 verified \(T-1\) · 2 built \(T-2, T-5\) · 2 open \(T-3, T-4\) · ⚠ 4 with a refused command \(T-1, T-2, T-3, T-4\) · 0 flagged/);
 });
 
-test('the "window probably stopped" warning: not when nothing is left to do; yes for an open planned task, a touched task left open, or a refusal', () => {
+test('a long silence before the stop time: one plain fact, the same whatever the tasks are; none when the night worked to its end', () => {
   const closed = ok('T-1', 'status', '✅ VERIFIED verifier PASS sha abc1234');
-  const waits = { 'T-1': STATUS.VERIFIED, 'T-2': STATUS.PARKED, 'T-3': STATUS.VOID, 'T-4': STATUS['LIVE-UNVERIFIED'], 'T-5': STATUS.VERIFIED };
-  const quiet = (rows, planned, lines) => nightReport(project({ rows, planned, lines }).root).notes.filter((x) => /the window probably stopped/.test(x)).length;
-  // every planned task is verified, parked, void or live-unverified now (one of them never touched, one only noted)
-  assert.equal(quiet(waits, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5'], [closed, ok('T-2', 'append', 'a note')]), 0);
-  // a note on a task outside the plan that is closed does not change that
-  assert.equal(quiet({ ...waits, 'T-9': STATUS.VERIFIED }, ['T-1', 'T-2'], [closed, ok('T-9', 'append', 'a note')]), 0);
-  // one planned task still open, built or being checked
-  for (const s of ['OPEN', 'BUILT', 'VERIFYING']) assert.equal(quiet({ ...waits, 'T-6': STATUS[s] }, ['T-1', 'T-6'], [closed]), 1, s);
-  // a task outside the plan that the night wrote to and left open, built or being checked
-  for (const s of ['OPEN', 'BUILT', 'VERIFYING']) assert.equal(quiet({ ...waits, 'T-9': STATUS[s] }, ['T-1'], [closed, ok('T-9', 'append', 'a note')]), 1, s);
-  // a refused command standing on a closed task
-  assert.equal(quiet(waits, ['T-1'], [closed, no('T-5', 'status', '⬜ OPEN again')]), 1);
-  // a planned task with no row
-  assert.equal(quiet(waits, ['T-1', 'T-8'], [closed]), 1);
-  // the brief lists IDs with an ellipsis past eight
+  const FACT = /^Last activity \d\d:\d\d, 7 h 50 min before the stop time\. If tasks below are still open, the window may have stopped: look at \.claude\/\.state\/overnight-\d{4}-\d\d-\d\d\.log\.$/;
+  // everything planned verified · a planned task still being checked · no row for a planned task · nothing planned at all
+  for (const [rows, planned] of [[{ 'T-1': STATUS.VERIFIED }, ['T-1']], [{ 'T-1': STATUS.VERIFIED, 'T-2': STATUS.VERIFYING }, ['T-1', 'T-2']], [{ 'T-1': STATUS.VERIFIED }, ['T-1', 'T-8']], [{ 'T-1': STATUS.VERIFIED }, []]]) {
+    const r = nightReport(project({ rows, planned, lines: [closed] }).root);
+    assert.match(r.notes[0], FACT, JSON.stringify(planned)); assert.doesNotMatch(r.text, /probably stopped/);
+  }
+  // the registry or the plan cannot be read: the same fact, no verdict drawn from what is missing
+  const { root } = project({ rows: { 'T-1': STATUS.VERIFIED }, planned: ['T-1'], lines: [closed] });
+  fs.rmSync(path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md'));
+  assert.equal(nightReport(root).notes.filter((x) => FACT.test(x)).length, 1);
+  fs.rmSync(path.join(root, '.claude', 'TASKS.md')); fs.mkdirSync(path.join(root, '.claude', 'TASKS.md'));
+  assert.equal(nightReport(root).notes.filter((x) => FACT.test(x)).length, 1);
+  // a night whose last activity is within 30 minutes of its stop time says nothing of the kind
+  const late = project({ rows: { 'T-1': STATUS.OPEN }, planned: ['T-1'] });
+  fs.appendFileSync(state(late.root, 'night', `${late.start}.jsonl`), JSON.stringify({ t: late.start + 8 * 3600 - 600, k: 'reg', ...ok('T-1', 'append', 'a note') }) + '\n');
+  assert.deepEqual(nightReport(late.root).notes, []);
+  // the brief lists IDs with an ellipsis past eight, and the parked question has no bold marker left
   const many = Object.fromEntries(Array.from({ length: 10 }, (_, k) => [`T-${k + 10}`, STATUS.PARKED]));
   const r = nightReport(project({ rows: many, planned: Object.keys(many), lines: Object.keys(many).map((id) => ok(id, 'append', 'a note')) }).root);
   assert.match(r.brief[0], /tasks by their status now: 10 parked \(T-10, T-11, T-12, T-13, T-14, T-15, T-16, T-17, …\) · 0 flagged/);
-  assert.equal(r.brief.filter((l) => l.startsWith('PARKED ')).length, 8); assert.equal(r.brief[1], 'PARKED T-10: waits for the client');
+  assert.equal(r.brief.filter((l) => l.startsWith('PARKED ')).length, 8); assert.equal(r.brief[2], 'PARKED T-10: waits for the client');
+  assert.equal(r.parked[0].line, 'planned · touched tonight, last accepted: append "a note" — waits for the client');
 });
 
 test('the registry cannot be read: every listed task says so, and never reached is still known from the journal', () => {
