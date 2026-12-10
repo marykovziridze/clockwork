@@ -69,7 +69,7 @@ const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.
 Write-list (the ONLY files you may create or edit): ${s.files.join(', ')}. A needed file outside it: stop and put the reason in "blocked".
 Checks to run and report with their real output: ${s.check || 'the build, lint and test commands in .claude/clockwork.json'}.
-First, from your worktree: node .claude/tools/registry.mjs start ${s.id}. If that or any later registry.mjs command answers ERR, stop and put its last line in "blocked".
+First, from your worktree, before your first commit: node .claude/tools/registry.mjs start ${s.id}. A registry.mjs command that exits 4 ("busy": another builder holds the lock) is not a refusal: wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and put its last line in "blocked".
 Commit by explicit path. After your last commit set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
 Return your branch, the sha you committed, every file you changed (git diff --name-only ${A.base}..HEAD) and what you did not check.`,
   { label: `build-${s.id}`, phase: 'Build', agentType: 'builder', isolation: 'worktree', schema: RESULT })))

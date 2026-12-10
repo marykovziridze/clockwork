@@ -15,11 +15,11 @@ Tool-neutral, client-safe project rules. Claude-only notes: CLAUDE.md. Unfilled 
 2. Before building X, check it doesn't exist: search main, every peer's branch (`git branch -a`), the registries.
 3. Code-editing sessions work in their own git worktree, never in the main checkout.
 4. Mint the task with closure criterion and deploy class: `node .claude/tools/registry.mjs mint T --title "…" --cells "closes when …|preview|<source ID>"` → `OK T-<n>`. Never take a number from branch names or chat.
-5. In your worktree: `git switch -c t<n>-<slug>`. Mint first; the tool refuses an ID whose branch already exists.
+5. In your worktree: `git switch -c t<n>-<slug>` (mint first), then `registry.mjs start T-<n>`.
 6. Before your first edit: `node .claude/tools/registry.mjs claim --session <name> --files "a,b"` (refuses files a peer holds; a later claim adds), then send the CLAIM message below to every live peer.
 7. Progress and evidence go in the row only via `registry.mjs append` / `status`.
 8. Build. Commit by explicit path as soon as a piece works. Run build, lint and test.
-9. Set `🔧 BUILT`. A fresh verifier (never the builder) checks the traced user path → `✅ VERIFIED` + one evidence line, or back to 8.
+9. Set `🔧 BUILT` there. A fresh verifier (never the builder) checks the traced user path → `✅ VERIFIED` + one evidence line, or back to 8.
 10. Ship by deploy class: preview first; production or merge to main only with the user's go in this session.
 11. Verified client-facing work gets an APPROVAL-QUEUE row in the same session.
 12. Ending with work in flight: write the handover (`handover` skill), then tell peers your claim is released.

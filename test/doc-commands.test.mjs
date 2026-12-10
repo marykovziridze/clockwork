@@ -98,10 +98,13 @@ test('in a git project every documented status/append command is accepted from t
   }
 });
 
-test('AGENTS.md and solo/AGENTS.md say "Set 🔧 BUILT" and no more: the tool then names the step that is missing, and the hand-in goes through after it', () => {
+test('AGENTS.md and solo/AGENTS.md name start before the first commit and BUILT from the same place, under their byte limit; a session that skips start is told the command', () => {
   for (const f of ['templates/AGENTS.md', 'templates/solo/AGENTS.md']) {
-    const text = fs.readFileSync(path.join(KIT, f), 'utf8');
-    assert.match(text, /^9\. Set `🔧 BUILT`\./m, f); assert.doesNotMatch(text, /registry\.mjs start/, `${f} has no room for it: the tool teaches the step`);
+    const text = fs.readFileSync(path.join(KIT, f), 'utf8'), step = (n) => text.split('\n').find((l) => l.startsWith(`${n}. `));
+    assert.match(step(5), /`git switch -c t<n>-<slug>` \(mint first\), then `registry\.mjs start T-<n>`\.$/, f);
+    assert.match(step(8), /^8\. Build\. Commit by explicit path/, `${f}: start (step 5) comes before the first commit (step 8)`);
+    assert.match(step(9), /^9\. Set `🔧 BUILT` there\./, f);
+    assert.ok(Buffer.byteLength(text) < 7000, `${f} is ${Buffer.byteLength(text)} bytes`);
   }
   for (const from of ['wt', 'root']) { // a builder in its worktree; a solo session working in the main checkout by day
     const g = gitFixture(), refused = tool(g[from], ['status', 'T-1', '🔧 BUILT']);
@@ -109,6 +112,22 @@ test('AGENTS.md and solo/AGENTS.md say "Set 🔧 BUILT" and no more: the tool th
     assert.equal(tool(g[from], ['start', 'T-1']).code, 0);
     assert.equal(tool(g[from], ['status', 'T-1', '🔧 BUILT']).code, 0); assert.match(g.row(), /\| 🔧 BUILT \|$/);
   }
+});
+
+test('builders are told that a busy lock is not a refusal: exit 4 is run again, up to 3 times; only exit 1 or 3 stops them', () => {
+  for (const f of ['templates/claude/agents/builder.md', 'templates/claude/workflows/build-slices.js']) {
+    const text = fs.readFileSync(path.join(KIT, f), 'utf8');
+    assert.match(text, /exits 4 \("busy": .*\)[^.]*: wait a few seconds and run it again, up to 3 times\. One that exits 1 or 3: stop and/, f);
+    assert.match(text, /before your first commit/, f);
+    assert.doesNotMatch(text, /answers `?ERR`?[:,]? ?stop|command answers ERR, stop/, `${f} no longer says to stop on any ERR`);
+  }
+  // exit 4 is what the tool answers when the lock is held
+  const g = gitFixture(), lock = path.join(g.root, '.claude', '.state', 'locks', 'registry.lock');
+  fs.mkdirSync(lock, { recursive: true }); fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'held-by-the-test', cmd: 'test', since: new Date().toISOString() }));
+  const busy = tool(g.wt, ['start', 'T-1'], { CLOCKWORK_LOCK_TIMEOUT_MS: '300' });
+  assert.equal(busy.code, 4, busy.out); assert.match(busy.last, /^ERR registry lock busy/);
+  fs.rmSync(lock, { recursive: true });
+  assert.equal(tool(g.wt, ['start', 'T-1']).code, 0, 'the same command, run again');
 });
 
 test('intake.mjs and the onboarding workflow mint rows with a status from their source: no task status makes the mint drop a row it took before, and none lands as built', () => {
