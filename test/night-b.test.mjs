@@ -79,7 +79,7 @@ test('N1 a normal night: the hooks ran as wired (guards before every call, launc
 
 const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
 // a task the night closed, as the report lists it
-const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"`;
+const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…" · attempt 1: handed in SHA`;
 
 test('N1 a normal night: the launch is on record, every task command is in the journal, each builder\'s worktree has its mark', opts, async () => {
   const { fx, night } = await normal();
@@ -89,10 +89,16 @@ test('N1 a normal night: the launch is on record, every task command is in the j
   assert.ok(launch.startEpoch <= night.transcript[0].at / 1000 && launch.stopEpoch - launch.startEpoch > 3500);
   assert.ok(fs.existsSync(path.join(fx.project, '.claude/hooks/night-journal.mjs')), 'the installer copied the journal hook');
   const journal = journalOf(fx);
-  assert.deepEqual(journal.map((l) => [l.k, l.id, l.cmd, l.exit, (l.text || '').split(' ').slice(0, 2).join(' ')]), TASKS.flatMap((t) => [['reg', t.id, 'status', 0, '🔧 BUILT'], ['reg', t.id, 'status', 0, '✅ VERIFIED']]));
+  assert.deepEqual(journal.map((l) => [l.k, l.id, l.cmd, l.exit, (l.text || '').split(' ').slice(0, 2).join(' ')]), TASKS.flatMap((t) => [['reg', t.id, 'start', 0, ''], ['reg', t.id, 'status', 0, '🔧 BUILT'], ['reg', t.id, 'status', 0, '✅ VERIFIED']]));
+  // each task's record: one attempt, started this night from the builder's worktree, with the commit it handed in
+  for (const t of TASKS) {
+    const [a, ...more] = JSON.parse(fs.readFileSync(path.join(fx.state, 'tasks', `${t.id}.json`), 'utf8')).attempts;
+    assert.deepEqual([more.length, a.night, a.takeover, a.end, /\.claude\/worktrees\/agent-a[0-9a-f]{16}$/.test(a.worktree)], [0, launch.stopEpoch, false, null, true], t.id);
+    assert.ok(fx.row(t.id).includes(`sha ${a.sha.slice(0, 7)}`), 'the recorded commit is the one the row was closed on');
+  }
   const marks = fs.readdirSync(path.join(fx.state, 'night', 'activity'));
   const worktrees = [...new Set(night.tools.filter((t) => t.tool === 'Write' && /pages\//.test(t.input.file_path)).map((t) => t.cwd))];
-  for (const w of [fx.project, ...worktrees]) assert.ok(marks.includes(crypto.createHash('sha256').update(w).digest('hex').slice(0, 16)), `no activity mark for ${w}`);
+  for (const w of [fx.project, ...worktrees]) assert.ok(marks.includes(crypto.createHash('sha256').update(['darwin', 'win32'].includes(process.platform) ? w.toLowerCase() : w).digest('hex').slice(0, 16)), `no activity mark for ${w}`);
   assert.equal(marks.length, 4, 'the main checkout and three builders');
   assert.ok(fs.statSync(path.join(fx.state, 'night', 'tick')).mtimeMs / 1000 >= launch.startEpoch);
 });
@@ -202,10 +208,12 @@ test('N11 after the stop time a finished check is still recorded, and the ledger
   assert.equal(fx.git('worktree', 'list').split('\n').length, 2, 'no worktree was made for T-3');
 });
 
-test('N11 after the stop time `start` answers exit 3', pending('step 3 (registry.mjs start)'), async () => {
-  const { night } = await stopTime();
+test('N11 after the stop time `start` answers exit 3: the guard lets the command run, and the tool says the night is over', opts, async () => {
+  const { fx, night } = await stopTime();
   assert.equal(night.facts.start.blocked, false);
   assert.equal(night.facts.start.code, 3, night.facts.start.stdout);
+  assert.match(night.facts.start.stdout, /^ERR the night is over \(the stop time has passed\): no attempt starts on T-3\./m);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.state, 'tasks', 'T-3.json'), 'utf8')).attempts, []);
 });
 
 test('N11 the morning report lists T-2 verified, T-1 and T-3 as never reached, and what the guards refused after the stop time', opts, async () => {
@@ -213,10 +221,12 @@ test('N11 the morning report lists T-2 verified, T-1 and T-3 as never reached, a
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
   const lines = report.text.split('\n');
-  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 2 never reached', 'VERIFIED (1)', closed('T-2'), 'NEVER REACHED (2)', '  T-1  planned', '  T-3  planned', 'THE GUARD REFUSED 3 COMMANDS']);
+  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 1 open, 1 never reached', 'VERIFIED (1)', closed('T-2'), 'OPEN (1)',
+    '  T-3  planned · touched tonight, nothing accepted · ⚠ 1 refused (last: start exit 3 the night is over (the stop time has passed): no attempt starts on T-3. Save what you have and repo…)', 'NEVER REACHED (1)', '  T-1  planned']);
+  assert.equal(lines[7], 'THE GUARD REFUSED 3 COMMANDS'); lines.splice(7, 1);
   assert.match(lines[7], /^ {2}HH:MM {2}Agent: builder: build T-3 — .*the overnight stop time has passed/);
   assert.match(lines[8], /^ {2}HH:MM {2}node scripts\/check\.mjs pages\/three\.txt — .*the overnight stop time has passed/);
   assert.match(lines[9], /^ {2}HH:MM {2}Write: PM\/overnight\/notes\.md — the overnight stop time has passed/);
   assert.deepEqual(lines.slice(10), [FOOT, 'OK night DATE', '']);
-  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg').map((l) => [l.id, l.cmd, l.exit]), [['T-2', 'status', 0], ['T-2', 'status', 0]], 'T-2 was built before the stop time and closed after it');
+  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg').map((l) => [l.id, l.cmd, l.exit, l.why || '']), [['T-2', 'start', 0, ''], ['T-2', 'status', 0, ''], ['T-3', 'start', 3, 'night-over'], ['T-2', 'status', 0, '']], 'T-2 was built before the stop time and closed after it');
 });
