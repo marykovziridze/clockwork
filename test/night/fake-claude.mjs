@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contextOf, denyRule, loadSettings, preToolDecision, runHooks, stopDecision, unknownDenyRules } from './hooks.mjs';
 
@@ -151,10 +151,14 @@ export class Session {
         const r = await session.fire(ctx, 'UserPromptSubmit', { prompt: text }, { effort: false });
         return contextOf(r);
       },
+      // `together: true`: the command runs without holding up the fake, so the commands of agents working at the
+      // same time really overlap (by default one command runs at a time, which keeps a script's order exact).
       bash(command, opts = {}) {
+        const text = fs.existsSync(session.envFile) ? `. "${session.envFile}"\n${command}` : command, at = { cwd: ctx.cwd, env: { ...session.baseEnv, ...session.settings.env } };
+        const answer = (code, out, err) => ({ code, stdout: out.trimEnd(), stderr: err.trimEnd(), response: { stdout: out.trimEnd(), stderr: err.trimEnd(), interrupted: false, isImage: false, noOutputExpected: false } });
         return call('Bash', { command, description: opts.description || 'scripted command' }, () => {
-          const r = spawnSync('bash', ['-c', fs.existsSync(session.envFile) ? `. "${session.envFile}"\n${command}` : command], { cwd: ctx.cwd, env: { ...session.baseEnv, ...session.settings.env }, encoding: 'utf8', timeout: opts.timeoutMs || 120000 });
-          return { code: r.status, stdout: (r.stdout || '').trimEnd(), stderr: (r.stderr || '').trimEnd(), response: { stdout: (r.stdout || '').trimEnd(), stderr: (r.stderr || '').trimEnd(), interrupted: false, isImage: false, noOutputExpected: false } };
+          if (!opts.together) { const r = spawnSync('bash', ['-c', text], { ...at, encoding: 'utf8', timeout: opts.timeoutMs || 120000 }); return answer(r.status, r.stdout || '', r.stderr || ''); }
+          return new Promise((done) => { const c = spawn('bash', ['-c', text], at); let out = '', err = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; }); c.on('close', (code) => done(answer(code, out, err))); });
         }, opts);
       },
       read(file) {
