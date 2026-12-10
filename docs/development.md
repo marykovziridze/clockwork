@@ -5,7 +5,7 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 - `node --test --test-timeout=180000 "test/*.test.mjs"`: every offline test (CI gives each file 6 minutes, `--test-timeout=360000`, as its machines are slower).
 - `node dev/check-size.mjs`: no code file over 600 lines (tests 800). Larger files are listed in `dev/size-baseline.txt` and may only shrink.
 - `node dev/build.mjs --check`: `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
-- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,057 inputs, by day and overnight.
+- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,081 inputs, by day and overnight.
 
 ## The whole-night test
 
@@ -19,14 +19,18 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 
 ## The task records
 
-`src/registry/attempts.mjs` holds the record per task (`.claude/.state/tasks/T-<n>.json`: read, write, the upgrade pass and its stamp, who may write) and `src/registry/start.mjs` holds `start`, the takeover, parking, `reopen` and the lines `show` adds. The rules, each stated once as a table in a comment and tested as a matrix in `test/task-attempts.test.mjs`:
+`src/registry/attempts.mjs` holds the record per task (`.claude/.state/tasks/T-<n>.json`: read, write, the upgrade pass and its stamp, who may write) and `src/registry/start.mjs` holds `start`, the takeover, parking, `reopen` and the lines `show` adds. The rules, each stated once as a table in a comment and tested as a matrix in `test/task-attempts.test.mjs` and `test/task-records.test.mjs` (their shared fixture is `test/task-kit.mjs`):
 
 - **`start`** (the table at `cmdStart`), **the takeover** (`retryDecision`: whose machine, started by night or by day, the worktree fresh, quiet or gone, the night's takeover free or used) and **who may write** (`holderRule`). `show` prints the takeover decision as `retry:` from the same function `start` acts on.
 - **State is structured, never text.** A decision reads the record, git and the night's marks. A row's text is read back once only: its status word, on the day its record is made (`newRecord`).
 - **Two files, one change** (`commitTask`): the record is written first with `pending` (the row text it is about to write), then the row, then `pending` is cleared; the next command on that task finishes a change a crash left half done. `CLOCKWORK_REGISTRY_FAULT=task-after-state` or `task-after-row` stops a change at that point, for the tests.
 - **The upgrade.** The first task command in a project writes a record for every task row and then `.claude/.state/tasks/.upgraded`. Only in that pass is a row that is already built `legacy`; a record made later starts from the row with nothing legacy, so deleting a parked task's record does not un-park it.
 - **Quiet time** (`quietOf`) is the latest of the worktree's activity mark, git's own files in it, the night's wake-up time and the attempt's start. A test moves time by setting those back; the shipped code fakes no clock.
-- Not built yet: counting checks (`verdict`), the fence that keeps a replaced attempt's own commits from being verified (`left.own` is recorded for it), and the freeze of every command on a parked task (today `start` is refused; a plain `status` still moves the row).
+- **This machine** is a random id in `.claude/.state/machine-id` (`machineId`), written once per copy of the project; a record that still holds a host name counts as this machine's while its worktree and repository folders exist here (`mine`).
+- **A slow git is never an answer** (`gitTry`): "no" is what git says; a git that ran out of time stops the command with exit 4. The questions about where a command runs and a hand-in's fingerprint are asked before the lock is taken (`prepTask`); inside the lock the hand-in reads HEAD again and uses the prepared fingerprint only if nothing moved. `CLOCKWORK_GIT_TIMEOUT_MS` shortens git's time limit, for the tests.
+- **A parked task** (`needsUser`) takes no `status` except a move to VOID, and no write from the worktree it was parked with; `append`, `show` and `reopen` (by day) work.
+- **A refused row write** inside `commitTask` puts the record back as it was; `pending` is left only by a real crash.
+- Not built yet: counting checks (`verdict`), the fence that keeps a replaced attempt's own commits from being verified (`left.own` is recorded for it), and the freeze of the remaining commands on a parked task (`dedupe` renumbering is refused; `compact` is not).
 
 A refusal with a reason word carries it in `--json` as `error.reason`, and overnight in the journal line's `why`.
 

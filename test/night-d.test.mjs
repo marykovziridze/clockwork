@@ -196,6 +196,7 @@ test('N17 the upgrade: the first task command writes every record and the stamp;
 test('N17 the upgrade: the parked task stays parked through `start` by day too, and the next session start names it; a BUILT row whose record is deleted afterwards is not legacy', opts, async () => {
   const { fx, morning } = await upgrade();
   assert.equal(fx.reg('start', 'T-1').code, 3); assert.equal(fx.reg('start', 'T-1', '--reason', 'I want it').code, 3);
+  assert.equal(fx.reg('status', 'T-1', '⬜ OPEN').code, 3, 'and through a plain status'); assert.match(fx.row('T-1'), /\| ⏸ PARKED waits for the client's logo/);
   const ctx = plain(morning.done.facts.sessionStart);
   assert.ok(ctx.includes('\nPARKED T-1: waits for the client\'s logo · opened DATE\n'), ctx);
   fs.rmSync(path.join(fx.state, 'tasks', 'T-2.json'));
@@ -206,4 +207,4 @@ test('N17 the upgrade: the parked task stays parked through `start` by day too, 
   assert.equal(fx.reg('check').code, 0);
 });
 
-test('N17 the rest: the parked task is refused every status and verdict, and the legacy BUILT row takes a verdict', { skip: 'pending: step 4 (verdict, the full freeze)' }, () => {});
+test('N17 the rest: the parked task is refused every verdict, and the legacy BUILT row takes a verdict', { skip: 'pending: step 4 (verdict, the full freeze)' }, () => {});
