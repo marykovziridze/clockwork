@@ -273,7 +273,8 @@ function claimFacts(root, sessionName, sessionId, lines, warnings) {
 // task it parked is still parked. The report is worked out from what the launcher, the tool and the hooks wrote, so
 // these lines are there even when the night's window died and no handover ran. Once the night is settled (its window
 // is gone, or 30 minutes have passed since the stop time) its report is saved to <registryDir>/reports/NIGHT-<date>.md,
-// if it has no file yet: a saved report is never replaced, so it is not saved while the window may still close tasks.
+// if it has no file yet. A settled report is never replaced; a provisional one (saved by `night --write` while the
+// night still ran) is replaced by the first settled save.
 function nightFacts(root, lines, warnings) {
   if (process.env.OVERNIGHT === '1' || !REG?.nightReport) return;
   try {
