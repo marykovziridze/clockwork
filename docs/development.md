@@ -9,13 +9,13 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 ## The whole-night test
 
-`test/night-b.test.mjs`, `test/night-c.test.mjs` and `test/night-d.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
+`test/night-b.test.mjs` to `test/night-e.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
 
 ## The night's journal and the morning report
 
 `src/registry/night.mjs` holds all of it: `nightJournal` (one appended line per event, each a single write of under 512 bytes, so parallel hooks need no lock), `nightMark` (the activity marks), `nightReport` and the `night` command. `registry.mjs` journals its own task commands overnight; `guard-bash.mjs`, `guard-edit.mjs` and `night-journal.mjs` (the `PermissionDenied` hook in `overnight-settings.json`) call the two writers through the built `registry.mjs`, and `session-start.mjs` calls `nightReport`. The writers never throw and print nothing: a line or mark that cannot be written must not change a guard's answer, and `node dev/guard-corpus.mjs` must stay identical. `test/night-report.test.mjs` covers the module and the hooks; the whole nights check the report text.
 
-Two limits to keep in mind. The report sorts by each task's status in the morning and adds only facts: what the journal holds (`taskEntry` in `night.mjs`) and what the task's record holds about its attempts (`recordFacts`). It does not work out which check passed or failed, because checks are not counted yet; those two functions are the place to change then. Nothing is ever read out of a row's or a note's free text. And a refusal by a `permissions.deny` rule is journalled only if Claude Code fires `PermissionDenied` for it, which is not known (the event is documented for auto mode's denials).
+Two limits to keep in mind. The report sorts by each task's status in the morning and adds only facts: what the journal holds (`taskEntry` in `night.mjs`) and what the task's record holds about its attempts and the checks `verdict` recorded that night (`recordFacts`). Nothing is ever read out of a row's or a note's free text. And a refusal by a `permissions.deny` rule is journalled only if Claude Code fires `PermissionDenied` for it, which is not known (the event is documented for auto mode's denials).
 
 ## The task records
 
@@ -34,7 +34,19 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **The fence** skips the branch test for a detached HEAD.
 - **Exit 4 means nothing was written.** `mint` and `reopen` ask git before the lock (`prepTask`), as `status` and `start` do, so a slow git cannot stop them after the row or the record changed.
 - **A refused row write** inside `commitTask` puts the record back as it was; `pending` is left only by a real crash.
-- Not built yet: counting checks (`verdict`), the fence that keeps a replaced attempt's own commits from being verified (`left.own` is recorded for it), and the freeze of the remaining commands on a parked task (`dedupe` renumbering is refused; `compact` is not).
+
+## Checks: `verdict`
+
+`src/registry/verdict.mjs` holds the report reader and the command; the counting helpers (`checkCounts`, `blockedHit`) and the two rules that lean on them (a failed change is refused a second hand-in; `✅ VERIFIED` by status needs a PASS on record) are in `attempts.mjs`. What must hold on every route is listed at the top of `verdict.mjs`, and `test/task-verdict-routes.test.mjs` walks the routes and checks it after every command (about a minute). `test/task-verdict.test.mjs` covers the cases one by one.
+
+- **The tool reads the report itself** (`readReport`): strict to close, tolerant to fail. The worst of several lines or files wins.
+- **Which commit** (`belongs`): the hand-in, a commit that holds it, one recognised before (`landed`), or its rebased copy (every patch-id of the hand-in among `<the attempt's base>..<the report's commit>`). Else `stale-sha`, and nothing is counted.
+- **Counting** (`checkCounts`): failed = the different builder commits with a BLOCK after `floor`, keyed by `change` (the hand-in's fingerprint against the main checkout's HEAD, the same after a rebase onto a moved main), else by sha. Not measured = the different PARTIAL reports (path and content hash) on the commit on record. `reopen` sets `floor`; `blockedHit` ignores it, so a commit that failed stays refused.
+- **Parking** is a `verdict` that reaches `tasks.failLimit` or `tasks.partialLimit`: exit 0, `parked: true`, the question in the row and in `needsUser`. The attempt ends `stopped`, so its worktree is write-fenced until the user's `reopen`.
+- **The commit fence** (`fencedBy`): a report on a commit that holds a replaced or stopped attempt's own commits (`left.own`) is refused. `reopen` lifts it with the write fence (`fenceOff`).
+- **Every git question is asked before the first write**, the slow ones (the fence, the rebase check) before the lock as well (`memo`), so a refusal and an exit 4 leave the row and the record as they were.
+- **Rows the tool has no attempt for** (a legacy record; a built row whose record is gone) take a verdict as before the records: judged on the report's own commit, with no "which commit" question. Not a git project: no record, the row moves by what the report says.
+- Not built yet: the guards refusing `verdict` and `reopen` from a subagent by name (a builder's `verdict` is already refused as a command that names a verdict file), and the protected state paths.
 
 A refusal with a reason word carries it in `--json` as `error.reason`, and overnight in the journal line's `why`.
 
