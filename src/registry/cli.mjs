@@ -25,7 +25,11 @@
 //        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
 //        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
 //        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
-//   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only
+//   … verdict T-12 <report> [<report> …] [--look-owed]   reads the verifier's report(s) on one commit and moves the row:
+//        PASS closes it (✅; --look-owed: stays 🔎 until the user's look), BLOCK sends it back to ⬜ and counts a failed
+//        check, PARTIAL sets 🔧 and counts "not measured"; the worst of several wins. At tasks.failLimit failed commits
+//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked").
+//   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
 //   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
@@ -49,6 +53,7 @@ import { cmdCompact } from './compact.mjs';
 import { cmdMoves } from './moves.mjs';
 import { cmdAppend, cmdStatus } from './status.mjs';
 import { cmdReopen, cmdStart } from './start.mjs';
+import { cmdVerdict } from './verdict.mjs';
 import { cmdDedupe } from './dedupe.mjs';
 import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
 import { cmdLine, cmdList, cmdReport, cmdShow } from './views.mjs';
@@ -108,7 +113,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  moves: cmdMoves, night: cmdNight, start: cmdStart, reopen: cmdReopen };
+  moves: cmdMoves, night: cmdNight, start: cmdStart, reopen: cmdReopen, verdict: cmdVerdict };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -122,11 +127,14 @@ function denied(ctx, e) {
 }
 // Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
 // is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message, reason }, next, exit };
-// start and show add task: { id, status, attempt, holder, sha, parked, question, retryFrom, legacy }. error.reason is a
+// start, show and verdict add task: { id, status, attempt, holder, sha, failedChecks, failLimit, notMeasured, partialLimit,
+// parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
-// not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded.
-// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (nothing was written: a move outside the table
-// overnight) · 4 busy (the registry lock is held): run it again in a moment.
+// not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, not-built.
+// Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
+// unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
+// (the registry lock is held): run it again in a moment.
 function main() {
   const ctx = { lock: null };
   const json = process.argv.includes('--json');
@@ -137,7 +145,7 @@ function main() {
   const journal = (out) => { try { journalCommand(ctx, a, out); } catch { /* best effort */ } };
   const done = (result) => {
     const exit = 0;
-    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, ...(ctx.task ? { task: ctx.task } : {}), exit }));
+    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, ...(ctx.task ? { task: ctx.task } : {}), ...(ctx.parked ? { parked: true } : {}), exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
     journal({ exit, result, last: `OK ${typeof result === 'string' ? result : command}` });

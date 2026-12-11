@@ -2,7 +2,7 @@ import './home.mjs';
 // The task records, part 3: every route. The holder rule is stated by where a write lands, so this file does not test
 // moves one by one: it walks them. From each starting record (a new task, a legacy row, a task the tool parked, a built
 // row whose record is gone, a handed-in task whose worktree folder was used again for another branch) it runs every
-// command that can change a task (each status, start, reopen) from the two builders' worktrees and the main checkout,
+// command that can change a task (each status, start, reopen; `verdict` has its own walk, task-verdict-routes.test.mjs) from the two builders' worktrees and the main checkout,
 // by day, with --reason and overnight, and goes on from every state that reaches. After each command it checks what
 // must hold on any route. Several copies of the project are walked side by side to keep it short. Offline.
 import { test, after } from 'node:test';
@@ -93,6 +93,9 @@ async function walk(name, row, setup, musts, { share = true, depth = Infinity, c
         // 5. the command a refusal names as NEXT is not one that is refused in turn
         if (r.code !== 0 && /^registry\.mjs start /.test(r.j.next || '')) assert.ok(before.cls === 'OPEN' && !before.parked, `${route}: NEXT names start, which this row refuses (${r.j.next})`);
         if (r.code !== 0 && /^registry\.mjs status T-1 "⬜ OPEN/.test(r.j.next || '')) assert.ok(ALLOWED_TO_OPEN.includes(before.cls) && !before.parked, `${route}: NEXT names ⬜ OPEN, which this row refuses`);
+        // 6. ✅ by a plain status closes nothing that has an attempt: that takes a PASS the tool read itself (`verdict`;
+        //    its routes are walked in task-verdict-routes.test.mjs)
+        if (after.cls === 'VERIFIED' && before.cls !== 'VERIFIED') assert.ok(!before.open, `${route}: ✅ VERIFIED by a status, with no PASS on record for the hand-in`);
         if (r.code === 0 && !seen.has(after.key)) { seen.set(after.key, route); if (!(share && WALKED.has(after.key)) && at.n + 1 < depth && !after.key.includes('· main ')) queue.push({ s: snap(p), route: after.key, n: at.n + 1 }); }
       }
     }));
@@ -106,7 +109,7 @@ const stoppedIn = (p, w) => attempt({ worktree: w, branch: path.basename(w), com
 
 test('a new task: its whole life is reachable, and no route gives a status or a commit that nobody handed in', async () => {
   await walk('new', '⬜ OPEN', (p) => craft(p, record('T-1', [])),
-    ['OPEN · w1 started', 'BUILT · w1 handed in', 'VERIFYING · w1 handed in', 'VERIFIED · w1 handed in', 'LIVE-UNVERIFIED · w2 handed in', 'OPEN · main started'], { share: false });
+    ['OPEN · w1 started', 'BUILT · w1 handed in', 'VERIFYING · w1 handed in', 'LIVE-UNVERIFIED · w2 handed in', 'OPEN · main started'], { share: false });
 });
 
 test('a row built before the tool kept records (legacy) is checked and closed as before, until it goes back to ⬜ OPEN', async () => {

@@ -21,7 +21,7 @@ after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const ENV = { ...process.env };
 for (const k of Object.keys(ENV)) if (/^(CLOCKWORK_|CLAUDE_|CLAUDECODE$|OVERNIGHT$|GIT_)/.test(k)) delete ENV[k];
 const now = () => Math.floor(Date.now() / 1000);
-const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts and its checks.';
 const ids = (list) => list.map((x) => x.id);
 const p2 = (n) => String(n).padStart(2, '0');
 const hm = (s) => { const d = new Date(s * 1000); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };

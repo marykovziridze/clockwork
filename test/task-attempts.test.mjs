@@ -39,7 +39,7 @@ test('start, build, hand in: the attempt is recorded with its place, and BUILT r
   // show: the record under the row, and the same as data
   const show = reg(p.root, ['show', 'T-1']);
   assert.match(show.lines.at(-1), /^state: attempt 1 · .*t1-a, branch t1-a · started by day \d{4}-\d\d-\d\d \d\d:\d\d UTC · handed in [0-9a-f]{7}$/);
-  assert.deepEqual({ ...show.j.task, holder: show.j.task.holder.branch }, { id: 'T-1', status: 'BUILT', attempt: 1, holder: 't1-a', sha: rebased.sha, parked: false, question: null, retryFrom: null, legacy: false });
+  assert.deepEqual({ ...show.j.task, holder: show.j.task.holder.branch }, { id: 'T-1', status: 'BUILT', attempt: 1, holder: 't1-a', sha: rebased.sha, failedChecks: 0, failLimit: 2, notMeasured: 0, partialLimit: 2, parked: false, question: null, retryFrom: null, legacy: false });
 });
 
 test('a row sent back to OPEN ends a handed-in attempt: the next builder starts a new attempt at once, not a takeover', () => {

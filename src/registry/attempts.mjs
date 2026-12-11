@@ -23,12 +23,18 @@ import { isTaskFile } from './status.mjs';
 //   attempt.host    this copy's machine id (.claude/.state/machine-id), not the host name: a Mac's name changes with
 //                   the network it wakes on.
 //   attempt.end     null while it is open; 'superseded' (another builder took over), 'stopped' (the task was parked
-//                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened'.
+//                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened', 'blocked' (a check
+//                   failed it), 'passed' (a PASS closed the task with it).
+//   attempt.change  the fingerprint of the hand-in against the main checkout's HEAD: the same after a rebase onto a
+//                   main branch that moved. A failed check is counted, and refused a second hand-in, by it.
 //   attempt.left    for a replaced attempt: { at, head, own, why }. own = the commits it made itself.
 //   attempt.fenceOff  set by the user's `reopen`: the write fence of this replaced or stopped attempt is lifted.
 //   needsUser       { why, since, question }: the task is parked and only the user's `reopen` (by day) clears it.
 //   pending         { from, to }: the row text a two-file change was about to write (see commitTask).
-//   checks, floor, pass: counted from the step that adds `verdict`; written empty here so the file's shape is final.
+//   checks          one entry per verifier's report `verdict` has read: { attempt, sha, change, checked, verdict, report,
+//                   file, night, at }. sha: the builder's own commit; checked: the commit the report names.
+//   floor           how many checks the user's `reopen` has set aside: only later ones are counted.
+//   pass            { attempt, sha, checked, report, file, at, night, lookOwed }: the PASS that closes, or closed, the task.
 // A project that is not a git checkout keeps no records: there a builder has no place of its own to be known by.
 const taskDir = (ctx) => path.join(ctx.root, '.claude', '.state', 'tasks');
 export const taskFile = (ctx, key) => path.join(taskDir(ctx), `${key}.json`);
@@ -237,7 +243,7 @@ export function commitTask(ctx, st, live, row, newLine) {
 // The patch-ids of a hand-in's commits (`git log -p --binary <base>..<sha> | git patch-id --stable`): the change's
 // fingerprint, the same after a rebase. --binary makes a changed image change it. Best effort: null when it cannot
 // be worked out (over 500 commits, a diff too large to hold); base and sha are in the record to work it out later.
-function fingerprint(worktree, base, head) {
+export function fingerprint(worktree, base, head) {
   try {
     if (Number(git(worktree, ['rev-list', '--count', `${base}..${head}`])) > 500) return null;
     const log = spawnSync('git', ['-C', worktree, 'log', '-p', '--binary', `${base}..${head}`], { maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
@@ -248,6 +254,23 @@ function fingerprint(worktree, base, head) {
     return { patches, print: sha(patches.join('\n')).slice(0, 12) };
   } catch { return null; }
 }
+// The same change, measured against the main checkout's HEAD instead of the attempt's own base (see attempt.change).
+function changeOf(ctx, dir, base, head, fp) {
+  const main = projectPlace(ctx)?.head;
+  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return fp?.print ?? null;
+  return fingerprint(dir, main, head)?.print ?? fp?.print ?? null;
+}
+// ---------- what the checks on record add up to (written by `verdict` only) ----------
+// Failed checks: the different builder commits (by `change`, else by sha) with a BLOCK, after `floor`; two verifiers
+// blocking one commit count once. Not measured: the different PARTIAL reports (path and content) on the commit `sha`.
+const checkKey = (c) => c.change || c.sha;
+export function checkCounts(st, sha) {
+  const live = (st.checks || []).slice(st.floor || 0);
+  return { failed: new Set(live.filter((c) => c.verdict === 'BLOCK').map(checkKey)).size, notMeasured: new Set(live.filter((c) => c.verdict === 'PARTIAL' && c.sha === sha).map((c) => c.file)).size };
+}
+// The BLOCK on record for one of these commits or for this change, if any. `floor` does not apply: the user's reopen
+// resets the count, and a commit that failed stays refused.
+export const blockedHit = (st, shas, change = null) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!change && c.change === change))) || null;
 export const isAncestor = (dir, a, b) => { if (gitTry(dir, ['merge-base', '--is-ancestor', a, b]) === null) return false; return true; };
 // Before the lock: the places, and for the holder's own hand-in the fingerprint of its commits (the slow part: a
 // `git log -p`). Inside the lock the hand-in reads HEAD again and uses this only when nothing moved meanwhile.
@@ -256,7 +279,7 @@ export function prepTask(ctx, key, file, to = '') {
   const here = herePlace(ctx);
   if (to !== 'BUILT' || !here?.head) return;
   let open = null; try { open = openAttempt(readTask(ctx, key) || { attempts: [] }); } catch { /* the command itself reports the record */ }
-  if (open && holds(ctx, here, open)) ctx.pre = { base: open.base, head: here.head, fp: fingerprint(here.worktree, open.base, here.head) };
+  if (open && holds(ctx, here, open)) { const fp = fingerprint(here.worktree, open.base, here.head); ctx.pre = { base: open.base, head: here.head, fp, change: changeOf(ctx, here.worktree, open.base, here.head, fp) }; }
 }
 
 // The holder of an attempt: the command runs in the attempt's worktree (same folder, common dir and machine) and that
@@ -286,6 +309,10 @@ function holds(ctx, here, att) {
 //                                         a hand-in on the holder's behalf: HEAD of the holder's worktree; when that
 //                                         is gone, HEAD of the checkout the command runs in (merged, worktree removed)
 //       else                              not-holder (holder-gone when its worktree is), exit 1 by day, 3 overnight
+//   to ✅ VERIFIED, with an attempt open   only after `verdict` recorded a PASS for the commit on record, and the
+//                                         status names that report (how visual work is closed after the user's look);
+//                                         else exit 1 no-verdict, with the `verdict` command. A legacy record, and a
+//                                         built row with no attempt, are closed as before the tool kept records.
 //   a row back to ⬜ OPEN                 anyone's. An attempt that had handed in ends there ('returned'): the next
 //                                         builder runs `start` and gets a new attempt, not a takeover (the way a
 //                                         rework after PARTIAL or BLOCK goes). A legacy record stops being legacy.
@@ -325,8 +352,11 @@ export function holderRule(ctx, a, t, id, from, to) {
       }
       // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
       // every commit the main branch gained since as part of this change.)
-      const fp = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre.fp : fingerprint(dir, open.base, head);
-      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null }, fp || {}, by ? { handedInBy: by } : {});
+      const pre = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre : null, fp = pre ? pre.fp : fingerprint(dir, open.base, head);
+      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], change);
+      if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
+      if (st.pass && st.pass.sha !== head) st.pass = null; // a PASS is for the commit it checked
+      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change }, fp || {}, by ? { handedInBy: by } : {});
       return true;
     }
     const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)})${head ? ': 🔧 BUILT is set from that worktree, after its last commit' : ', and that worktree is gone'}`;
@@ -334,11 +364,24 @@ export function holderRule(ctx, a, t, id, from, to) {
     if (isNightRun()) stop(head ? 'not-holder' : 'holder-gone', `${who}. Overnight no exception is made`, 3);
     stop(head ? 'not-holder' : 'holder-gone', `${who}. By day --reason "<why>" hands it in from here${head ? '' : ': the HEAD of this checkout is then recorded as the hand-in'}`);
   }
-  if (to === 'OPEN' && from !== 'OPEN' && st.legacy) { st.legacy = false; return true; }
-  if (to === 'OPEN' && from !== 'OPEN' && open?.sha) {
+  if (to === 'VERIFIED' && from !== 'VERIFIED' && !st.legacy && open) {
+    const named = [...String(a._[2] || '').matchAll(/([A-Z]+-\d+-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)/gi)].map((m) => ({ name: m[1], sha: m[2].toLowerCase() }));
+    if (!st.pass || st.pass.sha !== open.sha || !named.some((r) => r.name === st.pass.report)) {
+      // NEXT names `verdict` only for a report on the commit handed in: that one the tool takes
+      const fits = open.sha ? named.find((r) => open.sha.startsWith(r.sha)) : null;
+      ctx.next = fits ? `registry.mjs verdict ${id} ${ctx.cfg.registryDir}/reports/${fits.name}${isNightRun() ? '' : '   (visual work: add --look-owed, and close with this status after the user\'s look)'}` : null;
+      stop('no-verdict', `${id}: ✅ VERIFIED is set by the tool when it reads the verifier's report (registry.mjs verdict ${id} <the verdict file>): no PASS is on record for ${open.sha ? `the commit handed in (${open.sha.slice(0, 7)})${fits ? '' : `, and ${named.map((r) => r.name).join(', ') || 'this status'} is not a report on that commit`}` : 'a commit handed in'}`);
+    }
+    Object.assign(open, { end: 'passed', ended: nowIso() }); Object.assign(st.pass, { lookOwed: false, closed: nowIso() });
+    return true;
+  }
+  if (to !== 'OPEN' || from === 'OPEN') return false;
+  const hadPass = !!st.pass; st.pass = null; // a PASS does not outlive the row going back to OPEN
+  if (st.legacy) { st.legacy = false; return true; }
+  if (open?.sha) {
     Object.assign(open, { end: 'returned', ended: nowIso() });
     ctx.next = `the builder that goes on with it first runs: registry.mjs start ${id} (from its worktree)`;
     return true;
   }
-  return false;
+  return hadPass;
 }

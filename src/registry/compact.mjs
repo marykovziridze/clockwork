@@ -7,6 +7,7 @@ import { cellsOf, classify, isPointer, statusOf } from './parse.mjs';
 import { locked, writeChecked } from './storage.mjs';
 import { findRow, withStatus } from './mint.mjs';
 import { isTaskFile } from './status.mjs';
+import { isNightRun, isTaskId, projectPlace, readTask, stop } from './attempts.mjs';
 
 // ---------- compact: move a row's older status text to reports/<ID>-history.md (decision D-32 in the project that asked) ----------
 // Why: status and append only ever add to the status cell, so a long-running row reaches rowBudget and then no status
@@ -60,6 +61,8 @@ export function cmdCompact(ctx, a) {
   const fault = ({ 'compact-before-swap': 'before', 'compact-after-swap': 'after' })[process.env.CLOCKWORK_REGISTRY_FAULT || ''] || '';
   return locked(ctx, () => {
     const { live, row, id } = findRow(ctx, a);
+    // A task parked for the user is left as it is overnight: its row holds the question. By day the user is there.
+    if (isNightRun() && isTaskId(ctx, row.key, a.file) && projectPlace(ctx) && readTask(ctx, row.key)?.needsUser) stop('parked', `${id} is parked and waits for the user; overnight its row is left as it is. Take the next item`, 3);
     const cell = statusOf(row.text);
     if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
     const c = compactCheck(ctx, live, row, cell, keep, id), plan = c.plan;

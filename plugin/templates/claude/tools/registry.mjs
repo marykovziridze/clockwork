@@ -25,7 +25,11 @@
 //        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
 //        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
 //        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
-//   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only
+//   … verdict T-12 <report> [<report> …] [--look-owed]   reads the verifier's report(s) on one commit and moves the row:
+//        PASS closes it (✅; --look-owed: stays 🔎 until the user's look), BLOCK sends it back to ⬜ and counts a failed
+//        check, PARTIAL sets 🔧 and counts "not measured"; the worst of several wins. At tasks.failLimit failed commits
+//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked").
+//   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
 //   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
@@ -144,7 +148,7 @@ export const offloadedWords = () => (process.platform === "darwin" ? "offloaded 
 const mustBeLocal = (p) => { if (offloadState(p) === 'offloaded') refuse(offloadNote(p)); return p; };
 
 function parseArgs(argv) {
-  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json', 'write']);
+  const out = { _: [] }; const bools = new Set(['dry-run', 'replace-claim', 'json', 'write', 'look-owed']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { out._.push(a); continue; }
@@ -625,6 +629,8 @@ function cmdCompact(ctx, a) {
   const fault = ({ 'compact-before-swap': 'before', 'compact-after-swap': 'after' })[process.env.CLOCKWORK_REGISTRY_FAULT || ''] || '';
   return locked(ctx, () => {
     const { live, row, id } = findRow(ctx, a);
+    // A task parked for the user is left as it is overnight: its row holds the question. By day the user is there.
+    if (isNightRun() && isTaskId(ctx, row.key, a.file) && projectPlace(ctx) && readTask(ctx, row.key)?.needsUser) stop('parked', `${id} is parked and waits for the user; overnight its row is left as it is. Take the next item`, 3);
     const cell = statusOf(row.text);
     if (!cell || cellsOf(row.text).length < 2) refuse(`${id} row has no status cell`);
     const c = compactCheck(ctx, live, row, cell, keep, id), plan = c.plan;
@@ -712,7 +718,7 @@ function judgeTaskMove(ctx, a, id, s, built) {
     out = `${out} · off-table ${from} → ${to}: ${reason}`;
   } else if (reason) out = `${out} · ${reason}`;
   if (to === 'BUILT') ctx.next = `a fresh verifier checks it (verify-task skill), which first sets: registry.mjs status ${id} "🔎 VERIFYING"`;
-  else if (to === 'VERIFYING') ctx.next = `when the verifier passes: registry.mjs status ${id} "✅ VERIFIED verifier PASS sha <sha7> · <the verdict file>"`;
+  else if (to === 'VERIFYING') ctx.next = `when the verifier passes, blocks or could not measure: registry.mjs verdict ${id} <its report>   (the tool reads the report and moves the row)`;
   return out;
 }
 
@@ -745,7 +751,9 @@ function isTaskFile(ctx, f) {
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
 export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
-export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
+// A report's name may end in a label of 1 to 12 letters or digits (T-12-verify-abc1234-refuter.md, …-r2.md): two
+// verifiers on one commit, or a second run of one, each keep their own file.
+export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)\b/gi;
 export function verdictFound(ctx, id, text) {
   const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
   const tried = [];
@@ -774,7 +782,7 @@ function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   const task = isTaskRow(ctx, a);
   const gated = next.startsWith('✅') && task;
-  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by the verifier, or by the main session from verify-change's verdict_file, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;
@@ -802,12 +810,18 @@ function cmdStatus(ctx, a) {
 //   attempt.host    this copy's machine id (.claude/.state/machine-id), not the host name: a Mac's name changes with
 //                   the network it wakes on.
 //   attempt.end     null while it is open; 'superseded' (another builder took over), 'stopped' (the task was parked
-//                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened'.
+//                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened', 'blocked' (a check
+//                   failed it), 'passed' (a PASS closed the task with it).
+//   attempt.change  the fingerprint of the hand-in against the main checkout's HEAD: the same after a rebase onto a
+//                   main branch that moved. A failed check is counted, and refused a second hand-in, by it.
 //   attempt.left    for a replaced attempt: { at, head, own, why }. own = the commits it made itself.
 //   attempt.fenceOff  set by the user's `reopen`: the write fence of this replaced or stopped attempt is lifted.
 //   needsUser       { why, since, question }: the task is parked and only the user's `reopen` (by day) clears it.
 //   pending         { from, to }: the row text a two-file change was about to write (see commitTask).
-//   checks, floor, pass: counted from the step that adds `verdict`; written empty here so the file's shape is final.
+//   checks          one entry per verifier's report `verdict` has read: { attempt, sha, change, checked, verdict, report,
+//                   file, night, at }. sha: the builder's own commit; checked: the commit the report names.
+//   floor           how many checks the user's `reopen` has set aside: only later ones are counted.
+//   pass            { attempt, sha, checked, report, file, at, night, lookOwed }: the PASS that closes, or closed, the task.
 // A project that is not a git checkout keeps no records: there a builder has no place of its own to be known by.
 const taskDir = (ctx) => path.join(ctx.root, '.claude', '.state', 'tasks');
 const taskFile = (ctx, key) => path.join(taskDir(ctx), `${key}.json`);
@@ -1027,6 +1041,23 @@ function fingerprint(worktree, base, head) {
     return { patches, print: sha(patches.join('\n')).slice(0, 12) };
   } catch { return null; }
 }
+// The same change, measured against the main checkout's HEAD instead of the attempt's own base (see attempt.change).
+function changeOf(ctx, dir, base, head, fp) {
+  const main = projectPlace(ctx)?.head;
+  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return fp?.print ?? null;
+  return fingerprint(dir, main, head)?.print ?? fp?.print ?? null;
+}
+// ---------- what the checks on record add up to (written by `verdict` only) ----------
+// Failed checks: the different builder commits (by `change`, else by sha) with a BLOCK, after `floor`; two verifiers
+// blocking one commit count once. Not measured: the different PARTIAL reports (path and content) on the commit `sha`.
+const checkKey = (c) => c.change || c.sha;
+function checkCounts(st, sha) {
+  const live = (st.checks || []).slice(st.floor || 0);
+  return { failed: new Set(live.filter((c) => c.verdict === 'BLOCK').map(checkKey)).size, notMeasured: new Set(live.filter((c) => c.verdict === 'PARTIAL' && c.sha === sha).map((c) => c.file)).size };
+}
+// The BLOCK on record for one of these commits or for this change, if any. `floor` does not apply: the user's reopen
+// resets the count, and a commit that failed stays refused.
+const blockedHit = (st, shas, change = null) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!change && c.change === change))) || null;
 const isAncestor = (dir, a, b) => { if (gitTry(dir, ['merge-base', '--is-ancestor', a, b]) === null) return false; return true; };
 // Before the lock: the places, and for the holder's own hand-in the fingerprint of its commits (the slow part: a
 // `git log -p`). Inside the lock the hand-in reads HEAD again and uses this only when nothing moved meanwhile.
@@ -1035,7 +1066,7 @@ function prepTask(ctx, key, file, to = '') {
   const here = herePlace(ctx);
   if (to !== 'BUILT' || !here?.head) return;
   let open = null; try { open = openAttempt(readTask(ctx, key) || { attempts: [] }); } catch { /* the command itself reports the record */ }
-  if (open && holds(ctx, here, open)) ctx.pre = { base: open.base, head: here.head, fp: fingerprint(here.worktree, open.base, here.head) };
+  if (open && holds(ctx, here, open)) { const fp = fingerprint(here.worktree, open.base, here.head); ctx.pre = { base: open.base, head: here.head, fp, change: changeOf(ctx, here.worktree, open.base, here.head, fp) }; }
 }
 
 // The holder of an attempt: the command runs in the attempt's worktree (same folder, common dir and machine) and that
@@ -1065,6 +1096,10 @@ function holds(ctx, here, att) {
 //                                         a hand-in on the holder's behalf: HEAD of the holder's worktree; when that
 //                                         is gone, HEAD of the checkout the command runs in (merged, worktree removed)
 //       else                              not-holder (holder-gone when its worktree is), exit 1 by day, 3 overnight
+//   to ✅ VERIFIED, with an attempt open   only after `verdict` recorded a PASS for the commit on record, and the
+//                                         status names that report (how visual work is closed after the user's look);
+//                                         else exit 1 no-verdict, with the `verdict` command. A legacy record, and a
+//                                         built row with no attempt, are closed as before the tool kept records.
 //   a row back to ⬜ OPEN                 anyone's. An attempt that had handed in ends there ('returned'): the next
 //                                         builder runs `start` and gets a new attempt, not a takeover (the way a
 //                                         rework after PARTIAL or BLOCK goes). A legacy record stops being legacy.
@@ -1104,8 +1139,11 @@ function holderRule(ctx, a, t, id, from, to) {
       }
       // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
       // every commit the main branch gained since as part of this change.)
-      const fp = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre.fp : fingerprint(dir, open.base, head);
-      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null }, fp || {}, by ? { handedInBy: by } : {});
+      const pre = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre : null, fp = pre ? pre.fp : fingerprint(dir, open.base, head);
+      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], change);
+      if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
+      if (st.pass && st.pass.sha !== head) st.pass = null; // a PASS is for the commit it checked
+      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change }, fp || {}, by ? { handedInBy: by } : {});
       return true;
     }
     const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)})${head ? ': 🔧 BUILT is set from that worktree, after its last commit' : ', and that worktree is gone'}`;
@@ -1113,13 +1151,26 @@ function holderRule(ctx, a, t, id, from, to) {
     if (isNightRun()) stop(head ? 'not-holder' : 'holder-gone', `${who}. Overnight no exception is made`, 3);
     stop(head ? 'not-holder' : 'holder-gone', `${who}. By day --reason "<why>" hands it in from here${head ? '' : ': the HEAD of this checkout is then recorded as the hand-in'}`);
   }
-  if (to === 'OPEN' && from !== 'OPEN' && st.legacy) { st.legacy = false; return true; }
-  if (to === 'OPEN' && from !== 'OPEN' && open?.sha) {
+  if (to === 'VERIFIED' && from !== 'VERIFIED' && !st.legacy && open) {
+    const named = [...String(a._[2] || '').matchAll(/([A-Z]+-\d+-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)/gi)].map((m) => ({ name: m[1], sha: m[2].toLowerCase() }));
+    if (!st.pass || st.pass.sha !== open.sha || !named.some((r) => r.name === st.pass.report)) {
+      // NEXT names `verdict` only for a report on the commit handed in: that one the tool takes
+      const fits = open.sha ? named.find((r) => open.sha.startsWith(r.sha)) : null;
+      ctx.next = fits ? `registry.mjs verdict ${id} ${ctx.cfg.registryDir}/reports/${fits.name}${isNightRun() ? '' : '   (visual work: add --look-owed, and close with this status after the user\'s look)'}` : null;
+      stop('no-verdict', `${id}: ✅ VERIFIED is set by the tool when it reads the verifier's report (registry.mjs verdict ${id} <the verdict file>): no PASS is on record for ${open.sha ? `the commit handed in (${open.sha.slice(0, 7)})${fits ? '' : `, and ${named.map((r) => r.name).join(', ') || 'this status'} is not a report on that commit`}` : 'a commit handed in'}`);
+    }
+    Object.assign(open, { end: 'passed', ended: nowIso() }); Object.assign(st.pass, { lookOwed: false, closed: nowIso() });
+    return true;
+  }
+  if (to !== 'OPEN' || from === 'OPEN') return false;
+  const hadPass = !!st.pass; st.pass = null; // a PASS does not outlive the row going back to OPEN
+  if (st.legacy) { st.legacy = false; return true; }
+  if (open?.sha) {
     Object.assign(open, { end: 'returned', ended: nowIso() });
     ctx.next = `the builder that goes on with it first runs: registry.mjs start ${id} (from its worktree)`;
     return true;
   }
-  return false;
+  return hadPass;
 }
 
 // ---------- a builder that stops halfway ----------
@@ -1293,7 +1344,7 @@ function park(ctx, t, live, N, why) {
 }
 
 // reopen T-12 --reason "<what the user said>": the user un-parks a task, by day only. Clears the flag, ends an attempt
-// still open, and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
+// still open, sets the checks so far aside (floor: the count of failed and not-measured checks starts again), and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
 // (T-12.json.corrupt-<stamp>) and a clean one started. The fences of the attempts ended so far are lifted with the
 // flag (fenceOff): the user has put the task back in play, for any worktree.
 function cmdReopen(ctx, a) {
@@ -1315,7 +1366,7 @@ function cmdReopen(ctx, a) {
     const open = openAttempt(st);
     if (open) Object.assign(open, { end: 'reopened', ended: nowIso() });
     for (const x of st.attempts) if (['superseded', 'stopped'].includes(x.end) && !x.fenceOff) x.fenceOff = nowIso();
-    Object.assign(st, { needsUser: null, floor: st.checks.length });
+    Object.assign(st, { needsUser: null, floor: st.checks.length, pass: null }); // the count starts again; a commit that failed stays refused (blockedHit)
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, `⬜ OPEN reopened ${today()}: ${cellText(a.reason)}`)));
     if (aside) say(`NOTICE: the unusable record was moved aside as ${path.relative(ctx.root, aside)}`);
     ctx.next = `a builder runs registry.mjs start ${key} from its worktree`;
@@ -1325,8 +1376,9 @@ function cmdReopen(ctx, a) {
 
 // ---------- what show and --json say about a task's record (read-only: nothing is made or changed) ----------
 function taskJson(ctx, st, cls) {
-  const open = openAttempt(st), last = st.attempts.at(-1);
+  const open = openAttempt(st), last = st.attempts.at(-1), n = checkCounts(st, open?.sha ?? st.checks?.at(-1)?.sha);
   return { id: st.id, status: cls, attempt: (open || last)?.n ?? null, holder: open ? { worktree: open.worktree, branch: open.branch, host: open.host } : null, sha: open?.sha ?? null,
+    failedChecks: n.failed, failLimit: ctx.cfg.tasks.failLimit, notMeasured: n.notMeasured, partialLimit: ctx.cfg.tasks.partialLimit,
     parked: !!st.needsUser, question: st.needsUser?.question ?? null, retryFrom: null, legacy: !!st.legacy };
 }
 // The lines `show T-12` adds under the row: the open attempt and who holds it, a replaced attempt, the parked
@@ -1341,6 +1393,8 @@ function taskLines(ctx, key, cls) {
   if (st.needsUser) out.push(`state: parked, needs the user: ${st.needsUser.question}`);
   if (st.legacy) out.push('state: built before the tool kept records (legacy): no attempt on record');
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
+  if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
+  if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${open.started.slice(0, 16).replace('T', ' ')} UTC · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
@@ -1352,6 +1406,195 @@ function taskLines(ctx, key, cls) {
       : d.kind === 'day-started' ? 'no, started by day and not listed under "Continue overnight" in the plan'
         : d.kind === 'wait' ? `from ${clock(d.from)} (builder ${open.n} may still be working)` : `may start now (${d.why})`}`);
   return out;
+}
+
+// ---------- verdict T-12 <report> [<report> …] [--look-owed] ----------
+// The one command that turns a verifier's report into a move: it reads the VERDICT line itself, so no session copies
+// a result into a row by hand. What holds on every route (test/task-verdict-routes.test.mjs walks them; keep it green):
+//   1. A task with an attempt reaches ✅ VERIFIED only on a PASS this command read for the commit on record (that
+//      commit, one that holds it, or its rebased copy), and never for a commit that failed a check or that holds a
+//      replaced attempt's own commits. `status … ✅` closes only what this command passed (attempts.mjs, holderRule).
+//   2. The counts change only here, and a report counts once: by its path and content. Failed = the different builder
+//      commits with a BLOCK since the user's last reopen; not measured = the different PARTIAL reports on the commit
+//      on record. The same file again answers "already recorded" and writes nothing.
+//   3. At a limit (tasks.failLimit, tasks.partialLimit; default 2) the task is parked with a question: exit 0, and
+//      "parked" in the answer. A parked task takes no verdict, by day or overnight; only the user's reopen moves it.
+//   4. A refusal writes nothing: neither the row nor the record. Every git question is asked before the first write.
+//   5. A commit that failed stays failed: reopen resets the counts, not that.
+//   6. A NEXT line names a command the task accepts as it stands (start on an open row, 🔧 BUILT from the holder's
+//      worktree while that is still on its branch), or none.
+// Which task record the report is judged against, by the row's status:
+//   🔧 🔎 🚀 with a commit on record      the open attempt
+//   🔧 🔎 🚀 legacy, or with no attempt   as before the tool kept records: the report's own commit, no "which commit"
+//   ✅ with a passed attempt             that attempt: a BLOCK arriving late reopens the task; PASS, PARTIAL are kept
+//   ⬜ and the report's commit failed     the late report of a second verifier: kept, counted once; a PASS is refused
+//   anything else                         refused: no hand-in (exit 1 by day, 3 overnight)
+const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-f]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/i;
+// Strict to close: "VERDICT: PASS · <url or checks> · <sha> · <date>", PASS optionally followed by a parenthesis
+// ("PASS (scoped to …)"). Upper case only: verify-change writes an agent's own "VERDICT:" in lower case to defuse it.
+const PASS_RE = /^VERDICT:\s*PASS(\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-fA-F]{7,40})\b/;
+const RANK = { PASS: 1, PARTIAL: 2, BLOCK: 3 }, CHECKABLE = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'];
+const agree = (x, y) => { const a = x.toLowerCase(), b = y.toLowerCase(); return a.startsWith(b) || b.startsWith(a); };
+const worstOf = (list) => list.reduce((w, r) => (RANK[r.verdict] > RANK[w.verdict] ? r : w));
+
+// One report file. Tolerant to fail, strict to close: a verdict line is a line that, after leading spaces and
+// markdown marks, starts with "VERDICT:" and whose first field holds exactly one of PASS, BLOCK, PARTIAL (the
+// template's "PASS | BLOCK | PARTIAL" holds three and is skipped). Several lines: the worst wins. A PASS line counts
+// only in the exact format, with a sha that agrees with the file's name. verdict null: no verdict line (`why`).
+function readReport(ctx, key, arg) {
+  const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports')), relDir = path.relative(ctx.root, reports) || '.', name = path.basename(String(arg));
+  const m = NAME_RE.exec(name);
+  if (!m) stop('bad-report', `${arg} is not a verdict file: its name is <ID>-verify-<sha7>.md, or <ID>-verify-<sha7>-<label>.md for a second verifier or a second run (a label: 1 to 12 letters or digits)`);
+  if (keyOf(m[1].toUpperCase(), m[2]) !== key) stop('bad-report', `${arg} names ${m[1]}-${m[2]}, not ${key}`);
+  const cands = [process.cwd(), ctx.root, path.join(ctx.root, ctx.cfg.registryDir), reports].map((b) => path.resolve(b, String(arg)));
+  const file = cands.find((c) => exists(c) && path.dirname(real(c)) === reports), elsewhere = !file && cands.find((c) => exists(c));
+  if (!file) stop('bad-report', elsewhere ? `${arg} was found at ${elsewhere}, but a verdict lives in ${relDir}/: copy it with registry.mjs report ${name} --from "${elsewhere}"` : `${arg}: no such file in ${relDir}/`);
+  const body = fs.readFileSync(mustBeLocal(file), 'utf8'), named = m[3].toLowerCase();
+  const out = { name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
+  for (const raw of body.split(/\r?\n/)) {
+    const l = raw.replace(/[*`]/g, '').replace(/^[\s#>-]+/, '');
+    if (!out.notMeasured) out.notMeasured = /^NOT MEASURED\s*:?\s*(.+)$/i.exec(l)?.[1].trim() || '';
+    if (!l.startsWith('VERDICT:')) continue;
+    const words = ['PASS', 'BLOCK', 'PARTIAL'].filter((w) => new RegExp(`\\b${w}\\b`).test(l.slice(8).split('·')[0]));
+    if (words.length !== 1) continue;
+    let scope = '';
+    if (words[0] === 'PASS') {
+      const p = PASS_RE.exec(l);
+      if (!p || !agree(p[2], named)) { out.why = `holds a PASS line that is not "VERDICT: PASS · <url or checks> · ${named.slice(0, 7)}… · <date>" (the sha on the line must be the one in the file's name)`; continue; }
+      scope = (p[1] || '').trim();
+    }
+    if (!out.verdict || RANK[words[0]] > RANK[out.verdict]) Object.assign(out, { verdict: words[0], scope });
+  }
+  return out;
+}
+
+// One answer per question and command: asked once before the lock (the slow git calls), reused inside it.
+const memo = (ctx, k, fn) => { const m = (ctx.vmemo ||= new Map()); if (!m.has(k)) m.set(k, fn()); return m.get(k); };
+const commitOf = (ctx, named) => memo(ctx, `commit ${named}`, () => gitTry(ctx.root, ['rev-parse', '--verify', '-q', `${named}^{commit}`]));
+// The commit fence: a replaced or stopped attempt's own commits (left.own) can never be verified, nor anything that
+// holds them. An attempt that stopped before its first commit left none, so it fences nothing. The user's reopen
+// lifts it (fenceOff), with the write fence.
+const fencedBy = (ctx, st, R) => memo(ctx, `fence ${R} ${st.attempts.map((x) => `${x.n}${x.end}${x.fenceOff ? 'off' : ''}${x.left?.own?.length || 0}`).join()}`, () =>
+  st.attempts.find((x) => ['superseded', 'stopped'].includes(x.end) && !x.fenceOff && (x.left?.own || []).slice(0, 500).some((c) => c === R || isAncestor(ctx.root, c, R))) || null);
+// Which commit is the report about? R belongs to the attempt when it is the commit handed in, holds it (merged
+// forward), was recognised before (landed), or is its rebased copy: every patch-id of the hand-in is among the
+// commits of <the attempt's base>..R (at most 500). Anything else is a stale sha, and nothing is counted.
+const belongs = (ctx, att, R) => memo(ctx, `belongs ${att.n} ${att.sha} ${R}`, () => {
+  if (R === att.sha || (att.landed || []).includes(R) || isAncestor(ctx.root, att.sha, R)) return { ok: true, landed: false };
+  const got = att.patches?.length ? fingerprint(ctx.root, att.base, R) : null;
+  return { ok: !!got && att.patches.every((p) => got.patches.includes(p)), landed: true };
+});
+const tool = (ctx) => path.join(ctx.root, '.claude', 'tools', 'registry.mjs');
+const times = (n) => (n === 2 ? 'twice' : `${n} times`);
+
+function cmdVerdict(ctx, a) {
+  const id = parseId(a._[1]), files = a._.slice(2), look = !!a['look-owed'];
+  if (!isTaskId(ctx, id.key, a.file) || !files.length) refuse('usage: verdict <task ID> <report> [<report> …] [--look-owed]   (a report: <registryDir>/reports/<ID>-verify-<sha7>.md, or …-<sha7>-<label>.md)');
+  const reports = [...new Map(files.map((f) => readReport(ctx, id.key, f)).map((r) => [r.rel, r])).values()], named = reports[0].sha;
+  if (reports.some((r) => !agree(r.sha, named))) stop('bad-report', `one verdict takes the reports on one commit: ${reports.map((r) => r.name).join(', ')} name different commits`);
+  prepTask(ctx, id.key, a.file);
+  try { // the slow questions, before the lock
+    const st = readTask(ctx, id.key), R = st && commitOf(ctx, named), open = st && openAttempt(st);
+    if (R) { fencedBy(ctx, st, R); if (open?.sha) belongs(ctx, open, R); }
+  } catch (e) { if (e instanceof Busy) throw e; /* the command itself reports the record */ }
+  return locked(ctx, () => {
+    const found = findRow(ctx, a), { live } = found, key = found.row.key, t = openTask(ctx, a, live, found.row);
+    const row = t ? t.row : found.row, st = t?.st || null, cls = classify(statusOf(row.text)?.text || ''), N = nightNow(ctx), lim = ctx.cfg.tasks;
+    if (st) ctx.task = taskJson(ctx, st, cls);
+    if (st?.needsUser) stop('parked', `${key} is parked and waits for the user: ${st.needsUser.question} No verdict is taken until then. By day: registry.mjs reopen ${key} --reason "<what the user said>"`, 3);
+    const fresh = st ? reports.filter((r) => !st.checks.some((c) => c.file === r.file)) : reports;
+    if (!fresh.length) { ctx.next = `a new check writes a new report name (a label such as -r2: ${key}-verify-${named.slice(0, 7)}-r2.md)`; return `${key} already recorded (${reports.map((r) => r.name).join(', ')}): nothing changed`; }
+    // No verdict line: by day the report is refused. Overnight it is a check that measured nothing, so a broken
+    // report cannot hold a task for ever.
+    const mute = reports.filter((r) => !r.verdict);
+    if (mute.length && !N.on) stop('bad-report', `${mute[0].rel} ${mute[0].why}`);
+    for (const r of mute) Object.assign(r, { verdict: 'PARTIAL', mute: true });
+    const top = worstOf(reports), worst = top.verdict, s7 = named.slice(0, 7), at = nowIso();
+    if (!st) { // not a git project: no record, no counting; the row moves by what the report says
+      if (!CHECKABLE.includes(cls)) stop('not-built', `${key} is ${cls}: a verdict is taken on a row that is 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED`);
+      const to = worst === 'PASS' ? (look ? `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed` : `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`) : worst === 'BLOCK' ? `⬜ OPEN verifier BLOCK sha ${s7} · ${top.rel}` : `🔧 BUILT not measured · ${top.rel}`;
+      putRow(live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, cellText(to))));
+      return `${key} ${worst} for ${s7} (not a git project: checks are not counted)`;
+    }
+    const R = commitOf(ctx, named);
+    if (!R) stop('bad-report', `${top.name} names ${named}, which is not a commit in this repository: the report is about another checkout, or the name is wrong`);
+    const fenced = fencedBy(ctx, st, R), open = openAttempt(st);
+    if (fenced) stop('replaced', `${key}: ${s7} holds the commits of attempt ${fenced.n}${fenced.branch ? ` (branch ${fenced.branch})` : ''}, which was ${fenced.end === 'stopped' ? 'stopped' : 'replaced'}: nothing that includes them is verified${open?.sha ? `. The check is run on the commit the new builder handed in (${open.sha.slice(0, 7)})` : ''}`, 3);
+    // which attempt (the table at the top)
+    let att = null, late = null;
+    const noHandIn = () => {
+      ctx.next = open ? `from ${whereOf(ctx, open).split(',')[0]}, after its last commit: registry.mjs status ${key} "🔧 BUILT"` : cls === 'OPEN' ? `registry.mjs start ${key}   (from the worktree the task is built in; then 🔧 BUILT from there)` : null;
+      stop('no-hand-in', `${key}: nothing was handed in, so there is nothing a verdict could be about (the row is ${cls}${open ? `; attempt ${open.n} has not set 🔧 BUILT yet` : ''})`, N.on ? 3 : 1);
+    };
+    if (CHECKABLE.includes(cls)) { if (open?.sha) att = open; else if (open) noHandIn(); }
+    else if (cls === 'VERIFIED') att = st.attempts.filter((x) => x.end === 'passed').at(-1) || null;
+    else if (cls === 'OPEN') { late = blockedHit(st, [R]); if (!late) noHandIn(); }
+    else stop('not-built', `${key} is ${cls}: a verdict is taken on a row that is 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED`);
+    const fit = att ? belongs(ctx, att, R) : { ok: true, landed: false };
+    if (!fit.ok) {
+      const head = cls !== 'VERIFIED' && headIn(att.worktree), live2 = head && (!att.branch || att.branch === 'HEAD' || gitTry(att.worktree, ['rev-parse', '--abbrev-ref', 'HEAD']) === att.branch);
+      const what = `${key}: the report is about ${s7}, and the commit handed in is ${att.sha.slice(0, 7)} (attempt ${att.n}); ${s7} neither holds it nor is its rebased copy, so nothing is counted`;
+      if (cls === 'VERIFIED') stop('stale-sha', what);
+      if (live2) { ctx.next = `cd "${att.worktree}" && node "${tool(ctx)}" status ${key} "🔧 BUILT"   (records the commit that worktree has now; then this verdict again)`; stop('stale-sha', `${what}. After a rebase or a new commit, 🔧 BUILT from the builder's worktree records it; a report on an older commit is not taken`); }
+      if (N.on) stop('stale-sha', `${what}, and the builder's worktree (${whereOf(ctx, att)}) is gone or no longer on its branch, so the commit cannot be recorded again overnight`, 3);
+      ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is handed in again>"   (then registry.mjs start ${key} from the checkout that holds the commit, and 🔧 BUILT from there)`;
+      stop('stale-sha', `${what}, and the builder's worktree (${whereOf(ctx, att)}) is gone or no longer on its branch`);
+    }
+    const mine = att?.sha || late?.sha || R, change = att ? att.change ?? null : late?.change ?? null;
+    const failedBefore = worst === 'PASS' && blockedHit(st, [R, mine], change);
+    if (failedBefore) {
+      ctx.next = cls === 'OPEN' && !open ? `registry.mjs start ${key}   (from the worktree the fix is built in; then 🔧 BUILT from there)` : null;
+      stop('already-failed', `${key}: ${s7} already failed a check (${failedBefore.report}); a PASS for it is not taken. A changed commit is handed in and checked${N.on ? '' : '; the user can also reopen the task (registry.mjs reopen), which resets the count, not this'}`);
+    }
+    for (const r of fresh) st.checks.push({ attempt: att?.n ?? late?.attempt ?? null, sha: mine, change, checked: R, verdict: r.verdict, report: r.name, file: r.file, night: N.night, at, ...(r.mute ? { mute: true } : {}) });
+    if (att && fit.landed && !(att.landed ||= []).includes(R)) att.landed.push(R);
+    const n = checkCounts(st, mine);
+    if (late || (cls === 'VERIFIED' && worst !== 'BLOCK')) { // kept on record; the row does not move
+      writeTask(ctx, st); ctx.task = taskJson(ctx, st, cls);
+      return `${key} ${worst} for ${s7} recorded; the row stays ${cls}${late ? ` (that commit had failed already: it counts once, ${n.failed} of ${lim.failLimit} failed checks)` : ''}`;
+    }
+    let to, result, parked = null;
+    if (worst === 'PASS') {
+      st.pass = { attempt: att?.n ?? null, sha: mine, checked: R, report: top.name, file: top.file, at, night: N.night, lookOwed: look };
+      if (look) {
+        to = `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed`; result = `${key} verifier PASS for ${s7} recorded; the user's look is owed, the row stays 🔎 VERIFYING`;
+        ctx.next = `after the user's look: registry.mjs status ${key} "✅ VERIFIED the user's look <date> · verifier PASS ${top.rel}"`;
+      } else {
+        if (att) Object.assign(att, { end: 'passed', ended: at });
+        to = `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`; result = `${key} ✅ VERIFIED: verifier PASS for ${s7} (${top.name})`;
+      }
+    } else if (worst === 'BLOCK') {
+      st.pass = null; st.legacy = false;
+      if (n.failed >= lim.failLimit) {
+        const names = [...new Map(st.checks.slice(st.floor || 0).filter((c) => c.verdict === 'BLOCK').map((c) => [c.change || c.sha, c.report])).values()];
+        parked = { why: 'failed-checks', note: `failed ${n.failed} checks`, question: `Failed ${n.failed} checks (reports ${names.join(', ')}). Reopen with a changed brief, or void it?` };
+      } else {
+        if (att) Object.assign(att, { end: 'blocked', ended: at });
+        to = `⬜ OPEN verifier BLOCK${cls === 'VERIFIED' ? ' after PASS' : ''} sha ${s7} · ${n.failed} of ${lim.failLimit} failed checks · ${top.rel}`; result = `${key} verifier BLOCK for ${s7}: ${n.failed} of ${lim.failLimit} failed checks; the row is ⬜ OPEN`;
+        ctx.next = `a builder reworks it: registry.mjs start ${key} (from its worktree), commits the fix on top, then 🔧 BUILT`;
+      }
+    } else {
+      st.pass = null;
+      if (n.notMeasured >= lim.partialLimit) {
+        const whyNot = top.mute ? `${top.name} ${top.why.split(' (')[0]}` : top.notMeasured ? [...top.notMeasured].slice(0, 120).join('') : `see ${top.name}`;
+        parked = { why: 'not-measured', note: `not measured ${times(n.notMeasured)}`, question: `Could not be checked ${times(n.notMeasured)}: ${whyNot.replace(/[.\s]+$/, '')}. Fix that, then reopen.` };
+      } else {
+        to = cls === 'LIVE-UNVERIFIED' ? null : `🔧 BUILT not measured (${n.notMeasured} of ${lim.partialLimit}) · ${top.rel}`; result = `${key} not measured for ${s7} (${n.notMeasured} of ${lim.partialLimit}); the row ${to ? 'is 🔧 BUILT' : 'stays 🚀 LIVE-UNVERIFIED'}`;
+        ctx.next = `what could not be measured is put right, then a new check writes a new report name (a label such as -r2: ${key}-verify-${s7}-r2.md)`;
+      }
+    }
+    if (parked) {
+      const question = cellText(parked.question);
+      if (att) Object.assign(att, { end: 'stopped', ended: at, left: leftOf(ctx, att, null, parked.note) });
+      st.needsUser = { why: parked.why, since: at, question };
+      to = `⏸ PARKED needs the user: ${question}`; result = `${key} parked, needs the user: ${question}`;
+      ctx.parked = true; ctx.next = `take the next item; by day the user answers: registry.mjs reopen ${key} --reason "<what the user said>"`;
+    }
+    const note = cellText(`not measured (${n.notMeasured} of ${lim.partialLimit}) · ${top.rel}`);
+    commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => (to ? restatus(s, cellText(to)) : `${s} · ${note}`)));
+    ctx.task = taskJson(ctx, st, to ? classify(to) : cls);
+    return result;
+  });
 }
 
 // One row per ID. Identical copies are dropped. Rows that differ are one ID used twice: --keep <line> keeps that
@@ -1891,7 +2134,7 @@ export function nightJournal(root, e) {
 // means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
-const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe', 'start', 'reopen']);
+const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe', 'start', 'reopen', 'verdict']);
 // One spelling per ID, the one rows and the plan use: T-007 and T-07 are T-7.
 const idKey = (id) => { const m = /^([A-Z]+)-(\d+)$/.exec(String(id || '')); return m ? keyOf(m[1], m[2]) : ''; };
 const taskPrefix = (cfg, prefix) => !!cfg?.idPrefixes?.T && (prefix === 'T' || cfg.idPrefixes[prefix] === cfg.idPrefixes.T);
@@ -1961,7 +2204,7 @@ function rowsOf(root, cfg) {
 // The report does not tell the story of a task ("done tonight", "passed, your look owed", "verified before the
 // night"): every guess of that kind from row or note text went wrong somewhere. It sorts each task by the status its
 // row has NOW, and adds only facts: what the journal holds, and what the task's record holds about its attempts
-// (recordFacts). LIMIT of this version: checks are not counted yet, so which check passed or failed is not told.
+// (recordFacts): its attempts, and the checks `verdict` recorded this night.
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
 // One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
@@ -1977,7 +2220,9 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 // What a task's record (attempts.mjs) says about this night: exact facts the tool wrote as they happened.
 //   attempt <n> replaced tonight (<the evidence>), branch <b> left for you   a stopped builder's task was taken over
 //   retry used up (<n> of <limit>)                                           no further takeover this night
-//   parked by the tool: builders stopped                                     with the stored question
+//   parked by the tool: builders stopped · failed checks · could not be checked   with the stored question
+//   checks tonight: 1 BLOCK, 1 PARTIAL                                       the reports `verdict` read that did not pass
+//   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
@@ -1987,7 +2232,11 @@ function recordFacts(root, cfg, id, l) {
   const tonight = (x) => x.night === l.stop, used = st.attempts.filter((x) => x.takeover && tonight(x)).length;
   for (const x of st.attempts) if (x.left && x.end === 'superseded' && st.attempts.some((y) => y.n === x.n + 1 && y.takeover && tonight(y))) out.facts.push(`attempt ${x.n} replaced tonight (${cut(x.left.why, 40)})${x.branch ? `, branch ${cut(x.branch, 60)} left for you` : ''}`);
   if (used && used >= cfg.tasks.takeoverLimit) out.facts.push(`retry used up (${used} of ${cfg.tasks.takeoverLimit})`);
-  if (st.needsUser?.why === 'builders-stopped' && Date.parse(st.needsUser.since) / 1000 >= l.start) { out.facts.push('parked by the tool: builders stopped'); out.question = st.needsUser.question; }
+  const parkedWhy = { 'builders-stopped': 'builders stopped', 'failed-checks': 'failed checks', 'not-measured': 'could not be checked' }[st.needsUser?.why];
+  if (parkedWhy && Date.parse(st.needsUser.since) / 1000 >= l.start) { out.facts.push(`parked by the tool: ${parkedWhy}`); out.question = st.needsUser.question; }
+  const bad = ['BLOCK', 'PARTIAL'].map((v) => [v, (st.checks || []).filter((c) => c.night === l.stop && c.verdict === v).length]).filter(([, n]) => n);
+  if (bad.length) out.facts.push(`checks tonight: ${bad.map(([v, n]) => `${n} ${v}`).join(', ')}`);
+  if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
   const open = openAttempt(st);
   if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}`);
   return out;
@@ -2002,7 +2251,7 @@ function parkedQuestion(row) {
   return q;
 }
 function taskEntry(id, row, ev, planned, readable, rec = { facts: [], question: '' }) {
-  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status').at(-1);
+  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status' || e.cmd === 'verdict').at(-1);
   if (!planned && !writes.length) return null;
   const now = !readable ? 'unread' : row === undefined ? 'missing' : classify(row);
   const bad = writes.filter((e) => e.exit !== 0), known = !!SECTION_OF[now];
@@ -2011,7 +2260,7 @@ function taskEntry(id, row, ev, planned, readable, rec = { facts: [], question: 
   const facts = [planned ? 'planned' : 'not in the plan'];
   if (ok.some((e) => e.cmd === 'mint')) facts.push('minted tonight');
   if (writes.length) facts.push(lastOk ? `touched tonight, last accepted: ${lastOk.cmd}${lastOk.text ? ` "${cut(lastOk.text, 60)}"` : ''}` : 'touched tonight, nothing accepted');
-  if (lastSet && lastSet !== lastOk) facts.push(`the night last set ${classify(String(lastSet.text || ''))}`);
+  if (lastSet && lastSet !== lastOk) facts.push(lastSet.cmd === 'verdict' ? `the night's last verdict read ${cut(String(lastSet.text || '').split('/').pop(), 60)}` : `the night last set ${classify(String(lastSet.text || ''))}`);
   if (section === 'unknown' || (section === 'never' && now !== 'OPEN')) facts.push(rowWord);
   facts.push(...rec.facts);
   // the night's `start` was answered "started by day": the task was left exactly as the user had it
@@ -2087,7 +2336,7 @@ export function nightReport(root, opts = {}) {
   section(`FLAGGED BY THE NIGHT, in its own words (${r.flagged.length})`, r.flagged);
   section(`THE GUARD REFUSED ${many(r.guard.length, 'COMMAND')}`, r.guard, refused(false), 20);
   section(`CLAUDE CODE REFUSED ${many(r.denied.length, 'ACTION')} (the window waits for a person after 3 in a row or 20 in total)`, r.denied, refused(true), 20);
-  out.push('Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.');
+  out.push('Each task is listed by the status its row has now, with what the tool recorded about its attempts and its checks.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
   const stuck = listed.filter((t) => t.refused), crashed = listed.filter((t) => t.crashed);
@@ -2210,7 +2459,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  moves: cmdMoves, night: cmdNight, start: cmdStart, reopen: cmdReopen };
+  moves: cmdMoves, night: cmdNight, start: cmdStart, reopen: cmdReopen, verdict: cmdVerdict };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -2224,11 +2473,14 @@ function denied(ctx, e) {
 }
 // Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
 // is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message, reason }, next, exit };
-// start and show add task: { id, status, attempt, holder, sha, parked, question, retryFrom, legacy }. error.reason is a
+// start, show and verdict add task: { id, status, attempt, holder, sha, failedChecks, failLimit, notMeasured, partialLimit,
+// parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
-// not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded.
-// Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (nothing was written: a move outside the table
-// overnight) · 4 busy (the registry lock is held): run it again in a moment.
+// not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, not-built.
+// Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
+// unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
+// (the registry lock is held): run it again in a moment.
 function main() {
   const ctx = { lock: null };
   const json = process.argv.includes('--json');
@@ -2239,7 +2491,7 @@ function main() {
   const journal = (out) => { try { journalCommand(ctx, a, out); } catch { /* best effort */ } };
   const done = (result) => {
     const exit = 0;
-    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, ...(ctx.task ? { task: ctx.task } : {}), exit }));
+    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, ...(ctx.task ? { task: ctx.task } : {}), ...(ctx.parked ? { parked: true } : {}), exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
     journal({ exit, result, last: `OK ${typeof result === 'string' ? result : command}` });
