@@ -791,7 +791,10 @@ function cmdStatus(ctx, a) {
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
-    const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    // The text that followed the old marker stays behind the new status. Text the tool wrote itself there (`verdict`,
+    // `reopen`) is set apart with the separator, so "… by the builder" does not run on into "verifier BLOCK …".
+    const m = LEAD_RE.exec(s), tail = m ? s.slice(m[0].length) : '';
+    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
     if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
     return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });
@@ -894,6 +897,10 @@ function gitTry(dir, args) {
   }
 }
 function placeOf(dir) {
+  // one git call when the checkout has a commit (nearly always); the three questions one by one when that says no
+  // (no commit yet, or not a checkout at all)
+  const all = gitTry(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', 'HEAD', '--abbrev-ref', 'HEAD'])?.split('\n');
+  if (all?.length === 4 && /^[0-9a-f]{40,}$/.test(all[2])) return { worktree: real(all[0]), commonDir: real(all[1]), branch: all[3], head: all[2] };
   const out = gitTry(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
   if (out === null) return null;
   const [top, common] = out.split('\n').map(real);
@@ -938,7 +945,7 @@ const mine = (ctx, att) => (MACHINE_RE.test(att.host || '') ? att.host === machi
 // Asked once per command, and before the lock is taken: these git calls need nothing the lock protects.
 function herePlace(ctx) {
   if (ctx.here !== undefined) return ctx.here;
-  const proj = projectPlace(ctx), here = proj ? placeOf(process.cwd()) : null;
+  const proj = projectPlace(ctx), here = !proj ? null : placeKey(real(process.cwd())) === placeKey(proj.worktree) ? proj : placeOf(process.cwd()); // run from the main checkout's top folder: asked already
   if (!here || placeKey(here.commonDir) !== placeKey(proj.commonDir)) return (ctx.here = null);
   return (ctx.here = { ...here, host: machineId(ctx), main: placeKey(here.worktree) === placeKey(proj.worktree) });
 }
@@ -1442,7 +1449,7 @@ function taskLines(ctx, key, cls) {
 //   ✅ with a passed attempt             that attempt: a BLOCK arriving late reopens the task; PASS, PARTIAL are kept
 //   ⬜ and the report's commit failed     the late report of a second verifier: kept, counted once; a PASS is refused
 //   anything else                         refused: no hand-in (exit 1 by day, 3 overnight)
-const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-f]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/i;
+const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-fA-F]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/; // the ID in upper case, as every command takes it
 // Strict to close: "VERDICT: PASS · <url or checks> · <sha> · <date>", PASS optionally followed by a parenthesis
 // ("PASS (scoped to …)"). Upper case only: verify-change writes an agent's own "VERDICT:" in lower case to defuse it.
 const PASS_RE = /^VERDICT:\s*PASS(\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-fA-F]{7,40})\b/; // the second field: a URL, or the checks in words

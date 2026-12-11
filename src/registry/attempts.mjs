@@ -107,6 +107,10 @@ export function gitTry(dir, args) {
   }
 }
 function placeOf(dir) {
+  // one git call when the checkout has a commit (nearly always); the three questions one by one when that says no
+  // (no commit yet, or not a checkout at all)
+  const all = gitTry(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', 'HEAD', '--abbrev-ref', 'HEAD'])?.split('\n');
+  if (all?.length === 4 && /^[0-9a-f]{40,}$/.test(all[2])) return { worktree: real(all[0]), commonDir: real(all[1]), branch: all[3], head: all[2] };
   const out = gitTry(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
   if (out === null) return null;
   const [top, common] = out.split('\n').map(real);
@@ -151,7 +155,7 @@ export const mine = (ctx, att) => (MACHINE_RE.test(att.host || '') ? att.host ==
 // Asked once per command, and before the lock is taken: these git calls need nothing the lock protects.
 function herePlace(ctx) {
   if (ctx.here !== undefined) return ctx.here;
-  const proj = projectPlace(ctx), here = proj ? placeOf(process.cwd()) : null;
+  const proj = projectPlace(ctx), here = !proj ? null : placeKey(real(process.cwd())) === placeKey(proj.worktree) ? proj : placeOf(process.cwd()); // run from the main checkout's top folder: asked already
   if (!here || placeKey(here.commonDir) !== placeKey(proj.commonDir)) return (ctx.here = null);
   return (ctx.here = { ...here, host: machineId(ctx), main: placeKey(here.worktree) === placeKey(proj.worktree) });
 }
