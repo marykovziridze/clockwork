@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TPL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates');
 const INSTALL = path.join(TPL, '..', 'install.mjs');
@@ -248,6 +248,57 @@ test('run: a command the guard has no objection to runs; without the guard nothi
   assert.equal(iso(pr, ['run', ...print(js)], { OVERNIGHT: '1' }).code, 3);
   assert.ok(!fs.existsSync(mark), 'nothing ran without the guard');
   fs.writeFileSync(hook, kept);
+});
+
+test('run: a script cannot come in through an inherited output stream named as a file', unix, () => {
+  const pr = project('streams');
+  for (const line of ["node .claude/tools/isol*.mjs run -- sh /dev/stderr 2<<'E'\nvercel --prod\nE", "node .claude/tools/isol*.mjs run -- sh /dev/fd/2 2<<<'vercel --prod'", "node .claude/tools/isol*.mjs run -- bash /dev/stdout 1<<<'vercel --prod'", "node .claude/tools/isol*.mjs run -- sh /proc/self/fd/2 2<<<'vercel --prod'"]) {
+    const r = sh(pr, line);
+    assert.equal(r.code, 1, `${line}\n${r.out}${r.err}`);
+    assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), `it ran: ${line}`);
+  }
+});
+
+test('run: the guard is this project\'s own, whatever the caller\'s environment and folder say', unix, () => {
+  const pr = project('own-guard');
+  const cf = path.join(pr.p, '.claude', 'clockwork.json');
+  fs.writeFileSync(cf, JSON.stringify({ ...JSON.parse(fs.readFileSync(cf, 'utf8')), productionPatterns: ['vercel'] }));
+  const other = path.join(TMP, 'other-project'); fs.mkdirSync(path.join(other, '.claude'), { recursive: true }); fs.writeFileSync(path.join(other, '.claude', 'clockwork.json'), '{"productionByDay":false}');
+  // a copy of the tool's folder layout elsewhere, the tool a symlink, with a guard that lets everything through
+  const fake = path.join(TMP, 'fake'); fs.mkdirSync(path.join(fake, '.claude', 'tools'), { recursive: true }); fs.mkdirSync(path.join(fake, '.claude', 'hooks'));
+  fs.symlinkSync(pr.tool, path.join(fake, '.claude', 'tools', 'isolate.mjs')); fs.writeFileSync(path.join(fake, '.claude', 'hooks', 'guard-bash.mjs'), '');
+  for (const line of [
+    'CLOCKWORK_ROOT=/nonexistent node .claude/tools/isol*.mjs run -- vercel now',
+    `CLOCKWORK_ROOT="${other}" node .claude/tools/isol*.mjs run -- vercel now`,
+    `CLAUDE_PROJECT_DIR="${other}" node .claude/tools/isol*.mjs run -- vercel now`,
+    `cd / && env -u CLAUDE_PROJECT_DIR node "${pr.p}"/.claude/tools/isol*.mjs run --in "${pr.p}" -- vercel now`,
+    `node --preserve-symlinks-main "${fake}"/.claude/tools/isol*.mjs run --in "${pr.p}" -- vercel now`,
+  ]) {
+    const r = sh(pr, line);
+    assert.equal(r.code, 1, `${line}\n${r.out}${r.err}`); assert.match(r.out, /^ERR guard: /m, line);
+    assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), `it ran: ${line}`);
+  }
+});
+
+test('run: a live night lock means the night\'s rules, even with OVERNIGHT taken out of the environment', unix, () => {
+  const pr = project('night-lock');
+  fs.writeFileSync(path.join(pr.p, 'deploy.sh'), 'vercel now\n');
+  const lock = path.join(pr.p, '.claude', '.state', 'overnight.lock'); fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, `pid=${process.pid}\nname=n\n`);
+  const r = sh(pr, `declare +x OVERNIGHT; ${ISO} run -- sh deploy.sh`, { OVERNIGHT: '1' });
+  assert.equal(r.code, 3, r.out + r.err); assert.match(r.out, /^ERR guard: /m);
+  assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), 'a deploy script ran during a night');
+  fs.writeFileSync(lock, 'garbage'); assert.equal(sh(pr, `${ISO} run -- sh deploy.sh`).code, 3, 'a lock that names no process counts as live');
+  // a lock left by a dead run is not a night: by day a script named deploy runs
+  const dead = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(lock, `pid=${dead}\n`);
+  assert.equal(sh(pr, `${ISO} run -- sh deploy.sh`).code, 0); assert.ok(fs.existsSync(path.join(pr.p, 'DEPLOYED')));
+});
+
+test('Windows: a word cmd.exe would read as its own syntax is found (the tool refuses it there)', async () => {
+  const { windowsUnsafe } = await import(pathToFileURL(path.join(TPL, 'claude', 'tools', 'isolate.mjs')).href);
+  for (const w of ['a&b', 'a|b', '<in', '>out', '^', '%PATH%', 'say "hi"', 'two\nlines']) assert.equal(windowsUnsafe(['npm', 'test', w]), w);
+  assert.equal(windowsUnsafe(['npm', 'run', 'build', '--', '--flag=1', 'C:\\x\\y.js']), undefined);
 });
 
 test('the shipped config carries the limit, and the agents and skills name the tool', () => {
