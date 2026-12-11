@@ -37,7 +37,7 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 
 ## Checks: `verdict`
 
-`src/registry/verdict.mjs` holds the report reader and the command; the counting helpers (`checkCounts`, `blockedHit`) and the two rules that lean on them (a failed change is refused a second hand-in; VERIFIED by status needs a PASS on record) are in `attempts.mjs`. What must hold on every route is listed at the top of `verdict.mjs`, and `test/task-verdict-routes.test.mjs` walks the routes and checks it after every command (about a minute). `test/task-verdict.test.mjs` covers the cases one by one.
+`src/registry/verdict.mjs` holds the report reader and the command; the counting helpers (`checkCounts`, `blockedHit`) and the two rules that lean on them (a failed change is refused a second hand-in; VERIFIED by status needs a PASS on record) are in `attempts.mjs`. What must hold on every route is listed at the top of `verdict.mjs`, and the walk in `test/task-verdict-walk.mjs` checks it after every command. The walk is cut into four test files (`test/task-verdict-routes*.test.mjs`: the plain routes, after a reopen, after a takeover, and two other starts) so that none runs long; each takes under half a minute alone. `test/task-verdict.test.mjs` covers the cases one by one.
 
 - **The tool reads the report itself** (`readReport`): strict to close, tolerant to fail. The worst of several lines or files wins.
 - **Which commit** (`belongs`): the hand-in, a commit that holds it, one recognised before (`landed`), or its rebased copy (every patch-id of the hand-in among `<the attempt's base>..<the report's commit>`). Else `stale-sha`, and nothing is counted.
