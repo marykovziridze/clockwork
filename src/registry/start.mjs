@@ -120,7 +120,11 @@ export function cmdStart(ctx, a) {
     if (N.on && here.main) stop('main-checkout', `run it from the builder's worktree: overnight no task is built in the main checkout`);
     const open = openAttempt(st);
     if (open && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
-    if (cls !== 'OPEN') stop(['BUILT', 'VERIFYING'].includes(cls) ? 'built' : 'not-open', ['BUILT', 'VERIFYING'].includes(cls) ? `${key} is built: verify it (the row is ${cls}); nothing to start` : `${key} is ${cls}, not ⬜ OPEN: an attempt starts on an open task`);
+    if (cls !== 'OPEN') {
+      const built = ['BUILT', 'VERIFYING'].includes(cls);
+      if (built) ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is reworked>"   (only for a rework, after a verifier's PARTIAL or BLOCK; then start again)`;
+      stop(built ? 'built' : 'not-open', built ? `${key} is built: verify it (the row is ${cls}); nothing to start. A rework starts from ⬜ OPEN` : `${key} is ${cls}, not ⬜ OPEN: an attempt starts on an open task`);
+    }
     if (!here.head) stop('no-place', 'this checkout has no commit yet: commit once, then start');
     if (!open) {
       const att = newAttempt(st, here, N, false);
