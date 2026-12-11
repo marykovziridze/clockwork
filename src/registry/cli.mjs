@@ -131,7 +131,7 @@ function denied(ctx, e) {
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
-// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, not-built.
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
 // unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
 // (the registry lock is held): run it again in a moment.

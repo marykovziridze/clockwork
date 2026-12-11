@@ -73,9 +73,8 @@ test('✅ VERIFIED by a plain status is refused while no PASS is on record for t
     assert.equal(r.j.next, undefined, 'no NEXT: a verdict on that report would be refused too');
   }
   // …and the verdict on that earlier commit counts nothing: it names the command that records the new one
-  const r = refused(p, p.root, ['verdict', 'T-1', old], '1 stale-sha');
-  assert.match(r.j.next, new RegExp(`^cd "${p.w1.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" && node ".*registry\\.mjs" status T-1 "🔧 BUILT"`));
-  assert.equal(refused(p, p.root, ['verdict', 'T-1', old], '1 stale-sha', { night: true }).j.next, r.j.next, 'overnight too, while the worktree is there');
+  // …and the verdict on that earlier commit counts nothing. No NEXT: setting 🔧 BUILT again would record the same commit
+  for (const night of [false, true]) assert.equal(refused(p, p.root, ['verdict', 'T-1', old], '1 stale-sha', { night }).j.next, undefined);
   assert.equal(p.rec('T-1').checks.length, 0);
 });
 
@@ -283,6 +282,7 @@ test('the reader: markdown marks, the template line, several lines (the worst wi
     [(s) => [`VERDICT: BLOCK · the PASS criteria were PARTIAL at best · ${s}`], 'OPEN'],
     [(s) => [`verdict: PASS · checks · ${s} · 2026-12-11`, 'VERDICT: PARTIAL · checks'], 'BUILT'],
     [(s) => [`VERDICT: PASS (scoped to SP; not measured in this run: TY, CO) · checks · ${s} · 2026-12-11`], 'VERIFIED'],
+    [(s) => [`VERDICT: PASS · npm test, lint · ${s} · 2026-12-11`], 'VERIFIED'], // no web surface: the checks, in words, where the URL stands
   ];
   for (const [lines, want] of cases) {
     const p = built(), r = verdict(p, report(p, p.sha, body(lines(s7(p.sha)))));
@@ -458,4 +458,96 @@ test('a parked task from an attempt record written by hand: verdict is refused h
   const p = project(['🔧 BUILT']), w1 = p.wt('w1'), sha = p.commit(w1, 'one.txt', 'one\n');
   craft(p, record('T-1', [attempt({ worktree: w1, branch: 'w1', commonDir: common(p), base: p.base, sha })], { needsUser: { why: 'builders-stopped', since: iso(Date.now()), question: 'Two builders stopped halfway. Reopen, or split the task?' } }));
   refused(p, p.root, ['verdict', 'T-1', report(p, sha, 'PASS')], '3 parked');
+});
+
+// ---------------------------------------------------------------- found in review
+test('a hand-in with no commit of its own since `start` has no change id: two such hand-ins are not "the same change"', () => {
+  const p = project(['⬜ OPEN']);
+  const a = p.commit(p.root, 'app.txt', 'A\n'); // a solo session in the main checkout, by day: commit, then start and hand in
+  assert.equal(reg(p.root, ['start', 'T-1']).code, 0); assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  assert.deepEqual([p.rec('T-1').attempts[0].patches, p.rec('T-1').attempts[0].change], [[], null]);
+  assert.equal(verdict(p, report(p, a, 'BLOCK')).tag, '0');
+  const b = p.commit(p.root, 'app.txt', 'B, the fix\n');
+  assert.equal(reg(p.root, ['start', 'T-1']).code, 0);
+  assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT']).tag, '0', 'the fix is a new commit, not the failed change');
+  assert.equal(verdict(p, report(p, b, 'PASS')).tag, '0');
+});
+
+test('✅ after --look-owed reads the report again: a report changed since the PASS was read closes nothing', () => {
+  const p = built(), rel = report(p, p.sha, 'PASS');
+  assert.equal(reg(p.root, ['verdict', 'T-1', rel, '--look-owed']).code, 0);
+  fs.appendFileSync(path.join(p.root, rel), 'VERDICT: PARTIAL · on a second look, the footer was not measured\n');
+  const r = refused(p, p.root, ['status', 'T-1', `✅ VERIFIED the user's look 2026-12-11 · verifier PASS ${rel}`], '1 no-verdict');
+  assert.match(r.j.error.message, /has changed since the tool read its PASS/);
+  assert.equal(r.j.next, undefined);
+});
+
+test('a task closed by the earlier version (✅ with its attempt still open): a late BLOCK is judged against that attempt, ends it, and the next builder can start', () => {
+  const p = project(['✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-verify-abc1234.md']);
+  const w1 = p.wt('w1'), sha = p.commit(w1, 'one.txt', 'one\n');
+  craft(p, record('T-1', [attempt({ worktree: w1, branch: 'w1', commonDir: common(p), base: p.base, sha })]));
+  refused(p, p.root, ['verdict', 'T-1', report(p, p.base, 'BLOCK')], '1 stale-sha'); // not for any commit: the base is not what was handed in
+  const r = verdict(p, report(p, sha, 'BLOCK'));
+  assert.equal(r.tag, '0', r.out);
+  assert.match(p.row('T-1'), /⬜ OPEN verifier BLOCK after PASS sha [0-9a-f]{7} · 1 of 2 failed checks/);
+  assert.deepEqual(p.rec('T-1').attempts.map((x) => x.end), ['blocked']);
+  p.night();
+  assert.equal(reg(p.wt('w2'), ['start', 'T-1'], { night: true }).tag, '0', 'nobody holds it: a new builder starts, also overnight');
+});
+
+test('a hand-in recorded by the earlier version (no change id) that failed is still refused a second time, by its own fingerprint', () => {
+  const p = built(), st = p.rec('T-1');
+  delete st.attempts[0].change; fs.writeFileSync(p.file('T-1'), JSON.stringify(st, null, 1) + '\n');
+  assert.equal(verdict(p, report(p, p.sha, 'BLOCK')).tag, '0');
+  assert.equal(reg(p.w1, ['start', 'T-1']).code, 0);
+  sh(p.w1, 'git', ['commit', '-q', '--amend', '-m', 'the same change, a new message']);
+  assert.notEqual(sh(p.w1, 'git', ['rev-parse', 'HEAD']), p.sha);
+  refused(p, p.w1, ['status', 'T-1', '🔧 BUILT'], '1 already-failed');
+});
+
+test('the fence also holds for a rebased copy of the replaced builder\'s commits, on top of the new hand-in', () => {
+  const p = project(['⬜ OPEN']), w1 = p.wt('w1'), w2 = p.wt('w2');
+  assert.equal(reg(w1, ['start', 'T-1']).code, 0);
+  p.commit(w1, 'old.txt', 'the first builder\'s half\n');
+  assert.equal(reg(w2, ['start', 'T-1', '--reason', 'the first builder stopped']).code, 0);
+  const n1 = p.commit(w2, 'one.txt', 'done\n');
+  assert.equal(reg(w2, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  sh(w1, 'git', ['rebase', '-q', 'w2']);
+  const copy = sh(w1, 'git', ['rev-parse', 'HEAD']);
+  assert.notDeepEqual(p.rec('T-1').attempts[0].left.own, [copy], 'a new commit id: the old one is not its ancestor');
+  const r = refused(p, p.root, ['verdict', 'T-1', report(p, copy, 'PASS')], '3 replaced');
+  assert.match(r.j.error.message, /holds the commits of attempt 1 \(branch w1\), which was replaced/);
+  assert.equal(verdict(p, report(p, n1, 'PASS')).tag, '0', 'the new builder\'s own commit is verified');
+});
+
+test('a report\'s commit is read as a commit id only: a branch named like it does not stand in', () => {
+  const p = built(), other = p.commit(p.wt('w2'), 'two.txt', 'two\n');
+  p.g('branch', s7(other), p.sha); // a branch whose name is the other commit's short id, pointing at the hand-in
+  refused(p, p.root, ['verdict', 'T-1', report(p, other, 'PASS')], '1 stale-sha');
+});
+
+test('a verdict file is a real file: a link named for this task to another task\'s report is refused', { skip: process.platform === 'win32' ? 'symlinks need a privilege' : false }, () => {
+  const p = built();
+  report(p, p.sha, 'PASS', { id: 'T-2' });
+  fs.symlinkSync(`T-2-verify-${s7(p.sha)}.md`, path.join(p.root, REPORTS, `T-1-verify-${s7(p.sha)}.md`));
+  assert.match(refused(p, p.root, ['verdict', 'T-1', `${REPORTS}/T-1-verify-${s7(p.sha)}.md`], '1 bad-report').j.error.message, /is a link/);
+});
+
+test('a report counts once by its path: the same file with a line added is refused, not counted again', () => {
+  const p = built(), rel = report(p, p.sha, 'PARTIAL');
+  assert.equal(verdict(p, rel).j.task.notMeasured, 1);
+  fs.appendFileSync(path.join(p.root, rel), 'one more line\n');
+  for (let i = 0; i < 2; i++) assert.match(refused(p, p.root, ['verdict', 'T-1', rel], '1 report-changed').j.error.message, /is on record already \(PARTIAL\) and has changed since/);
+  assert.deepEqual([p.rec('T-1').checks.length, p.rec('T-1').needsUser], [1, null]);
+});
+
+test('a late BLOCK on the earlier, failed commit while the rebuild is handed in: kept, counted once, and nothing sends the builder in a circle', () => {
+  const p = built(), first = p.sha;
+  assert.equal(verdict(p, report(p, first, 'BLOCK')).tag, '0');
+  rebuild(p);
+  const row = p.row('T-1'), late = verdict(p, report(p, first, 'BLOCK', { label: 'refuter' }));
+  assert.equal(late.tag, '0', late.out);
+  assert.match(late.result, /recorded; the row stays BUILT \(that commit had failed already: it counts once, 1 of 2 failed checks\)/);
+  assert.deepEqual([p.row('T-1'), late.j.task.failedChecks, p.rec('T-1').attempts.at(-1).end], [row, 1, null]);
+  assert.equal(refused(p, p.root, ['verdict', 'T-1', report(p, first, 'PASS', { label: 'r3' })], '1 already-failed').j.next, undefined);
 });

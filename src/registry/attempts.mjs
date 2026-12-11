@@ -246,19 +246,27 @@ export function commitTask(ctx, st, live, row, newLine) {
 export function fingerprint(worktree, base, head) {
   try {
     if (Number(git(worktree, ['rev-list', '--count', `${base}..${head}`])) > 500) return null;
-    const log = spawnSync('git', ['-C', worktree, 'log', '-p', '--binary', `${base}..${head}`], { maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
-    if (log.status !== 0) return null;
-    const ids = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 20_000 });
-    if (ids.status !== 0) return null;
-    const patches = ids.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean).sort();
-    return { patches, print: sha(patches.join('\n')).slice(0, 12) };
+    const patches = patchIds(worktree, [`${base}..${head}`]);
+    return patches && { patches, print: sha(patches.join('\n')).slice(0, 12) };
   } catch { return null; }
 }
+// The patch-ids of the commits `revs` names (a range, or --no-walk and a list of commits), sorted. null: not worked out.
+export function patchIds(dir, revs) {
+  try {
+    const log = spawnSync('git', ['-C', dir, 'log', '-p', '--binary', ...revs], { maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
+    if (log.status !== 0) return null;
+    const ids = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 20_000 });
+    return ids.status !== 0 ? null : ids.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean).sort();
+  } catch { return null; }
+}
+// A fingerprint as an id of the change: none for an empty list of patches (a hand-in with no commit of its own since
+// `start`): every such hand-in would carry the same id, and the second would read as "the same change".
+export const printOf = (fp) => (fp?.patches?.length ? fp.print : null);
 // The same change, measured against the main checkout's HEAD instead of the attempt's own base (see attempt.change).
 function changeOf(ctx, dir, base, head, fp) {
   const main = projectPlace(ctx)?.head;
-  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return fp?.print ?? null;
-  return fingerprint(dir, main, head)?.print ?? fp?.print ?? null;
+  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return printOf(fp);
+  return printOf(fingerprint(dir, main, head)) ?? printOf(fp);
 }
 // ---------- what the checks on record add up to (written by `verdict` only) ----------
 // Failed checks: the different builder commits (by `change`, else by sha) with a BLOCK, after `floor`; two verifiers
@@ -270,7 +278,9 @@ export function checkCounts(st, sha) {
 }
 // The BLOCK on record for one of these commits or for this change, if any. `floor` does not apply: the user's reopen
 // resets the count, and a commit that failed stays refused.
-export const blockedHit = (st, shas, change = null) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!change && c.change === change))) || null;
+// `changes`: the ids the change goes by (its `change`, and its own fingerprint: a check recorded before `change`
+// existed carries that one).
+export const blockedHit = (st, shas, changes = []) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!c.change && changes.includes(c.change)))) || null;
 export const isAncestor = (dir, a, b) => { if (gitTry(dir, ['merge-base', '--is-ancestor', a, b]) === null) return false; return true; };
 // Before the lock: the places, and for the holder's own hand-in the fingerprint of its commits (the slow part: a
 // `git log -p`). Inside the lock the hand-in reads HEAD again and uses this only when nothing moved meanwhile.
@@ -353,7 +363,7 @@ export function holderRule(ctx, a, t, id, from, to) {
       // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
       // every commit the main branch gained since as part of this change.)
       const pre = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre : null, fp = pre ? pre.fp : fingerprint(dir, open.base, head);
-      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], change);
+      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], [change, printOf(fp)]);
       if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
       if (st.pass && st.pass.sha !== head) st.pass = null; // a PASS is for the commit it checked
       Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change }, fp || {}, by ? { handedInBy: by } : {});
@@ -366,6 +376,9 @@ export function holderRule(ctx, a, t, id, from, to) {
   }
   if (to === 'VERIFIED' && from !== 'VERIFIED' && !st.legacy && open) {
     const named = [...String(a._[2] || '').matchAll(/([A-Z]+-\d+-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)/gi)].map((m) => ({ name: m[1], sha: m[2].toLowerCase() }));
+    // the report is read again: the PASS on record is for the file as it was (its content hash), not for what it says now
+    const asRead = () => { try { const [rel, hash] = String(st.pass.file).split('#'); return sha(fs.readFileSync(path.join(ctx.root, rel), 'utf8')).slice(0, 12) === hash; } catch { return false; } };
+    if (st.pass && st.pass.sha === open.sha && named.some((r) => r.name === st.pass.report) && !asRead()) { ctx.next = null; stop('no-verdict', `${id}: ${st.pass.report} has changed since the tool read its PASS, so that PASS closes nothing. A new check writes a new report name (a label such as -r2), and registry.mjs verdict ${id} reads it`); }
     if (!st.pass || st.pass.sha !== open.sha || !named.some((r) => r.name === st.pass.report)) {
       // NEXT names `verdict` only for a report on the commit handed in: that one the tool takes
       const fits = open.sha ? named.find((r) => open.sha.startsWith(r.sha)) : null;
