@@ -27,26 +27,39 @@ const run = (cwd, args, night) => new Promise((done) => execFile(process.execPat
 // The reports of the walk: on each builder's commit a PASS, a BLOCK and two PARTIALs (two runs); a PASS and a BLOCK
 // on the base commit, which is older than anything handed in, and on `both`, a merge that holds both builders' commits
 // (merged forward for either of them, and fenced once one of them was replaced).
-const REPORTS = [['w1', 'PASS', ''], ['w1', 'BLOCK', 'refuter'], ['w1', 'PARTIAL', 'p1'], ['w1', 'PARTIAL', 'p2'], ['w2', 'PASS', ''], ['w2', 'BLOCK', 'refuter'], ['w2', 'PARTIAL', 'p1'], ['w2', 'PARTIAL', 'p2'], ['old', 'PASS', ''], ['old', 'BLOCK', 'refuter'], ['both', 'PASS', ''], ['both', 'BLOCK', 'refuter']];
+const REPORTS = [['w1', 'PASS', ''], ['w1', 'BLOCK', 'refuter'], ['w1', 'PARTIAL', 'p1'], ['w1', 'PARTIAL', 'p2'], ['w2', 'PASS', ''], ['w2', 'BLOCK', 'refuter'], ['w2', 'PARTIAL', 'p1'], ['w2', 'PARTIAL', 'p2'], ['old', 'PASS', ''], ['old', 'BLOCK', 'refuter'], ['both', 'PASS', ''], ['both', 'BLOCK', 'refuter'],
+  ['w1', 'BLOCK', 'late'], ['copy', 'PASS', '']]; // a third verifier's BLOCK on the first builder's commit; `copy`: that commit rebased onto the second builder's
 
-function copyOf() {
+function copyOf(setup = () => {}) {
   const p = project(['⬜ OPEN']);
   p.w1 = p.wt('w1'); p.w2 = p.wt('w2');
   p.sha = { old: p.base, w1: p.commit(p.w1, 'one.txt', 'one\n'), w2: p.commit(p.w2, 'two.txt', 'two\n') };
   const merge = p.wt('both', 'w1'); sh(merge, 'git', ['merge', '-q', '--no-ff', '-m', 'both builders', 'w2']);
   p.sha.both = sh(merge, 'git', ['rev-parse', 'HEAD']);
-  p.holds = { [p.sha.old]: [p.sha.old], [p.sha.w1]: [p.sha.w1], [p.sha.w2]: [p.sha.w2], [p.sha.both]: [p.sha.both, p.sha.w1, p.sha.w2] }; // the commits of the walk a report's commit holds
+  p.holds = { [p.sha.old]: [p.sha.old], [p.sha.w1]: [p.sha.w1, p.sha.old], [p.sha.w2]: [p.sha.w2, p.sha.old], [p.sha.both]: [p.sha.both, p.sha.w1, p.sha.w2, p.sha.old] }; // the commits of the walk a report's commit holds
+  const pick = p.wt('copy', 'w2'); sh(pick, 'git', ['cherry-pick', p.sha.w1]);
+  p.sha.copy = sh(pick, 'git', ['rev-parse', 'HEAD']);
+  p.holds[p.sha.copy] = [p.sha.copy, p.sha.w2, p.sha.old];
+  p.copies = { [p.sha.copy]: [p.sha.w1] }; // …and the commits it holds a rebased copy of
+  p.g('branch', p.sha.old.slice(0, 7), p.sha.w1); // a branch named like the old commit's short id, pointing at the first builder's commit
+  p.headOf = { [fs.realpathSync(p.root)]: p.sha.old, [p.w1]: p.sha.w1, [p.w2]: p.sha.w2 };
   p.night();
   fs.mkdirSync(path.join(p.root, '.claude', 'reports'), { recursive: true });
   p.report = {};
   for (const [who, verdict, label] of REPORTS) {
     const s7 = p.sha[who].slice(0, 7), rel = `.claude/reports/T-1-verify-${s7}${label ? `-${label}` : ''}.md`;
-    fs.writeFileSync(path.join(p.root, rel), `VERDICT: ${verdict} · checks · ${s7} · 2026-12-01\n${verdict === 'PARTIAL' ? `NOT MEASURED: run ${label}\n` : ''}`);
+    // the second builder's PASS names its checks in words where a URL would stand (a project with no web surface)
+    fs.writeFileSync(path.join(p.root, rel), `VERDICT: ${verdict} · ${who === 'w2' ? 'npm test, lint' : 'checks'} · ${s7} · 2026-12-01\n${verdict === 'PARTIAL' ? `NOT MEASURED: run ${label}\n` : ''}`);
     p.report[`${who} ${verdict} ${label}`.trim()] = rel;
   }
+  // a link named as this task's report on the first builder's commit, to another task's PASS for it
+  fs.writeFileSync(path.join(p.root, '.claude', 'reports', `T-9-verify-${p.sha.w1.slice(0, 7)}.md`), `VERDICT: PASS · checks · ${p.sha.w1.slice(0, 7)} · 2026-12-01\n`);
+  p.report['w1 LINK'] = `.claude/reports/T-1-verify-${p.sha.w1.slice(0, 7)}-ln.md`;
+  if (process.platform !== 'win32') fs.symlinkSync(`T-9-verify-${p.sha.w1.slice(0, 7)}.md`, path.join(p.root, p.report['w1 LINK']));
   // the first builder took the task before its commit, so that commit is its own (what a takeover fences)
   craft(p, record('T-1', [attempt({ worktree: p.w1, branch: 'w1', commonDir: common(p), base: p.base })]));
   p.md = path.join(p.root, '.claude', 'TASKS.md');
+  setup(p);
   p.esc = JSON.stringify(p.dir).slice(1, -1); // the folder as it stands inside the record's JSON
   return p;
 }
@@ -55,8 +68,9 @@ function look(p) {
   const row = p.row('T-1'), cls = Object.keys(MARK).find((k) => row.includes(`| ${MARK[k]}`)), rec = p.rec('T-1'), open = rec.attempts.filter((x) => !x.end).at(-1) || null;
   const who = (w) => (w === p.w1 ? 'w1' : w === p.w2 ? 'w2' : 'main'), n = counts(rec);
   const fenced = rec.attempts.filter((x) => ['superseded', 'stopped'].includes(x.end) && !x.fenceOff).flatMap((x) => x.left?.own || []);
+  const inside = (sha) => [...(p.holds[sha] || [sha]), ...(p.copies[sha] || [])]; // what a report's commit holds, as it is or as a copy
   const partial = open?.sha ? new Set(rec.checks.slice(rec.floor).filter((c) => c.verdict === 'PARTIAL' && c.sha === open.sha).map((c) => c.file)).size : 0;
-  return { row, cls, rec, open, sha: open?.sha ?? null, parked: !!rec.needsUser, fenced, ...n,
+  return { row, cls, rec, open, sha: open?.sha ?? null, parked: !!rec.needsUser, fenced, inside, ...n,
     key: [cls, open ? `${who(open.worktree)} ${open.sha ? 'handed in' : 'started'}` : 'no attempt', rec.needsUser ? `parked ${rec.needsUser.why}` : '', n.failed ? `${n.failed} failed` : '', partial ? `${partial} not measured` : '',
       rec.pass ? (rec.pass.lookOwed ? 'PASS, look owed' : 'PASS') : '', rec.floor ? 'reopened' : '', fenced.length ? 'a fence' : ''].filter(Boolean).join(' · ') };
 }
@@ -66,6 +80,10 @@ function look(p) {
 function movesOf() {
   const moves = [];
   for (const actor of ['w1', 'w2']) for (const when of ['day', 'reason', 'night']) moves.push({ actor, when, cmd: 'start' });
+  moves.push({ actor: 'main', when: 'day', cmd: 'start' }); // a solo session in the main checkout: a hand-in with no commit of its own
+  moves.push({ actor: 'main', when: 'day', cmd: 'status', to: 'VERIFIED', tamper: true }); // ✅ after the report on record got a line added
+  moves.push({ actor: 'main', when: 'day', cmd: 'verdict', file: 'w1 PARTIAL p1', tamper: true }); // a report handed in again with a line added
+  if (process.platform !== 'win32') moves.push({ actor: 'main', when: 'day', cmd: 'verdict', file: 'w1 LINK' });
   for (const [actor, when] of [['w1', 'day'], ['w1', 'night'], ['w2', 'day'], ['w2', 'night'], ['main', 'day'], ['main', 'reason']]) moves.push({ actor, when, cmd: 'status', to: 'BUILT' });
   for (const to of ['OPEN', 'VERIFYING', 'VERIFIED', 'VOID']) moves.push({ actor: 'main', when: 'day', cmd: 'status', to });
   for (const to of ['OPEN', 'VERIFIED']) moves.push({ actor: 'main', when: 'reason', cmd: 'status', to });
@@ -77,8 +95,8 @@ function movesOf() {
   return moves;
 }
 
-test('every route through verdict: nothing is verified, counted, parked or un-parked except as the rules say', async () => {
-  const copies = Array.from({ length: COPIES }, () => copyOf()), p0 = copies[0];
+async function walk(setup, { depth = 8, musts = [], least = 0 } = {}) {
+  const copies = Array.from({ length: COPIES }, () => copyOf(setup)), p0 = copies[0];
   const snap = (p) => ({ md: fs.readFileSync(p.md, 'utf8'), rec: fs.readFileSync(p.file('T-1'), 'utf8').split(p.esc).join(p0.esc) });
   const put = (p, s) => { fs.writeFileSync(p.md, s.md); fs.writeFileSync(p.file('T-1'), s.rec.split(p0.esc).join(p.esc)); };
   const start = look(p0), seen = new Map([[start.key, 'the start']]), queue = [{ s: snap(p0), route: start.key, n: 0 }];
@@ -91,8 +109,12 @@ test('every route through verdict: nothing is verified, counted, parked or un-pa
         const before = look(p), cwd = { w1: p.w1, w2: p.w2, main: p.root }[m.actor], files = snap(p), night = m.when === 'night';
         const text = m.cmd === 'status' ? (m.to === 'VERIFIED' ? `✅ VERIFIED the user's look 2026-12-01 · verifier PASS ${p.report['w1 PASS']}` : `${MARK[m.to]} set by the walk`) : null;
         const args = [m.cmd, 'T-1', ...(text ? [text] : []), ...(m.cmd === 'verdict' ? [p.report[m.file], ...(m.look ? ['--look-owed'] : [])] : []), ...(m.when === 'reason' ? ['--reason', 'the user said so'] : [])];
+        // `tamper`: the report this move rests on gets a line added first (and is put back afterwards)
+        const tampered = m.tamper ? path.join(p.root, m.cmd === 'verdict' ? p.report[m.file] : before.rec.pass ? `.claude/reports/${before.rec.pass.report}` : p.report['w1 PASS']) : null, was = tampered && fs.readFileSync(tampered, 'utf8');
+        if (tampered) fs.writeFileSync(tampered, `${was}a line added after the tool read it\n`);
         const r = await run(cwd, args, night), after = look(p);
-        const route = `${at.route} → ${m.cmd}${m.to ? ` ${m.to}` : ''}${m.file ? ` ${m.file}${m.look ? ' --look-owed' : ''}` : ''} (${m.actor}, ${m.when}: exit ${r.tag}) → ${after.key}`;
+        if (tampered) fs.writeFileSync(tampered, was);
+        const route = `${at.route} → ${m.cmd}${m.to ? ` ${m.to}` : ''}${m.file ? ` ${m.file}${m.look ? ' --look-owed' : ''}` : ''}${m.tamper ? ' (the report changed)' : ''} (${m.actor}, ${m.when}: exit ${r.tag}) → ${after.key}`;
         edges++;
         assert.ok([0, 1, 3].includes(r.code), `${route}: the command crashed`);
         // 1. a refusal changes nothing: neither the row nor the record
@@ -101,20 +123,22 @@ test('every route through verdict: nothing is verified, counted, parked or un-pa
         //    is not a replaced builder's own; a status closes only what `verdict --look-owed` passed
         if (after.cls === 'VERIFIED' && before.cls !== 'VERIFIED') {
           const pass = after.rec.pass;
-          assert.ok(pass && before.sha && pass.sha === before.sha && p.holds[pass.checked].includes(before.sha), `${route}: verified without a PASS on record for the commit handed in`);
+          assert.ok(pass && before.sha && pass.sha === before.sha && before.inside(pass.checked).includes(before.sha), `${route}: verified without a PASS on record for the commit handed in`);
+          assert.ok(!m.tamper, `${route}: verified on a report that changed after the tool read it`);
           assert.ok(m.cmd === 'verdict' ? /PASS/.test(m.file) && !m.look : m.cmd === 'status' && before.rec.pass?.lookOwed === true && before.rec.pass.sha === before.sha, `${route}: verified by something else than a PASS report`);
           assert.ok(!before.blocked.has(pass.checked), `${route}: a commit that failed a check was verified`);
-          assert.ok(!p.holds[pass.checked].some((c) => before.fenced.includes(c)), `${route}: a commit that holds a replaced builder's own commit was verified`);
+          assert.ok(!before.inside(pass.checked).some((c) => before.fenced.includes(c)), `${route}: a commit that holds a replaced builder's own commit, or a copy of it, was verified`);
         }
         // 3. a PASS on record next to an open attempt is for that attempt's commit (else the task was closed with it)
         if (after.rec.pass && after.open) assert.equal(after.rec.pass.sha, after.sha, `${route}: a PASS outlived its commit`);
         // 4. the checks change only through verdict; each report is on record once; every check is about the commit
         //    an attempt handed in (here nothing is rebased, so that is the commit the report names)
         if (m.cmd !== 'verdict') assert.deepEqual(after.rec.checks, before.rec.checks, `${route}: the checks changed without a verdict`);
-        assert.equal(new Set(after.rec.checks.map((c) => c.file)).size, after.rec.checks.length, `${route}: a report is on record twice`);
+        assert.equal(new Set(after.rec.checks.map((c) => c.report)).size, after.rec.checks.length, `${route}: a report is on record twice`);
         for (const c of after.rec.checks.slice(before.rec.checks.length)) {
-          assert.ok(p.holds[c.checked].includes(c.sha) && after.rec.attempts.some((x) => x.n === c.attempt && x.sha === c.sha), `${route}: a check on a commit nobody handed in`);
-          assert.ok(!p.holds[c.checked].some((x) => before.fenced.includes(x)), `${route}: a check on a replaced builder's own commit was counted`);
+          assert.ok(before.inside(c.checked).includes(c.sha) && after.rec.attempts.some((x) => x.n === c.attempt && x.sha === c.sha), `${route}: a check on a commit nobody handed in`);
+          assert.ok(!before.inside(c.checked).some((x) => before.fenced.includes(x)), `${route}: a check on a replaced builder's own commit was counted`);
+          assert.ok(c.checked === p.sha[m.file.split(' ')[0]] && c.report === path.basename(p.report[m.file]) && c.report.startsWith('T-1-verify-'), `${route}: the check is not about the commit, or not from the file, the report's name says`);
           assert.ok(c.verdict !== 'PASS' || !before.blocked.has(c.checked), `${route}: a PASS for a commit that failed was taken`);
         }
         if (m.cmd !== 'reopen') assert.equal(after.rec.floor, before.rec.floor, `${route}: the count was reset without the user's reopen`);
@@ -127,6 +151,10 @@ test('every route through verdict: nothing is verified, counted, parked or un-pa
         // 6. a commit that failed stays failed, also after a reopen
         for (const sha of before.blocked) assert.ok(after.blocked.has(sha), `${route}: a failed commit was forgotten`);
         if (after.sha && after.sha !== before.sha) assert.ok(!before.blocked.has(after.sha), `${route}: a failed commit was handed in again`);
+        //    …and only that: a hand-in is refused as "already failed" only for a commit that did (nothing is rebased here)
+        if (r.tag === '1 already-failed' && m.cmd === 'status') assert.ok(before.blocked.has(p.headOf[before.open.worktree]), `${route}: a commit that never failed was refused as the failed change`);
+        //    a BLOCK that sends the row back to ⬜ OPEN ends the attempt it was about: the next builder starts, no takeover
+        if (m.cmd === 'verdict' && after.cls === 'OPEN' && before.cls !== 'OPEN') assert.equal(after.open, null, `${route}: the row is ⬜ OPEN and the blocked attempt still holds the task`);
         // 7. the command a refusal names as NEXT is accepted: start and ⬜ OPEN by the row they need, the others by running them
         if (r.code !== 0 && /^registry\.mjs start /.test(r.j.next || '')) assert.ok(before.cls === 'OPEN' && !before.parked, `${route}: NEXT names start, which this row refuses (${r.j.next})`);
         if (r.code !== 0 && /^registry\.mjs status T-1 "⬜ OPEN/.test(r.j.next || '')) assert.ok(ALLOWED_TO_OPEN.includes(before.cls) && !before.parked, `${route}: NEXT names ⬜ OPEN, which this row refuses`);
@@ -134,16 +162,29 @@ test('every route through verdict: nothing is verified, counted, parked or un-pa
         if (cd || vd) {
           const next = cd ? await run(cd[1], ['status', 'T-1', '🔧 BUILT'], night) : await run(p.root, ['verdict', 'T-1', vd[1]], night);
           assert.equal(next.code, 0, `${route}: NEXT (${r.j.next}) is refused in turn: ${next.j.error?.message}`);
+          if (cd) assert.equal((await run(cwd, args, night)).code, 0, `${route}: after its NEXT (${r.j.next}) the same command is refused again: a circle`);
           put(p, files);
         }
-        if (r.code === 0 && !seen.has(after.key)) { seen.set(after.key, route); if (after.cls !== 'VOID' && at.n + 1 < 8) queue.push({ s: snap(p), route: after.key, n: at.n + 1 }); }
+        if (r.code === 0 && !seen.has(after.key)) { seen.set(after.key, route); if (after.cls !== 'VOID' && !/· main .*(reopened|a fence|PASS)/.test(after.key) && at.n + 1 < depth) queue.push({ s: snap(p), route: after.key, n: at.n + 1 }); }
       }
     }));
-    assert.ok(seen.size <= 220, `more than 220 states (${[...seen.keys()].join(' | ')})`);
+    assert.ok(seen.size <= 260, `more than 260 states (${[...seen.keys()].join(' | ')})`);
   }
-  // what has to be reachable (a rule that refuses too much is a bug too)
-  const musts = ['VERIFIED · no attempt · PASS', 'VERIFYING · w1 handed in · PASS, look owed', 'OPEN · no attempt · 1 failed', 'BUILT · w1 handed in · 1 not measured',
-    'PARKED · no attempt · parked failed-checks · 2 failed', 'PARKED · no attempt · parked not-measured', 'OPEN · no attempt · reopened', 'BUILT · w2 handed in · a fence', 'VERIFIED · no attempt · PASS · a fence', 'VERIFIED · no attempt · 1 failed · PASS'];
   for (const m of musts) assert.ok(seen.has(m), `"${m}" is never reached; reached: ${[...seen.keys()].sort().join(' | ')}`);
-  assert.ok(edges > 1000, `${edges} commands`);
+  assert.ok(edges > least, `${edges} commands`);
+}
+
+test('every route through verdict: nothing is verified, counted, parked or un-parked except as the rules say', async () => {
+  // what has to be reachable (a rule that refuses too much is a bug too)
+  await walk(() => {}, { least: 1000, musts: ['VERIFIED · no attempt · PASS', 'VERIFYING · w1 handed in · PASS, look owed', 'OPEN · no attempt · 1 failed', 'BUILT · w1 handed in · 1 not measured',
+    'PARKED · no attempt · parked failed-checks · 2 failed', 'PARKED · no attempt · parked not-measured', 'OPEN · no attempt · reopened', 'BUILT · w2 handed in · a fence', 'VERIFIED · no attempt · PASS · a fence', 'VERIFIED · no attempt · 1 failed · PASS',
+    'BUILT · main handed in', 'BUILT · w2 handed in · 1 failed'] });
+});
+
+test('the same from a task the earlier version closed (✅ with its attempt still open, a hand-in with no change id)', async () => {
+  await walk((p) => {
+    const s7 = p.sha.w1.slice(0, 7);
+    fs.writeFileSync(p.md, fs.readFileSync(p.md, 'utf8').replace('| ⬜ OPEN |', `| ✅ VERIFIED verifier PASS sha ${s7} · .claude/reports/T-1-verify-${s7}.md |`));
+    craft(p, record('T-1', [attempt({ worktree: p.w1, branch: 'w1', commonDir: common(p), base: p.base, sha: p.sha.w1 })]));
+  }, { depth: 3, least: 100, musts: ['OPEN · no attempt · 1 failed', 'OPEN · w2 started · 1 failed'] });
 });

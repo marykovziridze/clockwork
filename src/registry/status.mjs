@@ -30,7 +30,7 @@ export function isTaskFile(ctx, f) {
 // The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
-export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
+export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-f]{7,40})\b/i; // the second field: a URL, or the checks in words ("npm test, lint")
 // A report's name may end in a label of 1 to 12 letters or digits (T-12-verify-abc1234-refuter.md, …-r2.md): two
 // verifiers on one commit, or a second run of one, each keep their own file.
 export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)\b/gi;

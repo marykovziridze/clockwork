@@ -750,7 +750,7 @@ function isTaskFile(ctx, f) {
 // The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
-export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
+export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-f]{7,40})\b/i; // the second field: a URL, or the checks in words ("npm test, lint")
 // A report's name may end in a label of 1 to 12 letters or digits (T-12-verify-abc1234-refuter.md, …-r2.md): two
 // verifiers on one commit, or a second run of one, each keep their own file.
 export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)\b/gi;
@@ -1033,19 +1033,27 @@ function commitTask(ctx, st, live, row, newLine) {
 function fingerprint(worktree, base, head) {
   try {
     if (Number(git(worktree, ['rev-list', '--count', `${base}..${head}`])) > 500) return null;
-    const log = spawnSync('git', ['-C', worktree, 'log', '-p', '--binary', `${base}..${head}`], { maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
-    if (log.status !== 0) return null;
-    const ids = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 20_000 });
-    if (ids.status !== 0) return null;
-    const patches = ids.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean).sort();
-    return { patches, print: sha(patches.join('\n')).slice(0, 12) };
+    const patches = patchIds(worktree, [`${base}..${head}`]);
+    return patches && { patches, print: sha(patches.join('\n')).slice(0, 12) };
   } catch { return null; }
 }
+// The patch-ids of the commits `revs` names (a range, or --no-walk and a list of commits), sorted. null: not worked out.
+function patchIds(dir, revs) {
+  try {
+    const log = spawnSync('git', ['-C', dir, 'log', '-p', '--binary', ...revs], { maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
+    if (log.status !== 0) return null;
+    const ids = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 20_000 });
+    return ids.status !== 0 ? null : ids.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean).sort();
+  } catch { return null; }
+}
+// A fingerprint as an id of the change: none for an empty list of patches (a hand-in with no commit of its own since
+// `start`): every such hand-in would carry the same id, and the second would read as "the same change".
+const printOf = (fp) => (fp?.patches?.length ? fp.print : null);
 // The same change, measured against the main checkout's HEAD instead of the attempt's own base (see attempt.change).
 function changeOf(ctx, dir, base, head, fp) {
   const main = projectPlace(ctx)?.head;
-  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return fp?.print ?? null;
-  return fingerprint(dir, main, head)?.print ?? fp?.print ?? null;
+  if (!main || main === base || main === head || isAncestor(ctx.root, head, main)) return printOf(fp);
+  return printOf(fingerprint(dir, main, head)) ?? printOf(fp);
 }
 // ---------- what the checks on record add up to (written by `verdict` only) ----------
 // Failed checks: the different builder commits (by `change`, else by sha) with a BLOCK, after `floor`; two verifiers
@@ -1057,7 +1065,9 @@ function checkCounts(st, sha) {
 }
 // The BLOCK on record for one of these commits or for this change, if any. `floor` does not apply: the user's reopen
 // resets the count, and a commit that failed stays refused.
-const blockedHit = (st, shas, change = null) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!change && c.change === change))) || null;
+// `changes`: the ids the change goes by (its `change`, and its own fingerprint: a check recorded before `change`
+// existed carries that one).
+const blockedHit = (st, shas, changes = []) => (st.checks || []).find((c) => c.verdict === 'BLOCK' && (shas.includes(c.sha) || shas.includes(c.checked) || (!!c.change && changes.includes(c.change)))) || null;
 const isAncestor = (dir, a, b) => { if (gitTry(dir, ['merge-base', '--is-ancestor', a, b]) === null) return false; return true; };
 // Before the lock: the places, and for the holder's own hand-in the fingerprint of its commits (the slow part: a
 // `git log -p`). Inside the lock the hand-in reads HEAD again and uses this only when nothing moved meanwhile.
@@ -1140,7 +1150,7 @@ function holderRule(ctx, a, t, id, from, to) {
       // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
       // every commit the main branch gained since as part of this change.)
       const pre = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre : null, fp = pre ? pre.fp : fingerprint(dir, open.base, head);
-      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], change);
+      const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], [change, printOf(fp)]);
       if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
       if (st.pass && st.pass.sha !== head) st.pass = null; // a PASS is for the commit it checked
       Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change }, fp || {}, by ? { handedInBy: by } : {});
@@ -1153,6 +1163,9 @@ function holderRule(ctx, a, t, id, from, to) {
   }
   if (to === 'VERIFIED' && from !== 'VERIFIED' && !st.legacy && open) {
     const named = [...String(a._[2] || '').matchAll(/([A-Z]+-\d+-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)/gi)].map((m) => ({ name: m[1], sha: m[2].toLowerCase() }));
+    // the report is read again: the PASS on record is for the file as it was (its content hash), not for what it says now
+    const asRead = () => { try { const [rel, hash] = String(st.pass.file).split('#'); return sha(fs.readFileSync(path.join(ctx.root, rel), 'utf8')).slice(0, 12) === hash; } catch { return false; } };
+    if (st.pass && st.pass.sha === open.sha && named.some((r) => r.name === st.pass.report) && !asRead()) { ctx.next = null; stop('no-verdict', `${id}: ${st.pass.report} has changed since the tool read its PASS, so that PASS closes nothing. A new check writes a new report name (a label such as -r2), and registry.mjs verdict ${id} reads it`); }
     if (!st.pass || st.pass.sha !== open.sha || !named.some((r) => r.name === st.pass.report)) {
       // NEXT names `verdict` only for a report on the commit handed in: that one the tool takes
       const fits = open.sha ? named.find((r) => open.sha.startsWith(r.sha)) : null;
@@ -1432,7 +1445,7 @@ function taskLines(ctx, key, cls) {
 const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-f]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/i;
 // Strict to close: "VERDICT: PASS · <url or checks> · <sha> · <date>", PASS optionally followed by a parenthesis
 // ("PASS (scoped to …)"). Upper case only: verify-change writes an agent's own "VERDICT:" in lower case to defuse it.
-const PASS_RE = /^VERDICT:\s*PASS(\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-fA-F]{7,40})\b/;
+const PASS_RE = /^VERDICT:\s*PASS(\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-fA-F]{7,40})\b/; // the second field: a URL, or the checks in words
 const RANK = { PASS: 1, PARTIAL: 2, BLOCK: 3 }, CHECKABLE = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'];
 const agree = (x, y) => { const a = x.toLowerCase(), b = y.toLowerCase(); return a.startsWith(b) || b.startsWith(a); };
 const worstOf = (list) => list.reduce((w, r) => (RANK[r.verdict] > RANK[w.verdict] ? r : w));
@@ -1448,6 +1461,8 @@ function readReport(ctx, key, arg) {
   if (keyOf(m[1].toUpperCase(), m[2]) !== key) stop('bad-report', `${arg} names ${m[1]}-${m[2]}, not ${key}`);
   const cands = [process.cwd(), ctx.root, path.join(ctx.root, ctx.cfg.registryDir), reports].map((b) => path.resolve(b, String(arg)));
   const file = cands.find((c) => exists(c) && path.dirname(real(c)) === reports), elsewhere = !file && cands.find((c) => exists(c));
+  // a verdict file is a real file under its own name: a link could carry another task's or another commit's report
+  if (file && (fs.lstatSync(file).isSymbolicLink() || path.basename(real(file)) !== name)) stop('bad-report', `${arg} is a link, not a verdict file: the report is read under its own name`);
   if (!file) stop('bad-report', elsewhere ? `${arg} was found at ${elsewhere}, but a verdict lives in ${relDir}/: copy it with registry.mjs report ${name} --from "${elsewhere}"` : `${arg}: no such file in ${relDir}/`);
   const body = fs.readFileSync(mustBeLocal(file), 'utf8'), named = m[3].toLowerCase();
   const out = { name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
@@ -1470,7 +1485,13 @@ function readReport(ctx, key, arg) {
 
 // One answer per question and command: asked once before the lock (the slow git calls), reused inside it.
 const memo = (ctx, k, fn) => { const m = (ctx.vmemo ||= new Map()); if (!m.has(k)) m.set(k, fn()); return m.get(k); };
-const commitOf = (ctx, named) => memo(ctx, `commit ${named}`, () => gitTry(ctx.root, ['rev-parse', '--verify', '-q', `${named}^{commit}`]));
+// The commit a report's name carries, read as an object id only (a branch or tag of that name does not stand in):
+// the one object with that prefix, when it is a commit. null: no such commit, or the prefix fits several objects.
+const commitOf = (ctx, named) => memo(ctx, `commit ${named}`, () => {
+  const ids = (gitTry(ctx.root, ['rev-parse', `--disambiguate=${named}`]) || '').split('\n').filter((l) => /^[0-9a-f]{40,}$/.test(l));
+  const commits = ids.filter((id) => gitTry(ctx.root, ['cat-file', '-t', id]) === 'commit');
+  return commits.length === 1 ? commits[0] : null;
+});
 // The commit fence: a replaced or stopped attempt's own commits (left.own) can never be verified, nor anything that
 // holds them. An attempt that stopped before its first commit left none, so it fences nothing. The user's reopen
 // lifts it (fenceOff), with the write fence.
@@ -1484,6 +1505,15 @@ const belongs = (ctx, att, R) => memo(ctx, `belongs ${att.n} ${att.sha} ${R}`, (
   const got = att.patches?.length ? fingerprint(ctx.root, att.base, R) : null;
   return { ok: !!got && att.patches.every((p) => got.patches.includes(p)), landed: true };
 });
+// …nor a rebased copy of them: a commit beyond the hand-in (among <the attempt's base>..R, and not one of the
+// hand-in's own patches) with the patch-id of one of a fenced attempt's own commits. A new builder that writes the
+// same patch itself hands it in, so its own work is never fenced.
+const copyFencedBy = (ctx, st, att, R) => memo(ctx, `copy ${R} ${att.n} ${att.sha} ${st.attempts.map((x) => `${x.n}${x.end}${x.fenceOff ? 'off' : ''}`).join()}`, () => {
+  const old = st.attempts.filter((x) => ['superseded', 'stopped'].includes(x.end) && !x.fenceOff && x.left?.own?.length);
+  if (!old.length || R === att.sha) return null;
+  const mine = new Set(att.patches || []), beyond = (fingerprint(ctx.root, att.base, R)?.patches || []).filter((p) => !mine.has(p));
+  return (beyond.length && old.find((x) => (patchIds(ctx.root, ['--no-walk', ...x.left.own.slice(0, 500)]) || []).some((p) => beyond.includes(p)))) || null;
+});
 const tool = (ctx) => path.join(ctx.root, '.claude', 'tools', 'registry.mjs');
 const times = (n) => (n === 2 ? 'twice' : `${n} times`);
 
@@ -1495,13 +1525,17 @@ function cmdVerdict(ctx, a) {
   prepTask(ctx, id.key, a.file);
   try { // the slow questions, before the lock
     const st = readTask(ctx, id.key), R = st && commitOf(ctx, named), open = st && openAttempt(st);
-    if (R) { fencedBy(ctx, st, R); if (open?.sha) belongs(ctx, open, R); }
+    if (R) { fencedBy(ctx, st, R); if (open?.sha) { belongs(ctx, open, R); copyFencedBy(ctx, st, open, R); } }
   } catch (e) { if (e instanceof Busy) throw e; /* the command itself reports the record */ }
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live } = found, key = found.row.key, t = openTask(ctx, a, live, found.row);
     const row = t ? t.row : found.row, st = t?.st || null, cls = classify(statusOf(row.text)?.text || ''), N = nightNow(ctx), lim = ctx.cfg.tasks;
     if (st) ctx.task = taskJson(ctx, st, cls);
     if (st?.needsUser) stop('parked', `${key} is parked and waits for the user: ${st.needsUser.question} No verdict is taken until then. By day: registry.mjs reopen ${key} --reason "<what the user said>"`, 3);
+    // a report is on record by its path, once: the same file again is "already recorded"; the same path with other
+    // content is refused (a second count, or a changed verdict, takes a new report name)
+    const changed = st && reports.map((r) => [r, st.checks.find((c) => c.report === r.name && c.file !== r.file)]).find(([, c]) => c);
+    if (changed) { ctx.next = `a new check writes a new report name (a label such as -r2: ${key}-verify-${named.slice(0, 7)}-r2.md)`; stop('report-changed', `${changed[0].rel} is on record already (${changed[1].verdict}) and has changed since: a report counts once, as it was read. Nothing is counted`); }
     const fresh = st ? reports.filter((r) => !st.checks.some((c) => c.file === r.file)) : reports;
     if (!fresh.length) { ctx.next = `a new check writes a new report name (a label such as -r2: ${key}-verify-${named.slice(0, 7)}-r2.md)`; return `${key} already recorded (${reports.map((r) => r.name).join(', ')}): nothing changed`; }
     // No verdict line: by day the report is refused. Overnight it is a check that measured nothing, so a broken
@@ -1518,8 +1552,8 @@ function cmdVerdict(ctx, a) {
     }
     const R = commitOf(ctx, named);
     if (!R) stop('bad-report', `${top.name} names ${named}, which is not a commit in this repository: the report is about another checkout, or the name is wrong`);
-    const fenced = fencedBy(ctx, st, R), open = openAttempt(st);
-    if (fenced) stop('replaced', `${key}: ${s7} holds the commits of attempt ${fenced.n}${fenced.branch ? ` (branch ${fenced.branch})` : ''}, which was ${fenced.end === 'stopped' ? 'stopped' : 'replaced'}: nothing that includes them is verified${open?.sha ? `. The check is run on the commit the new builder handed in (${open.sha.slice(0, 7)})` : ''}`, 3);
+    const open = openAttempt(st), refuseFenced = (fenced) => stop('replaced', `${key}: ${s7} holds the commits of attempt ${fenced.n}${fenced.branch ? ` (branch ${fenced.branch})` : ''}, which was ${fenced.end === 'stopped' ? 'stopped' : 'replaced'}: nothing that includes them is verified${open?.sha ? `. The check is run on the commit the new builder handed in (${open.sha.slice(0, 7)})` : ''}`, 3);
+    if (fencedBy(ctx, st, R)) refuseFenced(fencedBy(ctx, st, R));
     // which attempt (the table at the top)
     let att = null, late = null;
     const noHandIn = () => {
@@ -1527,21 +1561,30 @@ function cmdVerdict(ctx, a) {
       stop('no-hand-in', `${key}: nothing was handed in, so there is nothing a verdict could be about (the row is ${cls}${open ? `; attempt ${open.n} has not set 🔧 BUILT yet` : ''})`, N.on ? 3 : 1);
     };
     if (CHECKABLE.includes(cls)) { if (open?.sha) att = open; else if (open) noHandIn(); }
-    else if (cls === 'VERIFIED') att = st.attempts.filter((x) => x.end === 'passed').at(-1) || null;
+    // ✅: the attempt the PASS closed; a task closed by a version that left its attempt open: that open attempt
+    else if (cls === 'VERIFIED') att = st.attempts.filter((x) => x.end === 'passed').at(-1) || (open?.sha ? open : null);
     else if (cls === 'OPEN') { late = blockedHit(st, [R]); if (!late) noHandIn(); }
     else stop('not-built', `${key} is ${cls}: a verdict is taken on a row that is 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED`);
-    const fit = att ? belongs(ctx, att, R) : { ok: true, landed: false };
+    let fit = att ? belongs(ctx, att, R) : { ok: true, landed: false };
+    // a report on an earlier commit that failed already (the refuter's, arriving after the rebuild was handed in):
+    // it is that failed check's second report, whatever the row says now
+    if (!fit.ok && blockedHit(st, [R])) { late = blockedHit(st, [R]); att = null; fit = { ok: true, landed: false }; }
+    if (att && fit.ok && copyFencedBy(ctx, st, att, R)) refuseFenced(copyFencedBy(ctx, st, att, R));
     if (!fit.ok) {
       const head = cls !== 'VERIFIED' && headIn(att.worktree), live2 = head && (!att.branch || att.branch === 'HEAD' || gitTry(att.worktree, ['rev-parse', '--abbrev-ref', 'HEAD']) === att.branch);
+      // 🔧 BUILT from the builder's worktree helps only when that worktree now holds what the report is about (a
+      // rebase, a new commit): then it records that commit and this verdict goes through. Else it is named nowhere.
+      const moved = live2 && head !== att.sha && (head === R || isAncestor(ctx.root, head, R)) && !blockedHit(st, [head]);
       const what = `${key}: the report is about ${s7}, and the commit handed in is ${att.sha.slice(0, 7)} (attempt ${att.n}); ${s7} neither holds it nor is its rebased copy, so nothing is counted`;
       if (cls === 'VERIFIED') stop('stale-sha', what);
-      if (live2) { ctx.next = `cd "${att.worktree}" && node "${tool(ctx)}" status ${key} "🔧 BUILT"   (records the commit that worktree has now; then this verdict again)`; stop('stale-sha', `${what}. After a rebase or a new commit, 🔧 BUILT from the builder's worktree records it; a report on an older commit is not taken`); }
+      if (moved) { ctx.next = `cd "${att.worktree}" && node "${tool(ctx)}" status ${key} "🔧 BUILT"   (records the commit that worktree has now; then this verdict again)`; stop('stale-sha', `${what}. The builder's worktree has moved on to ${head.slice(0, 7)} (a rebase, a new commit): 🔧 BUILT from there records it`); }
+      if (live2) { ctx.next = null; stop('stale-sha', `${what}. A report on another commit is not taken: the check is run on ${att.sha.slice(0, 7)}`); }
       if (N.on) stop('stale-sha', `${what}, and the builder's worktree (${whereOf(ctx, att)}) is gone or no longer on its branch, so the commit cannot be recorded again overnight`, 3);
       ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is handed in again>"   (then registry.mjs start ${key} from the checkout that holds the commit, and 🔧 BUILT from there)`;
       stop('stale-sha', `${what}, and the builder's worktree (${whereOf(ctx, att)}) is gone or no longer on its branch`);
     }
-    const mine = att?.sha || late?.sha || R, change = att ? att.change ?? null : late?.change ?? null;
-    const failedBefore = worst === 'PASS' && blockedHit(st, [R, mine], change);
+    const mine = att?.sha || late?.sha || R, change = att ? att.change ?? printOf(att) : late?.change ?? null; // printOf: a hand-in recorded before `change` existed
+    const failedBefore = worst === 'PASS' && blockedHit(st, [R, mine], [change]);
     if (failedBefore) {
       ctx.next = cls === 'OPEN' && !open ? `registry.mjs start ${key}   (from the worktree the fix is built in; then 🔧 BUILT from there)` : null;
       stop('already-failed', `${key}: ${s7} already failed a check (${failedBefore.report}); a PASS for it is not taken. A changed commit is handed in and checked${N.on ? '' : '; the user can also reopen the task (registry.mjs reopen), which resets the count, not this'}`);
@@ -2477,7 +2520,7 @@ function denied(ctx, e) {
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
-// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, not-built.
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
 // unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
 // (the registry lock is held): run it again in a moment.
