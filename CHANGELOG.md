@@ -14,7 +14,7 @@
 - `docs/development.md`: the checks and how the built files are made.
 
 **Changed**
-- README: a demo GIF at the top (`docs/assets/demo.gif`, an illustration of the flow with a made-up project, drawn and rendered with Remotion from `dev/readme-demo/`), and the morning report. The clone install moved from the README to `docs/install.md`. The README and `docs/status.md` give the test command with CI's timeout (`--test-timeout=360000`) and say what CI proves on Linux and Windows and what it does not.
+- README: a demo GIF at the top (`docs/assets/demo.gif`, an illustration in five chapters with a made-up project, drawn and rendered with Remotion from `dev/readme-demo/`), and the morning report. The clone install moved from the README to `docs/install.md`. The README and `docs/status.md` give the test command with CI's timeout (`--test-timeout=360000`) and say what CI proves on Linux and Windows and what it does not.
 - Task statuses follow a table (`registry.mjs moves`): a move outside it needs `--reason "…"` by day, written into the row, and is refused overnight. A closed task (✅ VERIFIED, ✖ VOID) no longer reopens silently.
 - A verifier's BLOCK sets the task back to ⬜ OPEN (it was 🔧 BUILT): the work is redone. A task shipped without a pass (🚀 LIVE-UNVERIFIED) can still go to a verifier later.
 - Overnight, guard-bash refuses any command that sets or removes OVERNIGHT (`OVERNIGHT=0 …`, `env -u`, `env -i`, `export`, `unset`), so the night cannot switch its own rules off.
