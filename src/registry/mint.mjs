@@ -26,6 +26,9 @@ export function cmdMint(ctx, a) {
   const task = isTaskId(ctx, `${prefix}-0`, name), past = task ? ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].find((c) => c === classify(status)) : null;
   if (past) { say(`WARN: a task is minted ⬜ OPEN, never ${past}: this row is minted OPEN and its status text kept. It is built through registry.mjs start <ID>, then 🔧 BUILT from the builder's worktree`); status = `⬜ OPEN (minted OPEN, not ${past})${status.slice(LEAD_RE.exec(status)[0].length)}`; }
   if (prefix === 'T' && (!extra[0] || !/^(preview|ship)\b/i.test(extra[1] || ''))) say('WARN: a T row needs --cells "closes when …|preview or ship|source" (closure criterion and deploy class); this one lacks them');
+  // Every git question a task's record needs is asked here, before the lock and the write: a git that does not answer
+  // in time stops the command (exit 4, "run it again") while nothing is written, so the second run mints one row, not two.
+  if (task) prepTask(ctx, `${prefix}-0`, name);
   return locked(ctx, () => {
     const live = readReg(ctx, name), arch = readReg(ctx, archiveOf(name), { mustExist: false });
     const ctrs = live.p.counters.filter((c) => c.prefix === prefix);

@@ -179,6 +179,7 @@ export function cmdReopen(ctx, a) {
   if (!isTaskId(ctx, id.key, a.file)) refuse(`usage: reopen <task ID> --reason "<what the user said>"; ${a._[1]} is not a task`);
   if (isNightRun()) stop('overnight', `reopen ${id.key} is the user's to run, by day: overnight a parked task stays parked. Take the next item`, 3);
   if (!(a.reason !== undefined && String(a.reason).trim())) refuse('reopen needs --reason "<what the user said>" (it is written into the row)');
+  prepTask(ctx, id.key, a.file); // git is asked before anything is moved or written: a slow git (exit 4) leaves the record as it was
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live } = found, key = found.row.key;
     if (!projectPlace(ctx)) refuse(`nothing to reopen: this project is not a git checkout, so the tool keeps no record for ${key}`);

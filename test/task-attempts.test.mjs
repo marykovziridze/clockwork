@@ -172,6 +172,7 @@ const HOLDER = {
   //                    the holder    another worktree                    the main checkout                   a replaced worktree
   'OPEN→BUILT':       ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
   'BUILT→BUILT':      ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
+  'PARKED→BUILT':     ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'], // parked by hand: the holder rule still decides
   'BUILT→OPEN':       ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'OPEN→VERIFYING':   ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'BUILT→VERIFYING':  ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
@@ -180,7 +181,7 @@ const HOLDER = {
 };
 test('who may write, by table: move × who × by day, with --reason, overnight', () => {
   const cells = Object.keys(HOLDER).flatMap((move) => WHO.flatMap((who, w) => ['day', 'reason', 'night'].map((when) => ({ move, who, w, when, id: '' }))));
-  const p = project(cells.map((c) => (c.move.startsWith('BUILT') ? '🔧 BUILT sha abc1234' : '⬜ OPEN')));
+  const p = project(cells.map((c) => (c.move.startsWith('BUILT') ? '🔧 BUILT sha abc1234' : c.move.startsWith('PARKED') ? '⏸ PARKED waits for the client' : '⬜ OPEN')));
   const a = p.wt('t-a'), b = p.wt('t-b'), old = p.wt('t-old'), head = p.commit(a, 'app.txt', 'built\n');
   const TEXT = { BUILT: '🔧 BUILT handed in', OPEN: '⬜ OPEN sent back', VERIFYING: '🔎 VERIFYING', PARKED: '⏸ PARKED waits for the client' };
   const got = {};
@@ -204,7 +205,7 @@ test('who may write, by table: move × who × by day, with --reason, overnight',
 });
 
 test('with no attempt open: OPEN → BUILT is refused with the start command, by day, with --reason and overnight; a legacy BUILT row takes a note from anyone', () => {
-  const p = project(['⬜ OPEN', '🔧 BUILT sha abc1234', '⬜ OPEN']), a = p.wt('t-a');
+  const p = project(['⬜ OPEN', '🔧 BUILT sha abc1234', '⬜ OPEN', '⬜ OPEN']), a = p.wt('t-a');
   for (const [from, opts, extra] of [[a, {}, []], [p.root, {}, ['--reason', 'no time for start']], [a, { night: true }, []]]) {
     const r = reg(from, ['status', 'T-1', '🔧 BUILT', ...extra], opts);
     assert.equal(r.tag, '1 no-attempt', r.out); assert.match(r.j.next, /^registry\.mjs start T-1/); assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/);
@@ -212,6 +213,14 @@ test('with no attempt open: OPEN → BUILT is refused with the start command, by
   assert.equal(p.rec('T-2').legacy, true, 'the upgrade pass marked the row that was already BUILT');
   assert.equal(reg(p.root, ['status', 'T-2', '🔧 BUILT a note'], { night: true }).code, 0);
   assert.equal(reg(a, ['status', 'T-2', '🔎 VERIFYING']).code, 0);
+  // a task parked by hand is no way round it: PARKED → BUILT with no attempt is refused too, and names the way back
+  assert.equal(reg(p.root, ['status', 'T-4', '⏸ PARKED waits for the client']).code, 0); assert.equal(p.rec('T-4').needsUser, null);
+  for (const [from, opts, extra] of [[a, {}, []], [p.root, {}, ['--reason', 'no time for start']], [a, { night: true }, []]]) {
+    const r = reg(from, ['status', 'T-4', '🔧 BUILT', ...extra], opts);
+    assert.equal(r.tag, '1 no-attempt', r.out); assert.match(r.j.next, /^registry\.mjs status T-4 "⬜ OPEN/); assert.match(p.row('T-4'), /\| ⏸ PARKED waits for the client \|$/);
+  }
+  assert.equal(reg(p.root, ['status', 'T-4', '⬜ OPEN the client answered']).code, 0); assert.equal(reg(a, ['start', 'T-4']).code, 0);
+  assert.equal(reg(a, ['status', 'T-4', '🔧 BUILT']).code, 0);
   // the plain-text answer carries the same NEXT line
   const plain = spawnSync(process.execPath, [TOOL, 'status', 'T-3', '🔧 BUILT'], { cwd: a, env: ENV, encoding: 'utf8' });
   assert.match(plain.stdout, /\nNEXT: registry\.mjs start T-3 .*\nERR T-3: no attempt is open/);

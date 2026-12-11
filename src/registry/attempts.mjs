@@ -242,10 +242,12 @@ export function prepTask(ctx, key, file, to = '') {
 }
 
 // Who may write (a `status` on a task row, after the move table has allowed it; `append` is anyone's):
-//   to BUILT from OPEN or BUILT   the holder's worktree: the place equal to the open attempt's worktree, common dir and
+//   to BUILT from OPEN, BUILT or PARKED (parked by hand: no needsUser)
+//                                 the holder's worktree: the place equal to the open attempt's worktree, common dir and
 //                                 machine. Anyone else: by day with --reason (it is in the row), overnight exit 3.
 //                                 The tool then records the commit itself: HEAD of the holder's worktree.
-//   OPEN → BUILT with no attempt  exit 1, with the `start` command to run
+//   OPEN → BUILT with no attempt  exit 1, with the `start` command to run (from PARKED: with the move back to OPEN,
+//                                 which `start` needs; a legacy record takes it as before)
 //   a row back to OPEN            anyone's, as before. An attempt that had handed in ends there ('returned'): the next
 //                                 builder runs `start` and gets a new attempt, not a takeover.
 //   every other move              anyone's, by the move table.
@@ -253,18 +255,19 @@ export function prepTask(ctx, key, file, to = '') {
 //   the holder's worktree is gone  by day with --reason: the HEAD of the checkout the command runs in is recorded as
 //                                 the hand-in, with the reason (the branch was merged and its worktree removed).
 //   the task is parked (needsUser) every status is refused, exit 3, by day and overnight; only a move to ✖ VOID goes
-//                                 through (the stored question offers it), and `reopen` by day un-parks.
+//                                 through, by day (the stored question offers it to the user: overnight it is refused
+//                                 like the rest), and `reopen` by day un-parks.
 // Returns true when the record changed.
 export function holderRule(ctx, a, t, id, from, to) {
   const st = t.st, open = openAttempt(st);
-  if (st.needsUser && to !== 'VOID') { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`, 3); }
-  if (to === 'BUILT' && (from === 'OPEN' || from === 'BUILT')) {
+  if (st.needsUser && (to !== 'VOID' || isNightRun())) { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} ${to === 'VOID' ? 'Voiding it is the user\'s answer to give, by day: overnight it is left as it is. Take the next item' : `Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`}`, 3); }
+  if (to === 'BUILT' && ['OPEN', 'BUILT', 'PARKED'].includes(from)) {
     const hint = ctx.next; ctx.next = null; // the move table's hint holds only if the hand-in is accepted
     if (!open) {
       ctx.next = hint;
-      if (from === 'BUILT') return false;
-      ctx.next = `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
-      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. Whoever builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
+      if (from === 'BUILT' || (from === 'PARKED' && st.legacy)) return false;
+      ctx.next = from === 'PARKED' ? `registry.mjs status ${id} "⬜ OPEN <why it goes on>"   (then registry.mjs start ${id} from the worktree it is built in, and 🔧 BUILT from there)` : `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
+      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. ${from === 'PARKED' ? `It is parked: set it ⬜ OPEN first. Then whoever` : 'Whoever'} builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
     }
     const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '';
     let head = headIn(open.worktree), dir = open.worktree, by = null;

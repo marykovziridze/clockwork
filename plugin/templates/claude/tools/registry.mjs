@@ -461,6 +461,9 @@ function cmdMint(ctx, a) {
   const task = isTaskId(ctx, `${prefix}-0`, name), past = task ? ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].find((c) => c === classify(status)) : null;
   if (past) { say(`WARN: a task is minted ⬜ OPEN, never ${past}: this row is minted OPEN and its status text kept. It is built through registry.mjs start <ID>, then 🔧 BUILT from the builder's worktree`); status = `⬜ OPEN (minted OPEN, not ${past})${status.slice(LEAD_RE.exec(status)[0].length)}`; }
   if (prefix === 'T' && (!extra[0] || !/^(preview|ship)\b/i.test(extra[1] || ''))) say('WARN: a T row needs --cells "closes when …|preview or ship|source" (closure criterion and deploy class); this one lacks them');
+  // Every git question a task's record needs is asked here, before the lock and the write: a git that does not answer
+  // in time stops the command (exit 4, "run it again") while nothing is written, so the second run mints one row, not two.
+  if (task) prepTask(ctx, `${prefix}-0`, name);
   return locked(ctx, () => {
     const live = readReg(ctx, name), arch = readReg(ctx, archiveOf(name), { mustExist: false });
     const ctrs = live.p.counters.filter((c) => c.prefix === prefix);
@@ -1018,10 +1021,12 @@ function prepTask(ctx, key, file, to = '') {
 }
 
 // Who may write (a `status` on a task row, after the move table has allowed it; `append` is anyone's):
-//   to BUILT from OPEN or BUILT   the holder's worktree: the place equal to the open attempt's worktree, common dir and
+//   to BUILT from OPEN, BUILT or PARKED (parked by hand: no needsUser)
+//                                 the holder's worktree: the place equal to the open attempt's worktree, common dir and
 //                                 machine. Anyone else: by day with --reason (it is in the row), overnight exit 3.
 //                                 The tool then records the commit itself: HEAD of the holder's worktree.
-//   OPEN → BUILT with no attempt  exit 1, with the `start` command to run
+//   OPEN → BUILT with no attempt  exit 1, with the `start` command to run (from PARKED: with the move back to OPEN,
+//                                 which `start` needs; a legacy record takes it as before)
 //   a row back to OPEN            anyone's, as before. An attempt that had handed in ends there ('returned'): the next
 //                                 builder runs `start` and gets a new attempt, not a takeover.
 //   every other move              anyone's, by the move table.
@@ -1029,18 +1034,19 @@ function prepTask(ctx, key, file, to = '') {
 //   the holder's worktree is gone  by day with --reason: the HEAD of the checkout the command runs in is recorded as
 //                                 the hand-in, with the reason (the branch was merged and its worktree removed).
 //   the task is parked (needsUser) every status is refused, exit 3, by day and overnight; only a move to ✖ VOID goes
-//                                 through (the stored question offers it), and `reopen` by day un-parks.
+//                                 through, by day (the stored question offers it to the user: overnight it is refused
+//                                 like the rest), and `reopen` by day un-parks.
 // Returns true when the record changed.
 function holderRule(ctx, a, t, id, from, to) {
   const st = t.st, open = openAttempt(st);
-  if (st.needsUser && to !== 'VOID') { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`, 3); }
-  if (to === 'BUILT' && (from === 'OPEN' || from === 'BUILT')) {
+  if (st.needsUser && (to !== 'VOID' || isNightRun())) { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} ${to === 'VOID' ? 'Voiding it is the user\'s answer to give, by day: overnight it is left as it is. Take the next item' : `Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`}`, 3); }
+  if (to === 'BUILT' && ['OPEN', 'BUILT', 'PARKED'].includes(from)) {
     const hint = ctx.next; ctx.next = null; // the move table's hint holds only if the hand-in is accepted
     if (!open) {
       ctx.next = hint;
-      if (from === 'BUILT') return false;
-      ctx.next = `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
-      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. Whoever builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
+      if (from === 'BUILT' || (from === 'PARKED' && st.legacy)) return false;
+      ctx.next = from === 'PARKED' ? `registry.mjs status ${id} "⬜ OPEN <why it goes on>"   (then registry.mjs start ${id} from the worktree it is built in, and 🔧 BUILT from there)` : `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
+      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. ${from === 'PARKED' ? `It is parked: set it ⬜ OPEN first. Then whoever` : 'Whoever'} builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
     }
     const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '';
     let head = headIn(open.worktree), dir = open.worktree, by = null;
@@ -1239,6 +1245,7 @@ function cmdReopen(ctx, a) {
   if (!isTaskId(ctx, id.key, a.file)) refuse(`usage: reopen <task ID> --reason "<what the user said>"; ${a._[1]} is not a task`);
   if (isNightRun()) stop('overnight', `reopen ${id.key} is the user's to run, by day: overnight a parked task stays parked. Take the next item`, 3);
   if (!(a.reason !== undefined && String(a.reason).trim())) refuse('reopen needs --reason "<what the user said>" (it is written into the row)');
+  prepTask(ctx, id.key, a.file); // git is asked before anything is moved or written: a slow git (exit 4) leaves the record as it was
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live } = found, key = found.row.key;
     if (!projectPlace(ctx)) refuse(`nothing to reopen: this project is not a git checkout, so the tool keeps no record for ${key}`);
