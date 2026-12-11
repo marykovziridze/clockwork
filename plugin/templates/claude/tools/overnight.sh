@@ -658,7 +658,7 @@ EFFECTIVE_STOP_TXT="${UNTIL:-${PSTOP:-}}"
 GOAL_TEXT=$(
   printf '%s' "${GOAL:-}"
   printf ' | Done when: every Bucket 1 item in %s has a ledger line' "$PLAN_REL"
-  printf ' saying VERIFIED (its check, `%s` or the item'"'"'s own, run with the full output printed and passing, then a fresh verifier) or FLAGGED after 2 failed attempts' "${VERIFY:-}"
+  printf ' saying VERIFIED (its check, `%s` or the item'"'"'s own, run with the full output printed and passing, then a fresh verifier) or FLAGGED because the tool parked it or answered exit 3' "${VERIFY:-}"
   printf ' | OR the stop time %s arrives (run `date`; do not guess; the guard refuses new work from then on), after which you write the handover' "$EFFECTIVE_STOP_TXT"
   printf ' | OR the guard refuses a launch because the launch cap of %s agents is used up' "${LAUNCHCAP:-}"
   printf ' | Follow %s exactly (authority scope, three buckets, caps; ledger %s).' "$PLAN_REL" "${LEDGER_REL:-PM/overnight/OVERNIGHT-LEDGER.md}"
