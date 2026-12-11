@@ -31,7 +31,7 @@ import { leftOf, restatus, taskJson } from './start.mjs';
 //   ✅ with a passed attempt             that attempt: a BLOCK arriving late reopens the task; PASS, PARTIAL are kept
 //   ⬜ and the report's commit failed     the late report of a second verifier: kept, counted once; a PASS is refused
 //   anything else                         refused: no hand-in (exit 1 by day, 3 overnight)
-const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-f]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/i;
+const NAME_RE = /^([A-Z]+)-(\d+)-verify-([0-9a-fA-F]{7,40})(?:-([A-Za-z0-9]{1,12}))?\.md$/; // the ID in upper case, as every command takes it
 // Strict to close: "VERDICT: PASS · <url or checks> · <sha> · <date>", PASS optionally followed by a parenthesis
 // ("PASS (scoped to …)"). Upper case only: verify-change writes an agent's own "VERDICT:" in lower case to defuse it.
 const PASS_RE = /^VERDICT:\s*PASS(\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-fA-F]{7,40})\b/; // the second field: a URL, or the checks in words

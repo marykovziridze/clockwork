@@ -71,7 +71,10 @@ export function cmdStatus(ctx, a) {
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
-    const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    // The text that followed the old marker stays behind the new status. Text the tool wrote itself there (`verdict`,
+    // `reopen`) is set apart with the separator, so "… by the builder" does not run on into "verifier BLOCK …".
+    const m = LEAD_RE.exec(s), tail = m ? s.slice(m[0].length) : '';
+    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
     if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
     return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });

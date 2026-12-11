@@ -551,3 +551,19 @@ test('a late BLOCK on the earlier, failed commit while the rebuild is handed in:
   assert.deepEqual([p.row('T-1'), late.j.task.failedChecks, p.rec('T-1').attempts.at(-1).end], [row, 1, null]);
   assert.equal(refused(p, p.root, ['verdict', 'T-1', report(p, first, 'PASS', { label: 'r3' })], '1 already-failed').j.next, undefined);
 });
+
+test('a status set over a row the tool wrote keeps the tool\'s text apart: "… · verifier BLOCK …", not one run-on sentence', () => {
+  const p = built();
+  assert.equal(verdict(p, report(p, p.sha, 'BLOCK')).tag, '0');
+  assert.equal(reg(p.w1, ['start', 'T-1']).code, 0);
+  const fixed = p.commit(p.w1, 'one.txt', 'fixed\n');
+  assert.equal(reg(p.w1, ['status', 'T-1', `🔧 BUILT sha ${s7(fixed)}, check not run by the builder`]).code, 0);
+  assert.ok(p.row('T-1').includes(`| 🔧 BUILT sha ${s7(fixed)}, check not run by the builder · verifier BLOCK sha ${s7(p.sha)} · 1 of 2 failed checks · `), p.row('T-1'));
+});
+
+test('an ID is upper case, in the command and in the report\'s name alike', () => {
+  const p = built();
+  fs.copyFileSync(path.join(p.root, report(p, p.sha, 'PASS')), path.join(p.root, REPORTS, `t-1-verify-${s7(p.sha)}-lc.md`));
+  assert.match(refused(p, p.root, ['verdict', 'T-1', `${REPORTS}/t-1-verify-${s7(p.sha)}-lc.md`], '1 bad-report').j.error.message, /is not a verdict file/);
+  assert.equal(refused(p, p.root, ['verdict', 't-1', `${REPORTS}/T-1-verify-${s7(p.sha)}.md`], '1').j.error.message, 'not an ID: "t-1" (expected like T-12)');
+});
