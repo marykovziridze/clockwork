@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for the B8 templates: AGENTS.md, CLAUDE.md, registries/*, claude/rules/{registries,stack-*}.md,
 // claude/skills/{handover,pre-send}/SKILL.md. node --test, offline, fixtures in os.tmpdir(), cleaned up.
 // Budgets: CONTRACT §2. Registry format: CONTRACT §5. Integration runs the real registry.mjs and doctor.
@@ -25,7 +26,8 @@ test('byte and line budgets', () => {
     ['AGENTS.md', 8192, 120], ['CLAUDE.md', 2048, 30],
     ['claude/rules/registries.md', 3072], ['claude/rules/stack-nextjs.md', 5120], ['claude/rules/stack-wordpress.md', 5120], ['claude/rules/engineering.md', 3072],
     ['claude/skills/handover/SKILL.md', 10240], ['claude/skills/pre-send/SKILL.md', 10240],
-    ...['verifier', 'builder', 'extractor', 'intake-checker'].map((a) => [`claude/agents/${a}.md`, 5120]),
+    ['claude/agents/verifier.md', 6144], // 5 KB until 9a added the isolate rules (checkout, run, clean)
+    ...['builder', 'extractor', 'intake-checker'].map((a) => [`claude/agents/${a}.md`, 5120]),
     ...REGISTRIES.map((r) => [`registries/${r}`, 1536]),
   ];
   for (const [rel, maxB, maxL] of limits) {

@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 2 (cross-check 2026-11-17: A-2, A-5, A-16, A-17): overnight (OVERNIGHT=1) a guard that cannot check refuses.
 // Offline. Run: node --test test/fail-closed.test.mjs
 import { test, after } from 'node:test';

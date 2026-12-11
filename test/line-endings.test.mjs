@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 16 (cross-check E-5, E-6, B-7, E-23, A-13): Windows line endings. A checkout made with core.autocrlf=true (the
 // usual Git for Windows setting) has CRLF text files. Simulated on this system by converting files to CRLF; not run on
 // Windows. Offline; `claude plugin validate` on a CRLF copy runs only when the claude binary is on PATH.

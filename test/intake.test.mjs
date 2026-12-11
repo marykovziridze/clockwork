@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for the intake skill (templates/claude/skills/intake/), the extractor agent and workflows/intake.js.
 // Offline: a temp project in os.tmpdir() gets the kit's registries, registry.mjs and the skill; a synthetic
 // transcript (invented people, no client data) runs through every non-LLM step. The LLM steps are simulated

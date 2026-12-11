@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/tools/cleanup.mjs and the Codex wiring (templates/codex/hooks.json, CLOCKWORK_HOST=codex
 // in guard-bash and guard-edit, install.mjs --codex). Offline. Fixtures under os.tmpdir(), removed at the end.
 import { test, describe, after } from 'node:test';
