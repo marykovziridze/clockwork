@@ -6,7 +6,7 @@
 
 CI (`.github/workflows/test.yml`) runs them on every push: macOS and Linux (Node 22; Linux also Node 24) must pass. Windows runs too but does not fail the build: on 2026-12-08, 101 of 1,344 Windows tests failed, some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
 
-What CI proves on 2026-12-11 (the last run on main, 2026-12-10): every offline test passes on real macOS and Linux machines; on Windows 114 of 1,459 failed. On macOS and Linux the guard gives its recorded answer to each of 3,092 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight). The whole-night harness (`test/night/`) runs scripted nights through the real launcher, hooks and `registry.mjs` and checks each morning report; only `claude` is a fake that follows a script, so it does not prove that a model follows the skills.
+What CI proves on 2026-12-11 (the last run on main, 2026-12-10): every offline test passes on real macOS and Linux machines; on Windows 114 of 1,459 failed. On macOS and Linux the guard gives its recorded answer to each of 3,118 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight). The whole-night harness (`test/night/`) runs scripted nights through the real launcher, hooks and `registry.mjs` and checks each morning report; only `claude` is a fake that follows a script, so it does not prove that a model follows the skills.
 
 ## Acceptance (2026-09-30, Clockwork 2.0; no saved record)
 

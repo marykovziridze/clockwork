@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { MAX_DEPTH } from './context.mjs';
 import { parseShell } from './parse-shell.mjs';
-import { RESERVED, SHELLS, base, findDashC, innerCommand, progName, unwrap } from './normalize.mjs';
+import { RESERVED, SHELLS, base, findDashC, innerCommand, isolateRun, progName, unwrap } from './normalize.mjs';
 import { PS_CD, PS_SHELLS, psFlatten } from './powershell.mjs';
+import { R } from './git.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { INTERP } from './production-verdict.mjs';
 
@@ -28,7 +29,7 @@ export function flatten(cmds, ctx, res, state, depth) {
     const assigns = c.assigns.slice();
     if (state.values) for (const a of assigns) state.values.push(a.slice(a.indexOf('=') + 1));
     while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
-    let ok = true, viaXargs = false, nested = null;
+    let ok = true, viaXargs = false, nested = null, iso = null;
     for (let guard = 0; guard < 12 && words.length; guard++) {
       if (words[0].dyn) break;
       const p = base(words[0].s);
@@ -38,6 +39,8 @@ export function flatten(cmds, ctx, res, state, depth) {
         if (ci > 0 && words[ci + 1]) { nested = words[ci + 1]; break; }
       }
       if (p === 'xargs') viaXargs = true;
+      iso = isolateRun(words, state.vdir || ctx.cwd, INTERP);
+      if (iso) break;
       const rest = unwrap(p, words.slice(1), assigns);
       if (rest === undefined) break;
       if (rest === null) { ok = false; break; }
@@ -45,6 +48,16 @@ export function flatten(cmds, ctx, res, state, depth) {
       while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     }
     if (nested) { if (nested.dyn) res.push(unreadable(`npx -c runs text held in a variable (${nested.s})`, c, state)); else { keepRedirs(c, ctx, res, state); flatten(parseShell(nested.s, c.sep, depth + 1), ctx, res, state, depth + 1); } continue; }
+    // isolate.mjs run [--in <dir>] -- <command…>: the command is judged as itself, in <dir> as after `cd <dir> &&` (the
+    // folder change ends with the command); a form that cannot be read in full is asked by day and refused overnight.
+    if (iso) {
+      keepRedirs(c, ctx, res, state);
+      if (iso.why) { res.push({ prog: 'isolate.mjs', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [], opaque: { why: iso.why, text: R.isolate(iso.why) } }); continue; }
+      const inner = { ...state, vdir: iso.dir || state.vdir };
+      if (iso.dir) res.push({ prog: 'cd', args: [iso.dir], argw: [{ s: iso.dir, dyn: false, quoted: true }], sep: c.sep, assigns: [], vdir: state.vdir, redirs: [] });
+      flatten([{ ...c, words: iso.rest, assigns, redirs: [] }], ctx, res, inner, depth + 1);
+      continue;
+    }
     // A command of assignments only ("OVERNIGHT=0; node …"): kept when it changes OVERNIGHT, for changesNight (evaluate.mjs).
     if (ok && !words.length && assigns.some((a) => /^OVERNIGHT\+?=/.test(a))) res.push({ prog: '', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
     if (!ok || !words.length) continue;
