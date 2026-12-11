@@ -171,7 +171,7 @@ test('the report: every planned or touched task, in the section of its row\'s st
   assert.deepEqual(lines.filter((l) => !l.startsWith('  ')).slice(1), ['VERIFIED (1)', 'VERIFYING — being checked or waiting for your look (1)', 'BUILT (1)', 'OPEN (3)', 'PARKED — needs your answer (1)', 'NEVER REACHED (2)', FOOT, `OK night ${ymd(start)}`, '']);
   assert.equal(at('T-1'), '  T-1  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-…"');
   assert.equal(at('T-6'), '  T-6  planned · touched tonight, last accepted: append "verifier PASS sha 6666666 · reports/T-6-verify-6666666.md ·…" · the night last set VERIFYING');
-  assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ 1 refused (last: status exit 1 ✅ VERIFIED needs the verifier\'s report: status T-3 "✅ VERIFIED verifier PASS sha <sha7> · .claude/r…)');
+  assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ 1 refused (last: status exit 1 ✅ VERIFIED needs the verifier\'s report: registry.mjs verdict T-3 .claude/reports/T-3-verify-<sha7>.…)');
   assert.equal(at('T-4'), '  T-4  planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha 5555555 (failed check 1)"');
   assert.equal(at('T-7'), '  T-7  planned', 'only read tonight: listed by its status, with nothing added');
   assert.equal(at('T-9'), '  T-9  not in the plan · minted tonight · touched tonight, last accepted: mint');

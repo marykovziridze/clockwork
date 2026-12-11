@@ -303,7 +303,7 @@ test('the reader: markdown marks, the template line, several lines (the worst wi
   assert.match(refused(p, p.root, ['verdict', 'T-1'], '1').j.error.message, /^usage: verdict/);
 });
 
-test('a labelled report is a verdict file everywhere: the status gate reads it, and guard-edit keeps a builder from writing it', async () => {
+test('a labelled report is a verdict file everywhere: the status gate reads it, guard-edit keeps a builder from writing it, guard-bash from handing it in', async () => {
   const { VERDICT_PATH_RE } = await import('../plugin/templates/claude/tools/registry.mjs');
   const { VERDICT_NAME_RE } = await import('../plugin/templates/claude/hooks/guard-edit.mjs');
   for (const name of ['T-12-verify-abc1234.md', 'T-12-verify-abc1234-refuter.md', 'T-12-verify-abc1234-r2.md']) {
@@ -312,6 +312,12 @@ test('a labelled report is a verdict file everywhere: the status gate reads it, 
   }
   for (const name of ['T-12-verify-abc1234-.md', 'T-12-verify-abc1234-a-b.md', 'T-12-verify-abc1234-thirteenchars.md', 'T-12-history.md']) assert.ok(!VERDICT_NAME_RE.test(name), name);
   VERDICT_PATH_RE.lastIndex = 0;
+  // guard-bash: inside a subagent other than the verifier, `verdict` and a shell write onto a labelled report are refused
+  const { verdictCommand } = await import('../plugin/templates/claude/hooks/guard-bash.mjs');
+  for (const cmd of ['node .claude/tools/registry.mjs verdict T-12 .claude/reports/T-12-verify-abc1234.md', 'node .claude/tools/registry.mjs verdict T-12 .claude/reports/T-12-verify-abc1234-r2.md --look-owed', 'echo "VERDICT: PASS" > .claude/reports/T-12-verify-abc1234-refuter.md']) {
+    assert.match(verdictCommand(cmd, 'builder') || '', /^Blocked: this command names a verifier's verdict file/, cmd);
+    assert.equal(verdictCommand(cmd, 'verifier'), null, cmd);
+  }
 });
 
 // ---------------------------------------------------------------- the fence, and a failed change handed in again
