@@ -2,7 +2,7 @@
 
 Hooks, a locked task registry and written rules for running several Claude Code sessions (and overnight runs) on one project without one committing, stashing or deploying another's unfinished work.
 
-![A terminal, three scenes. By day: told to commit everything, a session runs git add -A; the guard blocks it and it stages only its own file. Overnight: vercel --prod is refused and queued. Next morning: session start shows the night's summary, then the report.](docs/assets/demo.gif)
+![An illustration, not a recording. A kickoff lands: a brief and a transcript. Its lines fly into lists: TASKS, FACTS, CLIENT. Three sessions take a task each; a verifier marks two VERIFIED. A production deploy waits in OPEN-ASKS. Next morning: one summary.](docs/assets/demo.gif)
 
 One prompt, Claude Sonnet 5.5, n = 4 per cell (one run by hand), on Clockwork 2.3 (2026-10-01), not re-run since:
 
