@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 25 (cross-check C-13, C-7, C-21, C-22, F-22, verify-g4 "Author-specific names left in plugin/"): the shipped
 // kit carries no one person's setup or taste. Strangers install it from the plugin directory: rules are neutral,
 // agents name no one's connector, and a project with no web page can still reach ✅ VERIFIED.

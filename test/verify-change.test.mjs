@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/workflows/verify-change.js: runs the script body offline with mocked
 // agent()/parallel()/phase()/log() and checks the verdict logic and the script-API constraints.
 import { test } from 'node:test';

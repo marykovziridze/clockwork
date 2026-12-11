@@ -1,3 +1,4 @@
+import './home.mjs';
 // Whole nights, part 1: a scripted night runs through the real launcher (overnight.sh), the real hooks as the project's
 // settings wire them, the real registry.mjs and real git worktrees; only `claude` is a fake that follows a script
 // (test/night/README.md). Here: a normal night (N1), the guards refusing (N7), the stop time (N11).

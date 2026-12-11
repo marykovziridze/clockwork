@@ -9,7 +9,7 @@ Closure needs a fresh verifier's evidence, not the builder's word. Named `verify
 
 ## 1. Ready to verify?
 - The row is `🔧 BUILT`, the work is committed, and a **preview deployment of that exact sha** exists. Get its URL and the sha (`git rev-parse --short HEAD` in the builder's worktree).
-- No web surface (a CLI, library, API or script project; stack `python` or `other`): no preview needed. Brief the `verifier` agent with `checks` in place of the URL; it runs the closure command, test and lint on the sha in a clean checkout and writes the same verdict file.
+- No web surface (a CLI, library, API or script project; stack `python` or `other`): no preview needed. Brief the `verifier` agent with `checks` in place of the URL; it runs the closure command, test and lint on the sha in a checkout made by `node .claude/tools/isolate.mjs checkout <sha>` (a worktree, never a clone; refused when the disk is nearly full), every command through `isolate.mjs run` (a throwaway home), and writes the same verdict file.
 - No preview for a web project? Localhost cannot close a task. "I could not test it" is a problem to solve (deploy a preview, run locally against the real database with a minted test session), not a status. Until then the row stays BUILT, with the reason appended.
 - Mark it: `node .claude/tools/registry.mjs status T-<n> "🔎 VERIFYING"`.
 

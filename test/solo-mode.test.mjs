@@ -1,3 +1,4 @@
+import './home.mjs';
 // Solo mode (decision D17) and --agent-model, end to end on the real templates: install, mint, check, doctor,
 // intake routing, upgrade. Offline; projects in os.tmpdir().
 import { test, after } from 'node:test';

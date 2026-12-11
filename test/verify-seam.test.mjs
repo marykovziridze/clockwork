@@ -1,3 +1,4 @@
+import './home.mjs';
 // The seam between group 3 and group 5: the verdict file `verify-change` (Fix 12/20 follow-up) returns, written by the
 // main session to <registryDir>/reports/<ID>-verify-<sha7>.md, closes the task through the ✅ VERIFIED gate of
 // registry.mjs (Fix 13 and follow-ups), with the real workflow body, the real guard-edit hook and the real registry

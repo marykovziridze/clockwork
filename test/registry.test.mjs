@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/tools/registry.mjs (CONTRACT §3, §5, §6). Offline; fixtures in os.tmpdir().
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';

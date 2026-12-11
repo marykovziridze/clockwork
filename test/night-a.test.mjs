@@ -1,3 +1,4 @@
+import './home.mjs';
 // The whole-night harness itself: the recordings it is built on, the hook runner, and the fake claude's input shapes.
 // Offline and fast (no night is launched here; night-b and night-c do that). Run: node --test test/night-a.test.mjs
 import { test, after } from 'node:test';

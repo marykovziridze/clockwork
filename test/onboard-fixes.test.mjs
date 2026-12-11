@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for the onboarding fixes found by the break-it, nothing-lost and trial reviews (2026-09-30): staging safety
 // (push, secrets, paths, worktrees, symlinks), compare that cannot be fooled by the archive or by a sentence that
 // also sits in another file, migrate's duplicate/counter/worktree rules, apply resume, sources and rebase.

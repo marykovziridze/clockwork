@@ -70,7 +70,7 @@ export function evaluate(command, ctx) {
   const rules = [];
   res.forEach((e, k) => {
     if (e.opaque) {
-      const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : opaque(e.opaque.why);
+      const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : e.opaque.text || opaque(e.opaque.why);
       findings.push(e.opaque.hard || ctx.overnight ? { deny: why } : { ask: why });
       return;
     }

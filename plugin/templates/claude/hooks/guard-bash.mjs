@@ -419,6 +419,35 @@ function unwrap(prog, words, assigns) {
     default: return undefined;
   }
 }
+// The kit's own wrapper: node .claude/tools/isolate.mjs run [--in <dir>] -- <command…> runs the command with a throwaway
+// home. `all` is the whole command (program first), `cwd` the folder it runs in. Returns null when the command does not
+// run something named isolate.mjs with `run`; { rest, dir } when it is the kit's tool in a form read in full (the
+// command is then judged as itself, in <dir> as after `cd <dir> &&`); else { why }: it cannot be read, so the caller
+// asks by day and refuses overnight. The script is found behind node's flags, its path resolved against cwd (//, ./
+// and .. collapse) and compared without case, as default macOS and Windows disks do.
+const ISOLATE_NAME = /(^|[\\/])isolate\.mjs$/i;
+function isolateRun(all, cwd, interps) {
+  if (!all.length || all[0].dyn) return null;
+  const p = progName(all[0].s);
+  let k = 0;
+  if (!ISOLATE_NAME.test(all[0].s)) {
+    if (!interps.has(p.replace(/[\d.]+$/, '')) || SHELLS.has(p)) return null;
+    k = all.findIndex((w, i) => i > 0 && ISOLATE_NAME.test(w.s));
+  }
+  if (k < 0 || !all[k + 1] || all[k + 1].s !== 'run') return null;
+  const direct = k === 0 || ((p === 'node' || p === 'nodejs') && all.slice(1, k).every((w) => w.s.startsWith('-')));
+  const abs = path.resolve(cwd || process.cwd(), all[k].s).replace(/\\/g, '/').toLowerCase();
+  if (!direct || !abs.endsWith('/.claude/tools/isolate.mjs')) return { why: 'it is not run as node .claude/tools/isolate.mjs' };
+  let r = all.slice(k + 2), dir = null;
+  if (r[0] && r[0].s === '--in') {
+    if (!r[1] || r[1].dyn) return { why: 'the folder after --in is missing or held in a variable' };
+    dir = path.resolve(cwd || process.cwd(), r[1].s.startsWith('~') ? path.join(os.homedir(), r[1].s.slice(1)) : r[1].s);
+    r = r.slice(2);
+  }
+  if (!r[0] || r[0].s !== '--' || !r[1]) return { why: 'no command follows a "--"' };
+  return { rest: r.slice(1), dir };
+}
+
 // npx and friends run a PACKAGE's binary: the package name is not always the program (https://docs.npmjs.com/cli/v11/
 // commands/npx, read 2026-11-18: a single bin entry is used, else the one matching "the unscoped portion of the name").
 // The packages of the table's tools, by name; another scoped package @x/cli runs x.
@@ -595,7 +624,7 @@ function flatten(cmds, ctx, res, state, depth) {
     const assigns = c.assigns.slice();
     if (state.values) for (const a of assigns) state.values.push(a.slice(a.indexOf('=') + 1));
     while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
-    let ok = true, viaXargs = false, nested = null;
+    let ok = true, viaXargs = false, nested = null, iso = null;
     for (let guard = 0; guard < 12 && words.length; guard++) {
       if (words[0].dyn) break;
       const p = base(words[0].s);
@@ -605,6 +634,8 @@ function flatten(cmds, ctx, res, state, depth) {
         if (ci > 0 && words[ci + 1]) { nested = words[ci + 1]; break; }
       }
       if (p === 'xargs') viaXargs = true;
+      iso = isolateRun(words, state.vdir || ctx.cwd, INTERP);
+      if (iso) break;
       const rest = unwrap(p, words.slice(1), assigns);
       if (rest === undefined) break;
       if (rest === null) { ok = false; break; }
@@ -612,6 +643,16 @@ function flatten(cmds, ctx, res, state, depth) {
       while (words.length && !words[0].quoted && RESERVED.has(words[0].s)) words.shift();
     }
     if (nested) { if (nested.dyn) res.push(unreadable(`npx -c runs text held in a variable (${nested.s})`, c, state)); else { keepRedirs(c, ctx, res, state); flatten(parseShell(nested.s, c.sep, depth + 1), ctx, res, state, depth + 1); } continue; }
+    // isolate.mjs run [--in <dir>] -- <command…>: the command is judged as itself, in <dir> as after `cd <dir> &&` (the
+    // folder change ends with the command); a form that cannot be read in full is asked by day and refused overnight.
+    if (iso) {
+      keepRedirs(c, ctx, res, state);
+      if (iso.why) { res.push({ prog: 'isolate.mjs', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [], opaque: { why: iso.why, text: R.isolate(iso.why) } }); continue; }
+      const inner = { ...state, vdir: iso.dir || state.vdir };
+      if (iso.dir) res.push({ prog: 'cd', args: [iso.dir], argw: [{ s: iso.dir, dyn: false, quoted: true }], sep: c.sep, assigns: [], vdir: state.vdir, redirs: [] });
+      flatten([{ ...c, words: iso.rest, assigns, redirs: [] }], ctx, res, inner, depth + 1);
+      continue;
+    }
     // A command of assignments only ("OVERNIGHT=0; node …"): kept when it changes OVERNIGHT, for changesNight (evaluate.mjs).
     if (ok && !words.length && assigns.some((a) => /^OVERNIGHT\+?=/.test(a))) res.push({ prog: '', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
     if (!ok || !words.length) continue;
@@ -766,6 +807,7 @@ const R = {
   launchCap: (cap, n, cost = 1) => `Blocked during an overnight run: this night's launch cap of ${cap} agents is used up or this launch would pass it (${n} counted so far${cost > 1 ? `; this workflow starts up to ${cost}, its maxAgents` : ''}; counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
   nightVar: (t) => `Blocked during an overnight run: "${t}" changes or removes OVERNIGHT, which marks the night for Clockwork's rules (registry.mjs refuses a move outside its table overnight). Run the command without it; a move the table refuses is left for the user in the handover.`,
   selfKill: (why) => `Blocked during an overnight run: this command would end ${why}, which the overnight launcher runs to enforce the stop time and keep the machine awake. The night's own helpers are not the night's to stop. If something is wrong with them, queue it for the user: ${REGTOOL} mint A --title "…".`,
+  isolate: (why) => `This runs a command through isolate.mjs in a form the guard cannot read (${why}), so the command behind it could not be checked. Write it as: node .claude/tools/isolate.mjs run [--in <folder>] -- <command>, with the folder written out.`,
   worktreeForce: (t) => `"${t}" deletes a worktree folder with its uncommitted work, without any of cleanup.mjs's checks (merged, idle, no live process). Only the user decides when a worktree goes (AGENTS.md): approve only if the user asked for it in this session. Otherwise run node .claude/tools/cleanup.mjs (it only reports) and show the user its lines.`,
   viaScript: (label, inner) => `${label} runs ${inner}`,
   stoppedLaunch: () => 'Blocked: the overnight stop time has passed (.claude/.state/overnight-stop), so no new agent or workflow starts. Save what you have, update the registry rows, and run the handover skill.',
@@ -2228,7 +2270,7 @@ export function evaluate(command, ctx) {
   const rules = [];
   res.forEach((e, k) => {
     if (e.opaque) {
-      const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : opaque(e.opaque.why);
+      const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : e.opaque.text || opaque(e.opaque.why);
       findings.push(e.opaque.hard || ctx.overnight ? { deny: why } : { ask: why });
       return;
     }

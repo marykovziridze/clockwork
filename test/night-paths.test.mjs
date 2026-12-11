@@ -1,3 +1,4 @@
+import './home.mjs';
 // Paths in a journal line (src/registry/night.mjs nightJournal): the project's folder and the home folder are shortened
 // by one rule, for readability only. The journal and the saved report stay in the git-ignored .claude/.state/, so this
 // is not a privacy promise; the table pins what the rule does and what it leaves whole. Offline; fixtures in os.tmpdir().

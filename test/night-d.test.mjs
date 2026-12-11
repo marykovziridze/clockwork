@@ -1,3 +1,4 @@
+import './home.mjs';
 // Whole nights, part 3 (see night-b.test.mjs for how a night runs): the task records over a whole night. The same
 // task's builder stops twice and the task is parked (N3); the usage limit pauses the night for hours (N9); four builders
 // at once (N14); a night that breaks the rules of a task's life (N15, first half); the first night after an upgrade

@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 3 (cross-check 2026-11-17: A-1, A-3, A-12, B-17 first point, D-20): hook wiring that works on Windows.
 // Windows is not available here: what Windows does is SIMULATED (exec form spawned with no shell; PowerShell-shaped
 // hook input fed to the guard). Offline. Run: node --test test/windows-wiring.test.mjs

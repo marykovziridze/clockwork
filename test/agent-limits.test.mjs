@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 9 (cross-check D-3, F-2, F-1, C-6, E-4, D-9, F-5, F-16, F-21, C-24): every multi-agent run says how many agents
 // it starts, on which model, before it starts; each script has a hard maximum and refuses without the user's yes
 // (args.maxAgents); judgement stages run on the session's model unless the user pinned one; each skill has a path when
