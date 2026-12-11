@@ -95,14 +95,14 @@ function movesOf() {
   return moves;
 }
 
-async function walk(setup, { depth = 8, musts = [], least = 0 } = {}) {
+async function walk(setup, { depth = 8, musts = [], least = 0, pick = () => true } = {}) {
   const copies = Array.from({ length: COPIES }, () => copyOf(setup)), p0 = copies[0];
   const snap = (p) => ({ md: fs.readFileSync(p.md, 'utf8'), rec: fs.readFileSync(p.file('T-1'), 'utf8').split(p.esc).join(p0.esc) });
   const put = (p, s) => { fs.writeFileSync(p.md, s.md); fs.writeFileSync(p.file('T-1'), s.rec.split(p0.esc).join(p.esc)); };
   const start = look(p0), seen = new Map([[start.key, 'the start']]), queue = [{ s: snap(p0), route: start.key, n: 0 }];
   let edges = 0;
   while (queue.length) {
-    const at = queue.shift(), moves = movesOf();
+    const at = queue.shift(), moves = movesOf().filter(pick);
     await Promise.all(copies.map(async (p) => {
       for (let m; (m = moves.shift());) {
         put(p, at.s);
@@ -153,6 +153,8 @@ async function walk(setup, { depth = 8, musts = [], least = 0 } = {}) {
         if (after.sha && after.sha !== before.sha) assert.ok(!before.blocked.has(after.sha), `${route}: a failed commit was handed in again`);
         //    …and only that: a hand-in is refused as "already failed" only for a commit that did (nothing is rebased here)
         if (r.tag === '1 already-failed' && m.cmd === 'status') assert.ok(before.blocked.has(p.headOf[before.open.worktree]), `${route}: a commit that never failed was refused as the failed change`);
+        //    a further report on a commit that failed is that check's second report: never "about another commit"
+        if (m.cmd === 'verdict' && before.blocked.has(p.sha[m.file.split(' ')[0]])) assert.ok(!/stale-sha/.test(r.tag), `${route}: a report on a failed commit was sent away as stale`);
         //    a BLOCK that sends the row back to ⬜ OPEN ends the attempt it was about: the next builder starts, no takeover
         if (m.cmd === 'verdict' && after.cls === 'OPEN' && before.cls !== 'OPEN') assert.equal(after.open, null, `${route}: the row is ⬜ OPEN and the blocked attempt still holds the task`);
         // 7. the command a refusal names as NEXT is accepted: start and ⬜ OPEN by the row they need, the others by running them
@@ -187,4 +189,13 @@ test('the same from a task the earlier version closed (✅ with its attempt stil
     fs.writeFileSync(p.md, fs.readFileSync(p.md, 'utf8').replace('| ⬜ OPEN |', `| ✅ VERIFIED verifier PASS sha ${s7} · .claude/reports/T-1-verify-${s7}.md |`));
     craft(p, record('T-1', [attempt({ worktree: p.w1, branch: 'w1', commonDir: common(p), base: p.base, sha: p.sha.w1 })]));
   }, { depth: 3, least: 100, musts: ['OPEN · no attempt · 1 failed', 'OPEN · w2 started · 1 failed'] });
+});
+
+// A state's name does not say which commit failed, so the walks above go on from "1 failed" once, with the first
+// builder's commit failed. This one starts in the main checkout, where a hand-in has no commit of its own since
+// `start`, fails that, and lets every other builder hand in: none of them is "the failed change".
+test('after a failed hand-in that had no commit of its own, every other builder\'s hand-in is taken', async () => {
+  await walk((p) => craft(p, record('T-1', [attempt({ worktree: fs.realpathSync(p.root), branch: 'main', commonDir: common(p), base: p.sha.old })])),
+    { depth: 6, least: 100, pick: (m) => !m.tamper && (m.cmd === 'start' || (m.cmd === 'status' && m.to === 'BUILT') || (m.cmd === 'verdict' && m.when === 'day' && /BLOCK refuter$/.test(m.file))),
+      musts: ['BUILT · main handed in', 'OPEN · no attempt · 1 failed', 'BUILT · w2 handed in · 1 failed'] });
 });
