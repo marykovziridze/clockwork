@@ -30,6 +30,7 @@ const owner = {}
 const clashes = []
 for (const s of slices) {
   if (!s.id || !s.goal || !Array.isArray(s.files) || !s.files.length) throw new Error(`slice ${s.id || '?'} needs id, goal and a non-empty files write-list`)
+  if (slices.filter((x) => x.id === s.id).length > 1) throw new Error(`two slices have the id ${s.id}: one task has one builder (the second builder's start would be refused). Merge them into one slice`)
   for (const f of s.files) { if (owner[f] && owner[f] !== s.id) clashes.push(`${f}: ${owner[f]} and ${s.id}`); owner[f] = s.id }
 }
 if (clashes.length) throw new Error(`write-lists overlap, so these are not independent slices: ${clashes.join('; ')}. Give each file one owner, or build them in one session.`)
@@ -68,7 +69,8 @@ const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.
 Write-list (the ONLY files you may create or edit): ${s.files.join(', ')}. A needed file outside it: stop and put the reason in "blocked".
 Checks to run and report with their real output: ${s.check || 'the build, lint and test commands in .claude/clockwork.json'}. Run each as: node .claude/tools/isolate.mjs run -- <command> (a throwaway home folder, so no test writes to the real one).
-Commit by explicit path. Set the row to 🔧 BUILT with registry.mjs; never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
+First, from your worktree, before your first commit: node .claude/tools/registry.mjs start ${s.id}. A registry.mjs command that exits 4 ("busy": another builder holds the lock) is not a refusal: wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and put its last line in "blocked".
+Commit by explicit path. After your last commit set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
 Return your branch, the sha you committed, every file you changed (git diff --name-only ${A.base}..HEAD) and what you did not check.`,
   { label: `build-${s.id}`, phase: 'Build', agentType: 'builder', isolation: 'worktree', schema: RESULT })))
 

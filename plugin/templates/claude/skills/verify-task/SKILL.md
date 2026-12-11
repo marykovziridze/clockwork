@@ -59,7 +59,7 @@ The ✅ VERIFIED gate accepts only `<registryDir>/reports/T-<n>-verify-<sha7>.md
 |---|---|
 | PASS, non-visual work | `status T-<n> "✅ VERIFIED verifier PASS sha <sha7> · reports/T-<n>-verify-<sha7>.md"` (one call: the tool refuses a bare ✅ VERIFIED) |
 | PASS, visual work | stays `🔎 VERIFYING`; `append T-<n> --text "verifier PASS sha <sha7> · reports/… · the user's look owed"`. After the user's look: `status T-<n> "✅ VERIFIED the user's look <date> · verifier PASS reports/T-<n>-verify-<sha7>.md"` (repeat the report: the tool checks this call's text) |
-| PARTIAL | `status T-<n> "🔧 BUILT"`; `append` the not-measured items and the report path |
+| PARTIAL | `status T-<n> "🔧 BUILT"` from the main checkout; `append` the not-measured items and the report path. A rework by a new builder: `status T-<n> "⬜ OPEN …"`, then its `start` |
 | BLOCK | `status T-<n> "⬜ OPEN verifier BLOCK: <n> findings · reports/…"`; back to the builder |
 | The user ships without a pass | `status T-<n> "🚀 LIVE-UNVERIFIED <their reason>"`; the same reason goes in the commit. Never write that a verifier ran. |
 
