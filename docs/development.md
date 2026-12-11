@@ -28,7 +28,9 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **Quiet time** (`quietOf`) is the latest of the worktree's activity mark, git's own files in it, the night's wake-up time and the attempt's start. A test moves time by setting those back; the shipped code fakes no clock.
 - **This machine** is a random id in `.claude/.state/machine-id` (`machineId`), written once per copy of the project; a record that still holds a host name counts as this machine's while its worktree and repository folders exist here (`mine`).
 - **A slow git is never an answer** (`gitTry`): "no" is what git says; a git that ran out of time stops the command with exit 4. The questions about where a command runs and a hand-in's fingerprint are asked before the lock is taken (`prepTask`); inside the lock the hand-in reads HEAD again and uses the prepared fingerprint only if nothing moved. `CLOCKWORK_GIT_TIMEOUT_MS` shortens git's time limit, for the tests.
-- **A parked task** (`needsUser`) takes no `status` except a move to VOID, and no write from the worktree it was parked with; `append`, `show` and `reopen` (by day) work.
+- **A parked task** (`needsUser`) takes no `status` except a move to VOID by day (overnight that is refused too: the answer is the user's), and no write from the worktree it was parked with; `append`, `show` and `reopen` (by day) work.
+- **A task parked by hand** (a `⏸ PARKED` row, no `needsUser`) goes back to BUILT by the holder rule, like an open one; with no attempt open it goes to OPEN first, then `start`.
+- **Exit 4 means nothing was written.** `mint` and `reopen` ask git before the lock (`prepTask`), as `status` and `start` do, so a slow git cannot stop them after the row or the record changed.
 - **A refused row write** inside `commitTask` puts the record back as it was; `pending` is left only by a real crash.
 - Not built yet: counting checks (`verdict`), the fence that keeps a replaced attempt's own commits from being verified (`left.own` is recorded for it), and the freeze of the remaining commands on a parked task (`dedupe` renumbering is refused; `compact` is not).
 
