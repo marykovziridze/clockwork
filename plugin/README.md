@@ -26,7 +26,7 @@ Clockwork makes the project keep order, so you need not watch each session.
 
 ![One session as a dial of five steps; two of them can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle.svg)
 
-**Code, not a prompt.** Hooks run before every command and edit; one locked tool writes every list. The guard is tested on 3,092 recorded commands; 1,500+ tests run on every push. Some rules, such as never inventing client content, are text in `AGENTS.md`. [How it works](https://github.com/marykovziridze/clockwork/blob/main/docs/how-it-works.md).
+**Code, not a prompt.** Hooks run before every command and edit; one locked tool writes every list. The guard is tested on 3,118 recorded commands; 1,500+ tests run on every push. Some rules, such as never inventing client content, are text in `AGENTS.md`. [How it works](https://github.com/marykovziridze/clockwork/blob/main/docs/how-it-works.md).
 
 ## Does it work
 
