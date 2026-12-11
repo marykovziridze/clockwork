@@ -150,10 +150,11 @@ test('a task the tool parked, by table: every status is refused until the user r
     else assert.equal(p.rec(c.id).needsUser.why, 'builders-stopped', 'a note or a void does not clear the flag');
   }
   assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((x) => x.join(' '))])), FROZEN);
-  // once the user has reopened the task, the stopped worktree stays fenced like a replaced one: the work goes on in a fresh worktree
+  // the user's reopen clears the fences with the flag: the task is open to every worktree again, the stopped one too
+  assert.equal(reg(stopped, ['append', 'T-1', '--text', 'late']).tag, '3 replaced');
   assert.equal(reg(p.root, ['reopen', 'T-1', '--reason', 'try again']).code, 0);
-  assert.equal(reg(stopped, ['start', 'T-1']).tag, '3 replaced'); assert.equal(reg(first, ['start', 'T-1']).tag, '3 replaced');
-  assert.equal(reg(other, ['start', 'T-1']).code, 0);
+  assert.equal(reg(first, ['append', 'T-1', '--text', 'a note']).code, 0);
+  assert.equal(reg(stopped, ['start', 'T-1']).code, 0); assert.equal(reg(other, ['start', 'T-1']).tag, '1 held');
 });
 
 // A command that answers "busy, run it again" (exit 4) must not have written first: the second run would do it twice.
@@ -184,7 +185,37 @@ test('reopen: a git that does not answer in time stops the command before the un
   assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: start clean/);
 });
 
+test('reopen of an unusable record goes through when the row write is tried a second time: the record moved aside is not forgotten', () => {
+  const p = project(['⬜ OPEN']), a = p.wt('t-a');
+  assert.equal(reg(a, ['start', 'T-1']).code, 0);
+  fs.writeFileSync(p.file('T-1'), '{ not json');
+  const r = reg(p.root, ['reopen', 'T-1', '--reason', 'start clean'], { env: { CLOCKWORK_REGISTRY_FAULT: 'task-row-conflict-once' } });
+  assert.equal(r.code, 0, r.out); assert.match(r.out, /NOTICE: the unusable record was moved aside/);
+  assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: start clean/);
+});
+
 // ---------------------------------------------------------------- this machine
+test('the machine id is never written anew while records carry one: an empty or garbled file stops the command (exit 3) instead of unfencing every worktree', () => {
+  const p = project(['⬜ OPEN']), a = p.wt('t-a'), b = p.wt('t-b'), file = path.join(p.state, 'machine-id');
+  p.night();
+  assert.equal(reg(a, ['start', 'T-1'], { night: true }).code, 0); assert.equal(p.rec('T-1').attempts[0].host, HOST);
+  for (const text of ['', 'garbled\n']) {
+    fs.writeFileSync(file, text);
+    const r = reg(b, ['status', 'T-1', '🔧 BUILT'], { night: true });
+    assert.equal(r.tag, '3 machine-id', r.out); assert.match(r.j.error.message, new RegExp(HOST));
+    assert.equal(fs.readFileSync(file, 'utf8'), text, 'the file is left as it was');
+  }
+  fs.rmSync(file);
+  assert.equal(reg(b, ['start', 'T-1'], { night: true }).tag, '3 machine-id', 'a missing file is not a licence for a new id either');
+  fs.writeFileSync(file, `${HOST}\n`);
+  assert.equal(reg(a, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0, 'with the id back, the holder is the holder');
+  // with no record that carries an id, a file that holds none is written anew, once
+  const q = project(['⬜ OPEN']), qa = q.wt('t-a'), qfile = path.join(q.state, 'machine-id');
+  fs.writeFileSync(qfile, '');
+  assert.equal(reg(qa, ['start', 'T-1']).code, 0); assert.match(fs.readFileSync(qfile, 'utf8'), /^m-[0-9a-f]{16}\n$/);
+  assert.equal(q.rec('T-1').attempts[0].host, fs.readFileSync(qfile, 'utf8').trim());
+  assert.deepEqual(fs.readdirSync(q.state).filter((f) => f.includes('tmp')), [], 'no temp file is left');
+});
 test('a builder is known by this copy\'s machine id, written once; a changed host name locks nobody out; a record that holds a host name is this machine\'s while its folders are here', () => {
   const p = project(['⬜ OPEN', '⬜ OPEN', '⬜ OPEN', '⬜ OPEN']), a = p.wt('t-a'), b = p.wt('t-b'), file = path.join(p.state, 'machine-id');
   fs.rmSync(file);
@@ -203,9 +234,9 @@ test('a builder is known by this copy\'s machine id, written once; a changed hos
   craft(p, record('T-4', [attempt({ host: OTHER, worktree: a, branch: 't-a', commonDir: common(p), base: p.base })]));
   assert.equal(reg(a, ['status', 'T-4', '🔧 BUILT'], { night: true }).tag, '3 not-holder');
   assert.equal(reg(b, ['start', 'T-4'], { night: true }).tag, '3 other-host');
-  // a file that holds no id is written anew, not trusted
+  // a file that holds no id is not trusted, and with records that carry one it is not written anew either (the next test)
   fs.writeFileSync(file, 'not an id\n');
-  assert.equal(reg(a, ['append', 'T-1', '--text', 'x']).code, 0); assert.match(fs.readFileSync(file, 'utf8').trim(), /^m-[0-9a-f]{16}$/);
+  assert.equal(reg(a, ['append', 'T-1', '--text', 'x']).tag, '3 machine-id'); assert.equal(fs.readFileSync(file, 'utf8'), 'not an id\n');
 });
 
 // ---------------------------------------------------------------- the work was merged and its worktree removed
@@ -225,11 +256,11 @@ test('by day, a task whose worktree was removed after its branch was merged can 
   // start again: the main checkout holds the old commits, and that is fine by day because the default branch holds them
   const s2 = reg(p.root, ['start', 'T-2', '--reason', 'go on in the main checkout']);
   assert.equal(s2.code, 0, s2.out); assert.deepEqual([p.rec('T-2').attempts[1].takeover, p.rec('T-2').attempts[0].left.own], [true, []]);
-  // not merged: a worktree on top of the old commits is still refused by day (the takeover-needs-a-fresh-worktree test), and overnight even when merged
+  // not merged: a worktree on top of the old commits is still refused by day (the takeover-needs-a-fresh-worktree test); overnight, merged work is the user's to settle (exit 3)
   const q = project(), qa = q.wt('t-a'), qb = q.wt('t-b');
   q.night(); reg(qa, ['start', 'T-1'], { night: true }); q.commit(qa, 'app.txt', 'done\n');
   q.g('merge', '-q', '--no-ff', '--no-edit', 't-a'); sh(qb, 'git', ['merge', '-q', '--no-edit', 'main']); silent(q, qa, 40, ['T-1']);
-  assert.equal(reg(qb, ['start', 'T-1'], { night: true }).tag, '1 not-fresh');
+  assert.equal(reg(qb, ['start', 'T-1'], { night: true }).tag, '3 merged');
 });
 
 // ---------------------------------------------------------------- an ID that comes back

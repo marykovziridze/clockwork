@@ -100,6 +100,7 @@ const newAttempt = (st, here, N, takeover) => ({ n: st.attempts.length + 1, star
 //   no open attempt                                        a new attempt, OK
 //   another worktree's open attempt, by day                exit 1; with --reason it is taken over at once
 //   another worktree's open attempt, overnight             retryDecision above
+//   …and its commits are already in the main branch        exit 3  merged before the hand-in: the user settles it by day
 // A takeover needs a fresh worktree: one whose HEAD holds the old attempt's own commits is refused (exit 1). One
 // exception, by day (so with the user's --reason): those commits are already in the default branch (origin's, or the
 // main checkout's HEAD). The work was merged; every worktree made from now on holds it, and that is not a stale copy.
@@ -139,6 +140,12 @@ export function cmdStart(ctx, a) {
       if (d.kind === 'other-host') stop('other-host', `${held} on another machine; whether it stopped cannot be judged from here`, 3);
       if (d.kind === 'day-started') stop('day-started', `${key} was started by day, not yours to continue: the plan does not list it under "Continue overnight (tasks started by day)". It is left as it is`, 3);
       if (d.kind === 'wait') stop('quiet-wait', `${held}; builder ${open.n} may still be working. ${d.usedUp ? `The task has used its ${ctx.cfg.tasks.takeoverLimit} takeover(s) this night: if it is still quiet at ${clock(d.from)}, start parks it` : `A retry may start at ${clock(d.from)}`}. Take another item and come back: registry.mjs show ${key} prints the time`);
+      // The stopped builder's commits are already in the main branch (merged before the hand-in): every fresh worktree
+      // holds them, so no takeover can ever start, and parking would blame a builder that finished. Only the user can
+      // say what it is: exit 3, nothing changed.
+      const done = leftOf(ctx, open, here.head, d.why);
+      if (done.head !== open.base && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, done.head, h)))
+        stop('merged', `${held}, and its commits (${done.head.slice(0, 7)}) are already in the main branch, before 🔧 BUILT was set. Overnight it is left as it is: take the next item. By day, from the main checkout: registry.mjs status ${key} "🔧 BUILT" --reason "<why>"`, 3);
       if (d.usedUp) park(ctx, t, live, N, d.why);
       why = d.why;
     }
@@ -172,18 +179,18 @@ function park(ctx, t, live, N, why) {
 
 // reopen T-12 --reason "<what the user said>": the user un-parks a task, by day only. Clears the flag, ends an attempt
 // still open, and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
-// (T-12.json.corrupt-<stamp>) and a clean one started. Replaced and stopped worktrees stay fenced: the work goes on
-// in a fresh one.
+// (T-12.json.corrupt-<stamp>) and a clean one started. The fences of the attempts ended so far are lifted with the
+// flag (fenceOff): the user has put the task back in play, for any worktree.
 export function cmdReopen(ctx, a) {
   const id = parseId(a._[1]);
   if (!isTaskId(ctx, id.key, a.file)) refuse(`usage: reopen <task ID> --reason "<what the user said>"; ${a._[1]} is not a task`);
   if (isNightRun()) stop('overnight', `reopen ${id.key} is the user's to run, by day: overnight a parked task stays parked. Take the next item`, 3);
   if (!(a.reason !== undefined && String(a.reason).trim())) refuse('reopen needs --reason "<what the user said>" (it is written into the row)');
   prepTask(ctx, id.key, a.file); // git is asked before anything is moved or written: a slow git (exit 4) leaves the record as it was
+  let aside = ''; // outside the lock's function: that is run again after a refused row write, and must still know
   return locked(ctx, () => {
     const found = findRow(ctx, a), { live } = found, key = found.row.key;
     if (!projectPlace(ctx)) refuse(`nothing to reopen: this project is not a git checkout, so the tool keeps no record for ${key}`);
-    let aside = '';
     try { readTask(ctx, key); } catch (e) {
       if (e.reason !== 'state-corrupt') throw e;
       aside = `${taskFile(ctx, key)}.corrupt-${stampNow()}`; fs.renameSync(taskFile(ctx, key), aside);
@@ -192,6 +199,7 @@ export function cmdReopen(ctx, a) {
     if (!st.needsUser && !aside) refuse(`nothing to reopen: ${key} is not parked in its record. A row's status is changed with status ${key} "<marker> …"`);
     const open = openAttempt(st);
     if (open) Object.assign(open, { end: 'reopened', ended: nowIso() });
+    for (const x of st.attempts) if (['superseded', 'stopped'].includes(x.end) && !x.fenceOff) x.fenceOff = nowIso();
     Object.assign(st, { needsUser: null, floor: st.checks.length });
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, `⬜ OPEN reopened ${today()}: ${cellText(a.reason)}`)));
     if (aside) say(`NOTICE: the unusable record was moved aside as ${path.relative(ctx.root, aside)}`);
