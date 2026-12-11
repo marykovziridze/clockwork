@@ -3,7 +3,7 @@
 
 Hooks, a locked task registry and written rules for running several Claude Code sessions (and overnight runs) on one project without one committing, stashing or deploying another's unfinished work.
 
-![An illustration, not a recording. A kickoff lands: a brief and a transcript. Its lines fly into lists: TASKS, FACTS, CLIENT. Three sessions take a task each; a verifier marks two VERIFIED. A production deploy waits in OPEN-ASKS. Next morning: one summary.](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/demo.gif)
+![An illustration, not a recording. A kickoff is split into TASKS, FACTS, CLIENT. One session claims a file; the other gets its CLAIM line and leaves it. A verifier's PASS report turns T-1 VERIFIED. A production deploy waits in OPEN-ASKS. Next morning: one summary.](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/demo.gif)
 
 One prompt, Claude Sonnet 5.5, n = 4 per cell (one run by hand), on Clockwork 2.3 (2026-10-01), not re-run since:
 
