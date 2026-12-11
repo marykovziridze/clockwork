@@ -1,7 +1,6 @@
 // The README demo: an illustration of the flow in five chapters, drawn here, not a recording. The project and its
-// content are made up. The kit's own: the list names, the ID prefixes (T, C, A), the status words, the claim command
-// with the CLAIM line and "OK claim 1 file(s)" it prints (src/registry/claims.mjs), "OK T-4" after a mint, and the
-// report file name <ID>-verify-<sha7>.md (docs/how-it-works.md).
+// content are made up. The kit's own: the list names, the ID prefixes (T, C, A), the status words, and the report
+// file name <ID>-verify-<sha7>.md (docs/how-it-works.md). A claim is shown as a tag on the file, not as the command.
 import React from 'react';
 import { AbsoluteFill, Easing, interpolate, useCurrentFrame } from 'remotion';
 import { C, Dial } from './Dial.jsx';
@@ -20,11 +19,11 @@ export const card = { background: C.paper, borderRadius: 12, boxShadow: '0 1px 2
 // cam = [zoom, the point of the desktop that sits in the middle].
 const CH = [
   { at: 0, title: 'Everything goes to its own list', focus: ['kick', 'tasks', 'facts', 'client'], cam: [1, 420, 232] },
-  { at: 6.4, title: 'Sessions do not collide', focus: ['s0', 's1'], cam: [1.03, 420, 302] },
-  { at: 14.6, title: 'A separate verifier checks', focus: ['tasks', 's0', 'verifier'], cam: [1.12, 300, 226] },
+  { at: 6.4, title: 'Sessions do not collide', focus: ['s0', 's1', 'mint'], cam: [1.03, 420, 302] },
+  { at: 14.6, title: 'A separate verifier checks', focus: ['tasks', 'mint', 's0', 'verifier'], cam: [1.12, 300, 226] },
   { at: 20.2, title: 'You stay in control', focus: ['s0', 'asks'], cam: [1, 420, 232] },
-  { at: 24.8, title: 'Overnight, then one summary', focus: ['tasks', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
-  { at: 31.4, title: '', focus: ['tasks', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
+  { at: 24.8, title: 'Overnight, then one summary', focus: ['tasks', 'mint', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
+  { at: 31.4, title: '', focus: ['tasks', 'mint', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
 ];
 const END = 33.6, TURN = 0.6, FLY = 0.9;
 export const totalFrames = Math.round(END * FPS);
@@ -42,7 +41,7 @@ const WIN = { y: 236, w: 394, h: 186 }, winX = (i) => 20 + i * 406;
 const KICK = { x: 270, y: 244, w: 300, h: 172, first: 60, step: 22 };
 const lineAt = (i) => ({ x: KICK.x + 16, y: KICK.y + KICK.first + i * KICK.step - 26, w: KICK.w - 32 });
 const report = (id, sha) => `${id}-verify-${sha}.md · PASS`;
-const CLAIM = 'CLAIM site-pricing · branch pricing · IDs T-1 · files: pricing.css · until T-1 is verified';
+const CLAIM_AT = WORK + 1.6, SEND = WORK + 2.8, MOVE = WORK + 4.6, MINT = WORK + 5.8;
 
 // ---- the rows. at: when the card starts to fly; from: where it starts; status: [seconds, word]; chip: the report
 const ROWS = [
@@ -54,20 +53,16 @@ const ROWS = [
     status: [[0, 'OPEN'], [NIGHT + 1.6, 'VERIFIED']], chip: [NIGHT + 1.6, report('T-3', 'e81d3a6')] },
   { in: 'facts', at: SORT + 3.1, from: lineAt(3), to: rowAt(FACTS), id: '', text: 'Launch date', right: '1 March' },
   { in: 'client', at: SORT + 3.8, from: lineAt(4), to: rowAt(CLIENT), id: 'C-1', text: 'Hosting budget?', status: [[0, 'OPEN']] },
-  // two sessions mint at the same moment: the rows are simply there when the list is in view again
-  { in: 'tasks', at: WORK + 6.2, to: rowAt(TASKS, 3), id: 'T-4', text: 'Price table on phones', note: 'closes when it fits 390 px', status: [[0, 'OPEN']] },
-  { in: 'tasks', at: WORK + 6.2, to: rowAt(TASKS, 4), id: 'T-5', text: 'Banner in German', note: 'closes when both languages show',
+  // two sessions mint at the same moment
+  { in: 'mint', at: MINT, from: { x: winX(0) + 14, y: WIN.y + 104, w: WIN.w - 28 }, to: rowAt(TASKS, 3), id: 'T-4', text: 'Price table on phones', note: 'closes when it fits 390 px', status: [[0, 'OPEN']] },
+  { in: 'mint', at: MINT, from: { x: winX(1) + 14, y: WIN.y + 136, w: WIN.w - 28 }, to: rowAt(TASKS, 4), id: 'T-5', text: 'Banner in German', note: 'closes when both languages show',
     status: [[0, 'OPEN'], [NIGHT + 2.2, 'PARKED']], renote: [NIGHT + 2.2, "waits for the client's copy"] },
   { in: 'asks', at: DEPLOY + 1.6, from: { x: winX(0) + 14, y: WIN.y + 108, w: 270 }, to: rowAt(ASKS), id: 'A-1', text: 'Production deploy', status: [[0, 'OPEN']] },
 ];
+// what a session window shows: its task (row), the file it holds, and for the second one the claim it received
 const SESSIONS = [
-  { name: 'site-pricing', id: 'T-1', text: 'Pricing page', until: CHECK + 1.0,
-    lines: [[WORK + 1.4, 'cmd', 'claim --session site-pricing --files "pricing.css" …'], [WORK + 2.2, 'claim', CLAIM], [WORK + 2.2, 'ok', 'OK claim 1 file(s)'],
-      [WORK + 5.6, 'cmd', 'mint T --title "Price table on phones" …'], [WORK + 6.2, 'ok', 'OK T-4'], [CHECK + 1.0, 'say', 'BUILT · commit 4f2a9c1'], [DEPLOY + 0.8, 'say', 'next: deploy to production']],
-    gone: [[WORK + 5.4, WORK + 1.4], [CHECK, WORK + 2.2], [CHECK, WORK + 5.6], [CHECK, WORK + 6.2], [DEPLOY + 1.6, DEPLOY + 0.8]] },
-  { name: 'site-banner', id: 'T-3', text: 'Cookie banner', until: NIGHT + 1.6,
-    lines: [[WORK + 3.0 + FLY, 'claim', CLAIM], [WORK + 4.6, 'say', 'leaves pricing.css, edits banner.css'],
-      [WORK + 5.6, 'cmd', 'mint T --title "Banner in German" …'], [WORK + 6.2, 'ok', 'OK T-5']], gone: [] },
+  { name: 'site-pricing', row: 0, files: [[WORK + 0.9, 'pricing.css', CLAIM_AT]] },
+  { name: 'site-banner', row: 2, got: SEND + FLY, files: [[MOVE, 'banner.css', MOVE + 0.5]] },
 ];
 
 // how visible a thing is: full in the chapters that focus on it, dim otherwise
@@ -79,7 +74,15 @@ function useFocus(t) {
 }
 
 const Chip = ({ children, color = C.m, bg = '#f1f2f4' }) => <span style={{ fontFamily: MONO, fontSize: 11, color, background: bg, borderRadius: 5, padding: '2px 6px', whiteSpace: 'nowrap' }}>{children}</span>;
-const claimBox = { fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.k, background: '#fdf0ee', border: '1px solid #f3c9c4', borderRadius: 6, padding: '4px 7px' };
+const FileIcon = ({ color = C.m }) => <svg width="15" height="18" viewBox="0 0 15 18" style={{ flex: 'none' }}><path d="M2 1h7l4 4v12H2z" fill="#fff" stroke={color} strokeWidth="1.4" strokeLinejoin="round" /><path d="M9 1v4h4" fill="none" stroke={color} strokeWidth="1.4" strokeLinejoin="round" /></svg>;
+const Tag = ({ children, style }) => <div style={{ fontSize: 12.5, fontWeight: 600, color: '#a3271c', background: '#fdf0ee', border: '1px solid #f3c9c4', borderRadius: 13, padding: '3px 11px', whiteSpace: 'nowrap', ...style }}>{children}</div>;
+const File = ({ name, tag, off }) => (
+  <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, opacity: off ? 0.45 : 1 }}>
+    <FileIcon />
+    <div style={{ fontSize: 14, fontWeight: 600, color: C.k, textDecoration: off ? 'line-through' : 'none' }}>{name}</div>
+    {tag && <Tag>{tag}</Tag>}
+  </div>
+);
 
 function RowBody({ r, t }) {
   const status = r.status && latest(t, r.status);
@@ -144,33 +147,38 @@ function Kickoff({ t }) {
 function Session({ s, i, t, dim }) {
   const show = ease(t, WORK + 0.2, WORK + 0.8);
   if (show <= 0) return null;
-  const lines = s.lines.filter(([at]) => t >= at && !s.gone.some(([when, which]) => which === at && t >= when));
+  const r = ROWS[s.row], status = latest(t, r.status);
   return (
     <div style={{ position: 'absolute', left: winX(i), top: WIN.y + (1 - show) * 10, width: WIN.w, height: WIN.h, opacity: show, ...card, background: dim > 0.9 ? C.paper : '#eff0f3', boxShadow: dim > 0.9 ? card.boxShadow : 'none' }}>
       <div style={{ opacity: dim }}>
         <TitleBar title={s.name} sub="own worktree" />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px 5px' }}>
-          <Dial size={24} angle={t < s.until ? Math.floor(t * 2 + i * 7) * 12 : 0} />
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: C.m }}>{s.id}</div>
-          <div style={{ fontSize: 13.5, fontWeight: 500, color: C.k }}>{s.text}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px 6px' }}>
+          <Dial size={24} angle={status === 'OPEN' ? Math.floor(t * 2 + i * 7) * 12 : 0} />
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: C.m }}>{r.id}</div>
+          <div style={{ fontSize: 13.5, fontWeight: 500, color: C.k }}>{r.text}</div>
+          {status !== 'OPEN' && <Mark status={status} />}
         </div>
-        <div style={{ padding: '0 14px', display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' }}>
-          {lines.map(([at, kind, text]) => (
-            kind === 'claim' ? <div key={at + kind} style={claimBox}>{text}</div>
-              : kind === 'say' ? <div key={at + kind} style={{ fontSize: 12.5, color: C.k }}>{text}</div>
-                : <Chip key={at + kind} color={kind === 'ok' ? C.ok : C.m} bg={kind === 'ok' ? '#e7f4ec' : '#f1f2f4'}>{text}</Chip>
-          ))}
+        <div style={{ padding: '0 14px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {s.got && t >= s.got && <File name="pricing.css" tag="claimed by site-pricing" off={t >= MOVE} />}
+          {s.files.filter(([at]) => t >= at).map(([, name, tagAt]) => <File key={name} name={name} tag={t >= tagAt ? `claimed by ${s.name}` : null} />)}
         </div>
       </div>
     </div>
   );
 }
 
-// the CLAIM line on its way from the first session to the second
+// the claim on its way from the first session to the second
 function ClaimFlight({ t }) {
-  const from = WORK + 3.0, p = ease(t, from, from + FLY);
-  if (t < from || p >= 1) return null;
-  return <div style={{ position: 'absolute', left: mix(winX(0) + 14, winX(1) + 14, p), top: mix(WIN.y + 84, WIN.y + 62, p), width: WIN.w - 28, boxSizing: 'border-box', ...claimBox, boxShadow: '0 6px 18px rgba(17,18,20,.18)' }}>{CLAIM}</div>;
+  const p = ease(t, SEND, SEND + FLY);
+  if (t < SEND || p >= 1) return null;
+  return <Tag style={{ position: 'absolute', left: mix(winX(0) + 130, winX(1) + 40, p), top: WIN.y + 66, boxShadow: '0 6px 18px rgba(17,18,20,.18)' }}>pricing.css · claimed by site-pricing</Tag>;
+}
+
+// the production deploy a session wants, before it becomes a row that waits for the user
+function DeployAsk({ t }) {
+  const at = DEPLOY + 0.8, show = ease(t, at, at + 0.3);
+  if (t < at || t >= DEPLOY + 1.6) return null;
+  return <div style={{ position: 'absolute', left: winX(0) + 14, top: WIN.y + 108, opacity: show, height: ROW, display: 'flex', alignItems: 'center', padding: '0 12px', fontSize: 13.5, fontWeight: 500, color: C.k, background: C.paper, borderRadius: 8, boxShadow: '0 6px 18px rgba(17,18,20,.18)' }}>Production deploy</div>;
 }
 
 // the verifier, and its report on the way to the task's row
@@ -206,6 +214,7 @@ export function Demo() {
         <Kickoff t={t} />
         {ROWS.map((r) => <Row key={r.id || r.text} r={r} t={t} dim={of(r.in)} />)}
         <ClaimFlight t={t} />
+        <DeployAsk t={t} />
         <Verifier t={t} />
       </div>
       <div style={{ position: 'absolute', left: 0, top: 28, width: WIDTH, height: HEIGHT - 28, background: '#1b2233', opacity: 0.22 * night }} />
