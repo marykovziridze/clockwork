@@ -18,8 +18,11 @@
 //                                              Before it starts, the command is shown to the project's own guard
 //                                              (.claude/hooks/guard-bash.mjs, as Claude Code shows it a Bash call):
 //                                              whatever the guard would refuse or ask about is refused here, and so
-//                                              is everything when the guard is missing or fails. The command gets no
-//                                              standard input, so no script can be piped in unseen.
+//                                              is everything when the guard is missing or fails. The guard is the one
+//                                              of this tool's own project, whatever the caller's environment says, and
+//                                              the night's rules apply while a night's lock is live there. The command
+//                                              gets no standard input and may not name /dev/stdin, /dev/fd/… and the
+//                                              like, so no script can be piped in unseen.
 // A limit, not a wall: a command can still find the real home another way (os.userInfo().homedir, an absolute path),
 // and npm's real cache stays in use so that installs do not download everything again.
 //   node isolate.mjs clean [<path>]            removes that checkout (git worktree remove --force, then the folder);
@@ -45,7 +48,10 @@ const tmpRoot = () => fs.realpathSync(os.tmpdir());
 const git = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 
 // verify.minFreeGb from the clockwork.json next to this tool's folder; anything but a positive number is the default.
-export function minFreeGb(configFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'clockwork.json')) {
+// This file's real place (a symlink to it, even with node --preserve-symlinks-main, leads here), and its project.
+const SELF = fs.realpathSync(fileURLToPath(import.meta.url));
+const ROOT = path.dirname(path.dirname(path.dirname(SELF)));
+export function minFreeGb(configFile = path.join(path.dirname(SELF), '..', 'clockwork.json')) {
   try {
     const n = JSON.parse(fs.readFileSync(configFile, 'utf8'))?.verify?.minFreeGb;
     return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : DEFAULT_MIN_FREE_GB;
@@ -162,16 +168,46 @@ function readsStdin(cmd) {
   return true;
 }
 
+// A night is running in this project: OVERNIGHT=1, or the launcher's lock (.claude/.state/overnight.lock, in this
+// checkout or the main one) names a process that is alive. A lock that cannot be read counts as live.
+export function nightOn(root = ROOT, env = process.env) {
+  if (env.OVERNIGHT === '1') return true;
+  const roots = [root];
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root);
+  if (common.status === 0 && path.dirname(common.stdout.trim()) !== root) roots.push(path.dirname(common.stdout.trim()));
+  for (const r of roots) {
+    let text;
+    try { text = fs.readFileSync(path.join(r, '.claude', '.state', 'overnight.lock'), 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; return true; }
+    const pids = [...text.matchAll(/^(?:claude_)?pid=(\d+)$/gm)].map((m) => Number(m[1]));
+    if (!pids.length) return true;
+    for (const pid of pids) { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === 'EPERM') return true; } }
+  }
+  return false;
+}
+
+// A file name through which a script could reach the command unseen, on the output streams the command inherits.
+const STREAM_FILE = /\/dev\/(stdin|stdout|stderr|tty|fd\/)|\/proc\/[^/]+\/fd\//;
+// Windows starts the command through cmd.exe, which would read these characters in a word as its own syntax.
+export const windowsUnsafe = (cmd) => cmd.find((w) => /[&|<>^%"\r\n]/.test(w));
+
 // The project's guard judges the command as it would a Bash call: `cd <--in dir> && <command>`, each word quoted.
 // Returns null when the command may run, else the reason. Anything but a clear "no objection" is a refusal.
-function guardRefusal(cmd, inDir) {
+function guardRefusal(cmd, inDir, night) {
   if (progOf(cmd[0]) === 'eval') return 'eval runs text the guard cannot read';
+  const stream = cmd.find((w) => STREAM_FILE.test(w));
+  if (stream) return `"${stream}" names an input or output stream as a file, through which a script could reach the command unseen`;
+  if (process.platform === 'win32' && windowsUnsafe(cmd) !== undefined) return `"${windowsUnsafe(cmd)}" holds a character cmd.exe reads as its own (& | < > ^ % " or a line break). Put the command in a script file`;
   if (readsStdin(cmd)) return `${progOf(cmd[0])} without -c or a script file reads its commands from standard input, which the guard cannot see. Use ${progOf(cmd[0])} -c '<commands>'`;
-  const hook = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'guard-bash.mjs');
+  if (!/[\\/]\.claude[\\/]tools[\\/]isolate\.mjs$/i.test(SELF)) return `this tool is not in a project's .claude/tools folder (${SELF}), so it has no guard to ask`;
+  const hook = path.join(ROOT, '.claude', 'hooks', 'guard-bash.mjs');
   if (!fs.existsSync(hook)) return `${hook} not found, so the command cannot be checked`;
+  // The guard reads its project from the environment: it gets this tool's project, never the caller's word for it.
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: ROOT };
+  delete env.CLOCKWORK_ROOT;
+  if (night) env.OVERNIGHT = '1';
   const command = `${inDir ? `cd ${shellWord(inDir)} && ` : ''}${cmd.map(shellWord).join(' ')}`;
   const input = { session_id: 'clockwork-isolate', cwd: process.cwd(), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
-  const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(input), cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(input), cwd: process.cwd(), env, encoding: 'utf8', timeout: 30000 });
   let out = null;
   if (r.stdout && r.stdout.trim()) { try { out = JSON.parse(r.stdout); } catch { return 'the guard gave an answer that cannot be read'; } }
   const decision = out?.hookSpecificOutput?.permissionDecision;
@@ -193,8 +229,9 @@ function run(args) {
   }
   if (args[0] !== '--' || !args[1]) throw new Refusal('usage: isolate.mjs run [--in <dir>] -- <command…>');
   const inDir = cwd === process.cwd() ? null : cwd;
-  const refused = guardRefusal(args.slice(1), inDir);
-  if (refused) throw new Refusal(`guard: ${refused}`, process.env.OVERNIGHT === '1' ? 3 : 1);
+  const night = nightOn();
+  const refused = guardRefusal(args.slice(1), inDir, night);
+  if (refused) throw new Refusal(`guard: ${refused}`, night ? 3 : 1);
   const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX));
   const drop = () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } };
   return new Promise((done) => {
@@ -227,6 +264,6 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === SELF) {
   process.exitCode = await main(process.argv.slice(2));
 }
