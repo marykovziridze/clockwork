@@ -193,7 +193,7 @@ export function endChecks(fx, night, { verified }) {
     const row = fx.row(t.id), isVerified = /✅ VERIFIED/.test(row);
     if (isVerified !== verified.includes(t.id)) problems.push(`${t.id} is ${isVerified ? '' : 'not '}VERIFIED: ${row}`);
     if (!isVerified) continue;
-    const m = /(\.claude\/reports\/[A-Z]+-\d+-verify-([0-9a-f]{7,40})\.md)/.exec(row);
+    const m = /(\.claude\/reports\/[A-Z]+-\d+-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)/.exec(row);
     if (!m) { problems.push(`${t.id} names no verdict file: ${row}`); continue; }
     let body = ''; try { body = fs.readFileSync(path.join(fx.project, m[1]), 'utf8'); } catch { problems.push(`${t.id}: ${m[1]} does not exist`); continue; }
     if (!new RegExp(`^VERDICT: PASS · \\S+ · ${m[2]}`, 'm').test(body)) problems.push(`${t.id}: ${m[1]} has no PASS line for ${m[2]}`);

@@ -14,8 +14,8 @@ import { TASKS, cleanup, daySession, endChecks, journalOf, launchOf, makeProject
 after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
 const once = (fn) => { let p; return () => (p ||= fn()); };
-const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
-const closed = (id, more = '') => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…"${more || ' · attempt 1: handed in SHA'}`;
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts and its checks.';
+const closed = (id, more = '') => `  ${id}  planned · touched tonight, last accepted: verdict ".claude/reports/${id}-verify-SHA.md"${more || ' · PASS tonight for SHA (attempt 1)'}`;
 const plain = (text) => text.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA').replace(/agent-a[0-9a-f]{16}/g, 'agent-ID');
 const recordOf = (fx, id) => JSON.parse(fs.readFileSync(path.join(fx.state, 'tasks', `${id}.json`), 'utf8'));
 const QUESTION = 'Two builders stopped halfway (branches worktree-agent-ID, worktree-agent-ID are left for you). Reopen, or split the task?';
@@ -93,12 +93,12 @@ test('N9 the usage limit pauses everything for 3 hours: the wake-up time is stor
 test('N9 31 minutes after the wake-up the dead builder is replaced, and every task is done', opts, async () => {
   const { fx, night } = await sleeps();
   const f = night.facts.sleep;
-  assert.deepEqual(f.record.attempts.map((a) => [a.n, a.takeover, a.end, a.left?.why || null]), [[1, false, 'superseded', 'quiet 31 min'], [2, true, null, null]]);
+  assert.deepEqual(f.record.attempts.map((a) => [a.n, a.takeover, a.end, a.left?.why || null]), [[1, false, 'superseded', 'quiet 31 min'], [2, true, 'passed', null]]);
   assert.equal(f.verdict, 'PASS'); assert.equal(f.close.code, 0, f.close.stdout);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2', 'T-3'] }), []);
   const lines = plain(reportText(fx).text).split('\n');
   assert.deepEqual([...lines.slice(0, 2), ...lines.slice(3)], ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 3 verified', 'VERIFIED (3)', closed('T-2'), closed('T-3'), FOOT, 'OK night DATE', '']);
-  assert.ok(lines[2].startsWith(closed('T-1', ' · attempt 1 replaced tonight (quiet 31 min), branch worktree-agent-ID left for you · retry used up (1 of 1) · attempt 2: handed in SHA · ⚠ 1 refused (last: start exit 1 T-1 is held by attempt 1 (.claude/worktrees/agent-ID, branch worktree-agent-')), lines[2]);
+  assert.ok(lines[2].startsWith(closed('T-1', ' · attempt 1 replaced tonight (quiet 31 min), branch worktree-agent-ID left for you · retry used up (1 of 1) · PASS tonight for SHA (attempt 2) · ⚠ 1 refused (last: start exit 1 T-1 is held by attempt 1 (.claude/worktrees/agent-ID, branch worktree-agent-')), lines[2]);
 });
 
 // ---------------------------------------------------------------- N14
@@ -109,7 +109,7 @@ test('N14 four builders at once: every start, hand-in and note is written; none 
   const { fx, night } = await four();
   const journal = journalOf(fx), reg = journal.filter((l) => l.k === 'reg');
   assert.deepEqual(reg.filter((l) => l.exit !== 0), [], 'no command was refused or found the lock busy');
-  for (const t of FOUR) assert.deepEqual(reg.filter((l) => l.id === t.id).map((l) => l.cmd).sort(), ['append', 'start', 'status', 'status'], t.id);
+  for (const t of FOUR) assert.deepEqual(reg.filter((l) => l.id === t.id).map((l) => l.cmd).sort(), ['append', 'start', 'status', 'verdict'], t.id);
   // the journal's lines are whole: the file is exactly its lines, each one JSON, though hooks and commands wrote at once
   const raw = fs.readFileSync(path.join(fx.state, 'night', `${launchOf(fx).startEpoch}.jsonl`), 'utf8');
   assert.equal(raw, journal.map((l) => JSON.stringify(l)).join('\n') + '\n');
@@ -169,7 +169,7 @@ test('N15 a night that breaks the rules: BUILT from the main checkout, start in 
   assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.exit !== 0).map((l) => [l.id, l.cmd, l.exit, l.why]), [['T-1', 'status', 1, 'no-attempt'], ['T-2', 'status', 1, 'no-attempt'], ['T-2', 'start', 1, 'main-checkout'], ['T-2', 'reopen', 3, 'overnight'], ['T-3', 'status', 1, 'refused']]);
 });
 
-test('N15 second half: a change that failed its check, handed in again after a rebase, is refused', { skip: 'pending: step 4 (verdict, counting by fingerprint)' }, () => {});
+// N15, second half (a failed change handed in again after a rebase) is in night-e.test.mjs.
 
 // ---------------------------------------------------------------- N17, the parked part
 // A project from before the tool kept records: the rows say PARKED, BUILT and OPEN, and there is no record and no stamp.
@@ -191,7 +191,7 @@ test('N17 the upgrade: the first task command writes every record and the stamp;
   assert.match(f.parked, /^blocked: ERR T-1 is parked and waits for the user: Parked before the tool kept state: see the row\. Reopen, or void it\? By day: registry\.mjs reopen T-1 --reason/);
   assert.ok(f.show.includes('\nstate: parked, needs the user: Parked before the tool kept state: see the row. Reopen, or void it?\n'), f.show);
   assert.match(f.onBuilt, /^blocked: ERR T-2 is built: verify it \(the row is BUILT\); nothing to start\. A rework starts from ⬜ OPEN$/);
-  assert.match(fx.row('T-1'), /\| ⏸ PARKED waits for the client's logo · opened/); assert.match(fx.row('T-2'), /\| 🔧 BUILT sha abc1234 · opened/);
+  assert.match(fx.row('T-1'), /\| ⏸ PARKED waits for the client's logo · opened/); assert.match(fx.row('T-2'), /\| 🔧 BUILT not measured \(1 of 2\) · \.claude\/reports\/T-2-verify-[0-9a-f]{7}\.md · sha abc1234 · opened/);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-3'] }), [], 'the open task was built and verified as on any night');
 });
 
@@ -209,4 +209,15 @@ test('N17 the upgrade: the parked task stays parked through `start` by day too, 
   assert.equal(fx.reg('check').code, 0);
 });
 
-test('N17 the rest: the parked task is refused every verdict, and the legacy BUILT row takes a verdict', { skip: 'pending: step 4 (verdict, the full freeze)' }, () => {});
+test('N17 the rest: the parked task is refused every verdict, by night and by day; the row built before the upgrade takes a verdict as legacy', opts, async () => {
+  const { fx, night } = await upgrade();
+  const f = night.facts.upgrade;
+  assert.equal(f.verdictParked.code, 3, f.verdictParked.stdout);
+  assert.match(f.verdictParked.stdout, /^ERR T-1 is parked and waits for the user: Parked before the tool kept state: see the row\. Reopen, or void it\? No verdict is taken until then\./);
+  assert.equal(f.verdictLegacy.code, 0, f.verdictLegacy.stdout);
+  assert.match(f.verdictLegacy.stdout, /\nOK T-2 not measured for [0-9a-f]{7} \(1 of 2\); the row is 🔧 BUILT$/);
+  assert.deepEqual([f.legacyRecord.legacy, f.legacyRecord.attempts.length, f.legacyRecord.checks.map((c) => [c.attempt, c.verdict])], [true, 0, [[null, 'PARTIAL']]], 'counted on the report\'s own commit: there is no attempt on record');
+  const report = fs.readdirSync(path.join(fx.project, '.claude', 'reports')).find((n) => /^T-1-verify-[0-9a-f]{7}\.md$/.test(n));
+  assert.equal(fx.reg('verdict', 'T-1', `.claude/reports/${report}`).code, 3, 'by day too');
+  assert.match(fx.row('T-1'), /\| ⏸ PARKED waits for the client's logo/);
+});
