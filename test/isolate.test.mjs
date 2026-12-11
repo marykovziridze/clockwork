@@ -143,6 +143,27 @@ test('run --in <dir> runs there; a set npm cache and git identity are kept; a mi
   }
 });
 
+test('run: caches, data and the global git config point into the temp home too', () => {
+  const pr = project('run-env');
+  const js = `const fs=require('fs');const e=process.env;console.log(JSON.stringify({home:e.HOME,cache:e.XDG_CACHE_HOME,data:e.XDG_DATA_HOME,git:e.GIT_CONFIG_GLOBAL,gitText:fs.readFileSync(e.GIT_CONFIG_GLOBAL,'utf8'),app:e.APPDATA,local:e.LOCALAPPDATA}))`;
+  const r = iso(pr, ['run', ...print(js)], { XDG_CACHE_HOME: '/x/cache', XDG_DATA_HOME: '/x/data', GIT_CONFIG_GLOBAL: '/x/gitconfig' });
+  assert.equal(r.code, 0, r.out + r.err);
+  const seen = JSON.parse(r.out.trim());
+  assert.equal(seen.cache, path.join(seen.home, '.cache')); assert.equal(seen.data, path.join(seen.home, '.local', 'share'));
+  assert.equal(seen.git, path.join(seen.home, '.gitconfig')); assert.equal(seen.gitText, '', 'an empty global git config');
+  if (process.platform === 'win32') for (const k of ['app', 'local']) assert.ok(seen[k].startsWith(seen.home + path.sep), k);
+});
+
+test('run --in <a file>: an ERR line and exit 1, no stack trace, no temp home left behind', () => {
+  const pr = project('run-file');
+  const homes = () => fs.readdirSync(OS_TMP).filter((n) => n.startsWith('clockwork-home-')).sort().join();
+  const before = homes();
+  const r = iso(pr, ['run', '--in', path.join(pr.p, 'a.txt'), ...print('1')]);
+  assert.equal(r.code, 1, r.out + r.err); assert.match(r.last, /^ERR --in .*a\.txt: not a folder/);
+  assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
+  assert.equal(homes(), before);
+});
+
 test('the shipped config carries the limit, and the agents and skills name the tool', () => {
   const read = (...p) => fs.readFileSync(path.join(TPL, ...p), 'utf8');
   const cfg = JSON.parse(read('clockwork.json'));
@@ -150,6 +171,7 @@ test('the shipped config carries the limit, and the agents and skills name the t
   const v = read('claude', 'agents', 'verifier.md');
   assert.match(v, /node \.claude\/tools\/isolate\.mjs checkout <sha>/); assert.match(v, /isolate\.mjs run/); assert.match(v, /isolate\.mjs clean/);
   assert.match(v.slice(v.indexOf('## Never')), /real home/);
+  assert.match(v, /a limit, not a wall/);
   assert.ok(Buffer.byteLength(v) <= 6144, `verifier.md is ${Buffer.byteLength(v)} bytes`);
   assert.match(read('claude', 'agents', 'builder.md'), /isolate\.mjs run/);
   assert.match(read('claude', 'skills', 'verify-task', 'SKILL.md'), /isolate\.mjs/);

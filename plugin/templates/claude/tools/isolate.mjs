@@ -11,9 +11,12 @@
 //                                              space than verify.minFreeGb in .claude/clockwork.json (default 5).
 //                                              Removes its own folders older than 24 hours first. Last line: OK <path>
 //   node isolate.mjs run [--in <dir>] -- <command…>
-//                                              runs the command with HOME, USERPROFILE, CLAUDE_CONFIG_DIR and
-//                                              XDG_CONFIG_HOME pointing into a fresh temp folder, deleted afterwards.
-//                                              Output and exit code are the command's own.
+//                                              runs the command with HOME, USERPROFILE, CLAUDE_CONFIG_DIR, the XDG
+//                                              config, cache and data folders, the global git config (an empty file)
+//                                              and, on Windows, APPDATA and LOCALAPPDATA pointing into a fresh temp
+//                                              folder, deleted afterwards. Output and exit code are the command's own.
+// A limit, not a wall: a command can still find the real home another way (os.userInfo().homedir, an absolute path),
+// and npm's real cache stays in use so that installs do not download everything again.
 //   node isolate.mjs clean [<path>]            removes that checkout (git worktree remove --force, then the folder);
 //                                              without a path, only its own folders older than 24 hours.
 // Output: its own last stdout line is "OK …" or "ERR …" (as registry.mjs); `run` adds nothing to the command's output
@@ -125,7 +128,9 @@ function clean(args) {
 // The command's environment: a home of its own, the package cache of the real one (so an install does not download
 // everything again), and a git identity (the temp home has no git config, and a test that commits needs one).
 export function isolatedEnv(home, env = process.env, realHome = os.homedir()) {
-  const out = { ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), XDG_CONFIG_HOME: path.join(home, '.config') };
+  const out = { ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), XDG_CONFIG_HOME: path.join(home, '.config'),
+    XDG_CACHE_HOME: path.join(home, '.cache'), XDG_DATA_HOME: path.join(home, '.local', 'share'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') };
+  if (process.platform === 'win32') { out.APPDATA = path.join(home, 'AppData', 'Roaming'); out.LOCALAPPDATA = path.join(home, 'AppData', 'Local'); }
   out.npm_config_cache = env.npm_config_cache || env.NPM_CONFIG_CACHE || path.join(realHome, '.npm');
   for (const who of ['AUTHOR', 'COMMITTER']) {
     out[`GIT_${who}_NAME`] = env[`GIT_${who}_NAME`] || 'Clockwork isolate';
@@ -139,15 +144,20 @@ function run(args) {
   if (args[0] === '--in') {
     if (!args[1]) throw new Refusal('usage: isolate.mjs run [--in <dir>] -- <command…>');
     cwd = path.resolve(args[1]); args = args.slice(2);
-    if (!fs.existsSync(cwd)) throw new Refusal(`--in ${cwd}: no such folder`);
+    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Refusal(`--in ${cwd}: not a folder`);
   }
   if (args[0] !== '--' || !args[1]) throw new Refusal('usage: isolate.mjs run [--in <dir>] -- <command…>');
   const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX));
-  fs.mkdirSync(path.join(home, '.claude')); fs.mkdirSync(path.join(home, '.config'));
   const drop = () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } };
   return new Promise((done) => {
-    // Windows: npm, pnpm and the like are .cmd files, which only a shell starts.
-    const child = spawn(args[1], args.slice(2), { cwd, env: isolatedEnv(home), stdio: 'inherit', shell: process.platform === 'win32' });
+    let child;
+    try {
+      const env = isolatedEnv(home);
+      for (const d of [env.CLAUDE_CONFIG_DIR, env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.APPDATA, env.LOCALAPPDATA]) if (d) fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+      // Windows: npm, pnpm and the like are .cmd files, which only a shell starts.
+      child = spawn(args[1], args.slice(2), { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' });
+    } catch (e) { drop(); console.log(`ERR could not start ${args[1]}: ${e.message}`); done(1); return; }
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => forward(sig));
     child.on('error', (e) => { drop(); console.log(`ERR could not start ${args[1]}: ${e.message}`); done(127); });
