@@ -71,7 +71,7 @@ function look(p) {
   const inside = (sha) => [...(p.holds[sha] || [sha]), ...(p.copies[sha] || [])]; // what a report's commit holds, as it is or as a copy
   const partial = open?.sha ? new Set(rec.checks.slice(rec.floor).filter((c) => c.verdict === 'PARTIAL' && c.sha === open.sha).map((c) => c.file)).size : 0;
   return { row, cls, rec, open, sha: open?.sha ?? null, parked: !!rec.needsUser, fenced, inside, ...n,
-    key: [cls, open ? `${who(open.worktree)} ${open.sha ? 'handed in' : 'started'}` : 'no attempt', rec.needsUser ? `parked ${rec.needsUser.why}` : '', n.failed ? `${n.failed} failed` : '', partial ? `${partial} not measured` : '',
+    key: [cls, open ? `${who(open.worktree)} ${open.sha ? 'handed in' : 'started'}` : 'no attempt', rec.needsUser ? `parked ${rec.needsUser.why}` : '', n.failed ? (p.nameFailed ? `failed ${Object.keys(p.sha).filter((k) => rec.checks.some((c) => c.verdict === 'BLOCK' && c.checked === p.sha[k])).join('+')}` : `${n.failed} failed`) : '', partial ? `${partial} not measured` : '',
       rec.pass ? (rec.pass.lookOwed ? 'PASS, look owed' : 'PASS') : '', rec.floor ? 'reopened' : '', fenced.length ? 'a fence' : ''].filter(Boolean).join(' · ') };
 }
 
@@ -191,11 +191,11 @@ test('the same from a task the earlier version closed (✅ with its attempt stil
   }, { depth: 3, least: 100, musts: ['OPEN · no attempt · 1 failed', 'OPEN · w2 started · 1 failed'] });
 });
 
-// A state's name does not say which commit failed, so the walks above go on from "1 failed" once, with the first
-// builder's commit failed. This one starts in the main checkout, where a hand-in has no commit of its own since
+// A state's name does not say which commit failed, so the walks above go on from "1 failed" once, with whichever
+// commit failed first. This one names them. It starts in the main checkout, where a hand-in has no commit of its own since
 // `start`, fails that, and lets every other builder hand in: none of them is "the failed change".
 test('after a failed hand-in that had no commit of its own, every other builder\'s hand-in is taken', async () => {
-  await walk((p) => craft(p, record('T-1', [attempt({ worktree: fs.realpathSync(p.root), branch: 'main', commonDir: common(p), base: p.sha.old })])),
-    { depth: 6, least: 100, pick: (m) => !m.tamper && (m.cmd === 'start' || (m.cmd === 'status' && m.to === 'BUILT') || (m.cmd === 'verdict' && m.when === 'day' && /BLOCK refuter$/.test(m.file))),
-      musts: ['BUILT · main handed in', 'OPEN · no attempt · 1 failed', 'BUILT · w2 handed in · 1 failed'] });
+  await walk((p) => { p.nameFailed = true; craft(p, record('T-1', [attempt({ worktree: fs.realpathSync(p.root), branch: 'main', commonDir: common(p), base: p.sha.old })])); },
+    { depth: 4, least: 100, pick: (m) => !m.tamper && (m.cmd === 'start' || (m.cmd === 'status' && m.to === 'BUILT') || (m.cmd === 'verdict' && m.when === 'day' && /BLOCK refuter$/.test(m.file))),
+      musts: ['BUILT · main handed in', 'OPEN · no attempt · failed old', 'BUILT · w2 handed in · failed old', 'BUILT · w1 handed in · failed old'] });
 });
