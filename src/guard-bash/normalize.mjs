@@ -1,4 +1,6 @@
 // guard-bash source: Normalising commands: wrappers (env, sudo, nohup, npx...), package binaries and inner commands. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
+import os from 'node:os';
+import path from 'node:path';
 import { S } from './production-helpers.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { RUNNERS, RUNNER_BUILTIN } from './production-verdict.mjs';
@@ -100,6 +102,35 @@ export function unwrap(prog, words, assigns) {
     default: return undefined;
   }
 }
+// The kit's own wrapper: node .claude/tools/isolate.mjs run [--in <dir>] -- <command…> runs the command with a throwaway
+// home. `all` is the whole command (program first), `cwd` the folder it runs in. Returns null when the command does not
+// run something named isolate.mjs with `run`; { rest, dir } when it is the kit's tool in a form read in full (the
+// command is then judged as itself, in <dir> as after `cd <dir> &&`); else { why }: it cannot be read, so the caller
+// asks by day and refuses overnight. The script is found behind node's flags, its path resolved against cwd (//, ./
+// and .. collapse) and compared without case, as default macOS and Windows disks do.
+const ISOLATE_NAME = /(^|[\\/])isolate\.mjs$/i;
+export function isolateRun(all, cwd, interps) {
+  if (!all.length || all[0].dyn) return null;
+  const p = progName(all[0].s);
+  let k = 0;
+  if (!ISOLATE_NAME.test(all[0].s)) {
+    if (!interps.has(p.replace(/[\d.]+$/, '')) || SHELLS.has(p)) return null;
+    k = all.findIndex((w, i) => i > 0 && ISOLATE_NAME.test(w.s));
+  }
+  if (k < 0 || !all[k + 1] || all[k + 1].s !== 'run') return null;
+  const direct = k === 0 || ((p === 'node' || p === 'nodejs') && all.slice(1, k).every((w) => w.s.startsWith('-')));
+  const abs = path.resolve(cwd || process.cwd(), all[k].s).replace(/\\/g, '/').toLowerCase();
+  if (!direct || !abs.endsWith('/.claude/tools/isolate.mjs')) return { why: 'it is not run as node .claude/tools/isolate.mjs' };
+  let r = all.slice(k + 2), dir = null;
+  if (r[0] && r[0].s === '--in') {
+    if (!r[1] || r[1].dyn) return { why: 'the folder after --in is missing or held in a variable' };
+    dir = path.resolve(cwd || process.cwd(), r[1].s.startsWith('~') ? path.join(os.homedir(), r[1].s.slice(1)) : r[1].s);
+    r = r.slice(2);
+  }
+  if (!r[0] || r[0].s !== '--' || !r[1]) return { why: 'no command follows a "--"' };
+  return { rest: r.slice(1), dir };
+}
+
 // npx and friends run a PACKAGE's binary: the package name is not always the program (https://docs.npmjs.com/cli/v11/
 // commands/npx, read 2026-11-18: a single bin entry is used, else the one matching "the unscoped portion of the name").
 // The packages of the table's tools, by name; another scoped package @x/cli runs x.

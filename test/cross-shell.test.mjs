@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 22 (cross-check C-9, B-17, F-13, E-7, E-8, A-14, F-24): the kit runs on macOS, Linux and Windows. On Windows
 // without Git Bash, Claude Code runs commands in PowerShell, so every command the shipped instructions tell an agent to
 // run is a `node` line (no shell variables, no `&&`, no POSIX-only programs). Windows results here are SIMULATED on

@@ -1,3 +1,4 @@
+import './home.mjs';
 // verify-g3 minors N7, N8, N9, N11: chunk size and token figures for intake, the slow path's brief, a stray kit
 // `verify` skill named on upgrade, and the printed figures agreeing with what runs. Offline, in temp folders.
 import { test, after } from 'node:test';

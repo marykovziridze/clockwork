@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/tools/overnight.sh and the overnight skill files.
 // Offline. Mock pmset / claude / caffeinate on PATH, mock osascript via CLOCKWORK_OSASCRIPT,
 // fake HOME. No Terminal window is ever opened; nothing outside os.tmpdir() is written.

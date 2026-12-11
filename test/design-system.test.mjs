@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for B9's templates/claude/rules/design-system.md. node --test, offline, read-only.
 // Budget: 16 KB since 2026-10-01 (the user raised it for the Baseline section; WHY.md). Was CONTRACT §2's 9 KB. Frontmatter: https://code.claude.com/docs/en/memory#path-specific-rules
 import { test } from 'node:test';

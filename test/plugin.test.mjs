@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for the Claude Code plugin packaging: plugin.mjs, .claude-plugin/marketplace.json and the plugin/ folder
 // (plugin/.claude-plugin/plugin.json, plugin/skills/onboard/SKILL.md, plugin/README.md).
 // Offline. `claude plugin validate` runs only when the claude binary is on PATH.

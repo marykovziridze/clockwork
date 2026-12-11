@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/workflows/build-slices.js: runs the script body offline with a mocked agent().
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

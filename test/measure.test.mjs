@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/tools/measure.js (pure helpers; browser functions were exercised
 // separately in Chrome through chrome-devtools evaluate_script). Offline, no dependencies.
 import { test } from 'node:test';
