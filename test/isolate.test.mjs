@@ -197,7 +197,8 @@ test('run asks the guard: a production command is refused however the wrapper ca
   ];
   for (const line of lines) {
     const r = sh(pr, line);
-    assert.equal(r.code, 1, `${line}\n${r.out}${r.err}`);
+    // through xargs the shell reports xargs's own code for a failed command: 1 from BSD xargs, 123 from GNU xargs
+    assert.ok(r.code === 1 || (line.includes('| xargs ') && r.code === 123), `exit ${r.code}: ${line}\n${r.out}${r.err}`);
     assert.match(r.out.trim().split('\n').pop(), /^ERR guard: .*Run it without the isolate\.mjs wrapper, so that you are asked\.$/, line);
     assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), `it ran: ${line}`);
   }
