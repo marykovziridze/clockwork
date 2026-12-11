@@ -162,7 +162,7 @@ test('a task the tool parked, by table: every status is refused until the user r
 test('mint: a git that does not answer in time stops the command before the row is written, so running it again mints one task, not two', posix, () => {
   const p = project(), a = p.wt('t-a'), tasks = path.join(p.root, '.claude', 'TASKS.md'), before = fs.readFileSync(tasks, 'utf8');
   const mint = ['mint', 'T', '--title', 'one more'];
-  for (const [cwd, pattern] of [[p.root, '*"--show-toplevel --git-common-dir"'], [p.root, '*"--abbrev-ref HEAD"'], [a, '*t-a*"--abbrev-ref HEAD"']]) {
+  for (const [cwd, pattern] of [[p.root, '*"--show-toplevel --git-common-dir HEAD --abbrev-ref HEAD"'], [a, '*t-a*"--abbrev-ref HEAD"']]) {
     const r = reg(cwd, mint, { env: slowGit(p, pattern) });
     assert.equal(r.code, 4, r.out); assert.equal(r.j.error.code, 'busy');
     assert.deepEqual([fs.readFileSync(tasks, 'utf8'), fs.existsSync(p.file('T-2'))], [before, false], `slow git (${pattern}): exit 4 means nothing was written`);

@@ -13,7 +13,7 @@ follows a script instead of a model. Test code only; nothing here is installed i
 | `fixtures/*.jsonl` | recordings of real Claude Code sessions, scrubbed |
 | `recorder.mjs`, `scrub.mjs` | how the recordings were made |
 | `../night-a.test.mjs` | the recordings, the hook runner, the fake's input shapes |
-| `../night-b.test.mjs`, `../night-c.test.mjs`, `../night-d.test.mjs` | the nights; each ends with its morning report (`registry.mjs night`) checked |
+| `../night-b.test.mjs`, `../night-c.test.mjs`, `../night-d.test.mjs`, `../night-e.test.mjs` | the nights; each ends with its morning report (`registry.mjs night`) checked |
 
 ## What it proves, and what it does not
 

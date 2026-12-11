@@ -30,8 +30,10 @@ export function isTaskFile(ctx, f) {
 // The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
-export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
-export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
+export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·[^·]+·\s*([0-9a-f]{7,40})\b/i; // the second field: a URL, or the checks in words ("npm test, lint")
+// A report's name may end in a label of 1 to 12 letters or digits (T-12-verify-abc1234-refuter.md, …-r2.md): two
+// verifiers on one commit, or a second run of one, each keep their own file.
+export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)\b/gi;
 export function verdictFound(ctx, id, text) {
   const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
   const tried = [];
@@ -60,7 +62,7 @@ export function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   const task = isTaskRow(ctx, a);
   const gated = next.startsWith('✅') && task;
-  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by the verifier, or by the main session from verify-change's verdict_file, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;
@@ -69,7 +71,10 @@ export function cmdStatus(ctx, a) {
     if (gated && !['BUILT', 'VERIFYING', 'VERIFIED', 'LIVE-UNVERIFIED'].includes(cls)) refuse(`${a._[1]} is ${cls}, not 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED: the builder sets BUILT, then a fresh verifier closes it`);
     const ev = gated ? verdictFound(ctx, a._[1], next) : { ok: true };
     if (!ev.ok) refuse(`✅ VERIFIED evidence refused: ${ev.tried.join('; ')}. It needs ${how}. A URL, a commit sha or any other file is not a verdict; the builder never closes its own task (hard rule 8).`);
-    const m = LEAD_RE.exec(s); const built = m ? next + s.slice(m[0].length) : `${next} · ${s}`;
+    // The text that followed the old marker stays behind the new status. Text the tool wrote itself there (`verdict`,
+    // `reopen`) is set apart with the separator, so "… by the builder" does not run on into "verifier BLOCK …".
+    const m = LEAD_RE.exec(s), tail = m ? s.slice(m[0].length) : '';
+    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
     if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
     return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });

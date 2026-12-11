@@ -8,7 +8,7 @@ import { classify, statusOf } from './parse.mjs';
 import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus } from './mint.mjs';
-import { commitTask, gitTry, headIn, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
+import { checkCounts, commitTask, gitTry, headIn, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
 import { activityFile, nightWake, planText, wakeFile } from './night.mjs';
 
 // ---------- a builder that stops halfway ----------
@@ -77,7 +77,7 @@ const clock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2,
 // base when the branch is gone too), and `own`, the commits it made itself: base..head, without anything the new
 // builder's starting commit already holds (commits of the main branch the old one had pulled in are not its own).
 // An attempt that stopped before its first commit leaves an empty list.
-function leftOf(ctx, att, newHead, why) {
+export function leftOf(ctx, att, newHead, why) {
   let head = headIn(att.worktree);
   if (!head && att.branch) head = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${att.branch}^{commit}`]);
   head = head || att.base;
@@ -85,7 +85,7 @@ function leftOf(ctx, att, newHead, why) {
   return { at: nowIso(), head, own, why };
 }
 // A new status in front of the row's earlier text, which stays as history after a separator.
-const restatus = (s, next) => { const m = LEAD_RE.exec(s), tail = (m ? s.slice(m[0].length) : s).trim(); return !tail ? next : tail.startsWith('·') ? `${next} ${tail}` : `${next} · ${tail}`; };
+export const restatus = (s, next) => { const m = LEAD_RE.exec(s), tail = (m ? s.slice(m[0].length) : s).trim(); return !tail ? next : tail.startsWith('·') ? `${next} ${tail}` : `${next} · ${tail}`; };
 const newAttempt = (st, here, N, takeover) => ({ n: st.attempts.length + 1, started: nowIso(), night: N.night, host: here.host, worktree: here.worktree, branch: here.branch, commonDir: here.commonDir,
   base: here.head, sha: null, patches: null, print: null, landed: [], takeover, end: null, left: null });
 
@@ -182,7 +182,7 @@ function park(ctx, t, live, N, why) {
 }
 
 // reopen T-12 --reason "<what the user said>": the user un-parks a task, by day only. Clears the flag, ends an attempt
-// still open, and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
+// still open, sets the checks so far aside (floor: the count of failed and not-measured checks starts again), and writes "⬜ OPEN reopened <date>: <reason>". A record that cannot be used is moved aside
 // (T-12.json.corrupt-<stamp>) and a clean one started. The fences of the attempts ended so far are lifted with the
 // flag (fenceOff): the user has put the task back in play, for any worktree.
 export function cmdReopen(ctx, a) {
@@ -204,7 +204,7 @@ export function cmdReopen(ctx, a) {
     const open = openAttempt(st);
     if (open) Object.assign(open, { end: 'reopened', ended: nowIso() });
     for (const x of st.attempts) if (['superseded', 'stopped'].includes(x.end) && !x.fenceOff) x.fenceOff = nowIso();
-    Object.assign(st, { needsUser: null, floor: st.checks.length });
+    Object.assign(st, { needsUser: null, floor: st.checks.length, pass: null }); // the count starts again; a commit that failed stays refused (blockedHit)
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, `⬜ OPEN reopened ${today()}: ${cellText(a.reason)}`)));
     if (aside) say(`NOTICE: the unusable record was moved aside as ${path.relative(ctx.root, aside)}`);
     ctx.next = `a builder runs registry.mjs start ${key} from its worktree`;
@@ -213,9 +213,10 @@ export function cmdReopen(ctx, a) {
 }
 
 // ---------- what show and --json say about a task's record (read-only: nothing is made or changed) ----------
-function taskJson(ctx, st, cls) {
-  const open = openAttempt(st), last = st.attempts.at(-1);
+export function taskJson(ctx, st, cls) {
+  const open = openAttempt(st), last = st.attempts.at(-1), n = checkCounts(st, open?.sha ?? st.checks?.at(-1)?.sha);
   return { id: st.id, status: cls, attempt: (open || last)?.n ?? null, holder: open ? { worktree: open.worktree, branch: open.branch, host: open.host } : null, sha: open?.sha ?? null,
+    failedChecks: n.failed, failLimit: ctx.cfg.tasks.failLimit, notMeasured: n.notMeasured, partialLimit: ctx.cfg.tasks.partialLimit,
     parked: !!st.needsUser, question: st.needsUser?.question ?? null, retryFrom: null, legacy: !!st.legacy };
 }
 // The lines `show T-12` adds under the row: the open attempt and who holds it, a replaced attempt, the parked
@@ -230,6 +231,8 @@ export function taskLines(ctx, key, cls) {
   if (st.needsUser) out.push(`state: parked, needs the user: ${st.needsUser.question}`);
   if (st.legacy) out.push('state: built before the tool kept records (legacy): no attempt on record');
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
+  if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
+  if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${open.started.slice(0, 16).replace('T', ' ')} UTC · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }

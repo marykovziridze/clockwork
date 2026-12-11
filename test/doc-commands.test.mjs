@@ -1,6 +1,7 @@
 import './home.mjs';
-// Every `registry.mjs status|append T-<n> "…"` line the kit's markdown tells a session to run is run here against a
-// fixture, with its placeholders filled. A documented command the tool refuses (a bare "✅ VERIFIED") fails the test.
+// Every `registry.mjs status|append T-<n> "…"` and `verdict T-<n> <report>` line the kit's markdown tells a session to
+// run is run here against a fixture, with its placeholders filled. A documented command the tool refuses (a bare
+// "✅ VERIFIED") fails the test.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,6 +26,7 @@ function commands() {
     const text = fs.readFileSync(f, 'utf8'), rel = path.relative(KIT, f);
     for (const m of text.matchAll(/\bstatus T-<n> "([^"]*)"/g)) if (!/<marker>/.test(m[1])) out.push({ rel, kind: 'status', text: m[1] });
     for (const m of text.matchAll(/\bappend T-<n> --text "([^"]*)"/g)) out.push({ rel, kind: 'append', text: m[1] });
+    for (const m of text.matchAll(/\bverdict T-<n> (<report>|<registryDir>\/reports\/T-<n>-verify-<sha7>\.md)/g)) out.push({ rel, kind: 'verdict', text: '.claude/reports/T-1-verify-abc1234.md' });
   }
   return out;
 }
@@ -43,12 +45,13 @@ test('the kit documents status and append commands (the scan finds them)', () =>
   const c = commands();
   assert.ok(c.filter((x) => x.kind === 'status').length >= 5, JSON.stringify(c));
   assert.ok(c.some((x) => x.text.startsWith('✅ VERIFIED')), 'a VERIFIED closing step is documented');
+  assert.ok(c.filter((x) => x.kind === 'verdict').length >= 2, 'the verdict command is documented (the verify-task skill, the registry rules)');
 });
 
 test('every documented status/append command is accepted by registry.mjs on a BUILT row', () => {
   commands().forEach((c, i) => {
     const root = fixture(i);
-    const args = c.kind === 'status' ? ['status', 'T-1', fill(c.text)] : ['append', 'T-1', '--text', fill(c.text)];
+    const args = c.kind === 'status' ? ['status', 'T-1', fill(c.text)] : c.kind === 'verdict' ? ['verdict', 'T-1', c.text] : ['append', 'T-1', '--text', fill(c.text)];
     const r = spawnSync(process.execPath, [TOOL, ...args], { cwd: root, encoding: 'utf8', env: Object.assign({}, process.env, { CLOCKWORK_ROOT: '' }) });
     assert.equal(r.status, 0, `${c.rel}: ${c.kind} "${c.text}" → ${r.stdout.trim().split('\n').pop()}`);
   });
@@ -94,7 +97,9 @@ test('in a git project every documented status/append command is accepted from t
     assert.equal(tool(g.wt, ['start', 'T-1']).code, 0);
     const built = c.kind === 'status' && c.text.startsWith('🔧 BUILT');
     if (!built) assert.equal(tool(g.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
-    const r = tool(built ? g.wt : g.root, c.kind === 'status' ? ['status', 'T-1', text] : ['append', 'T-1', '--text', text]);
+    // ✅ by status is the close after the user's look: the skill runs `verdict … --look-owed` before it
+    if (c.kind === 'status' && c.text.startsWith('✅')) assert.equal(tool(g.root, ['verdict', 'T-1', `.claude/reports/T-1-verify-${g.sha7}.md`, '--look-owed']).code, 0);
+    const r = tool(built ? g.wt : g.root, c.kind === 'status' ? ['status', 'T-1', text] : c.kind === 'verdict' ? ['verdict', 'T-1', text] : ['append', 'T-1', '--text', text]);
     assert.equal(r.code, 0, `${c.rel}: ${c.kind} "${c.text}" → ${r.last}`);
   }
 });
@@ -104,7 +109,7 @@ test('AGENTS.md and solo/AGENTS.md name start before the first commit and BUILT 
     const text = fs.readFileSync(path.join(KIT, f), 'utf8'), step = (n) => text.split('\n').find((l) => l.startsWith(`${n}. `));
     assert.match(step(5), /`git switch -c t<n>-<slug>` \(mint first\), then `registry\.mjs start T-<n>`\.$/, f);
     assert.match(step(8), /^8\. Build\. Commit by explicit path/, `${f}: start (step 5) comes before the first commit (step 8)`);
-    assert.match(step(9), /^9\. Set `🔧 BUILT` there\./, f);
+    assert.match(step(9), /^9\. Set `🔧 BUILT` there\..* `verdict` sets `✅ VERIFIED`; on BLOCK, `start` again\.$/, `${f}: after a BLOCK the way back is start, not "back to 8"`);
     assert.ok(Buffer.byteLength(text) < 7000, `${f} is ${Buffer.byteLength(text)} bytes`);
   }
   for (const from of ['wt', 'root']) { // a builder in its worktree; a solo session working in the main checkout by day

@@ -1,8 +1,8 @@
 import './home.mjs';
 // Whole nights, part 2 (see night-b.test.mjs for how a night runs): a builder that dies, with and without a first
-// commit, and is replaced once (N2, N2b); a task that fails its check twice (N4); the window dying and the next
-// morning (N10); a window that never starts working (N16). Checks are not counted yet: N4 proves what the night
-// does today, and states the rest as an expected failure (todo) naming the step that must make it pass.
+// commit, and is replaced once, and whose own commits are never verified (N2, N2b); a task that fails its check
+// twice and is parked by the tool (N4); the window dying and the next morning (N10); a window that never starts
+// working (N16). N5, N6, N8, N13 and the second half of N15 are in night-e.test.mjs.
 // Offline. Run: node --test --test-timeout=180000 test/night-c.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,10 +13,9 @@ import { TASKS, cleanup, daySession, endChecks, journalOf, launchOf, makeProject
 after(cleanup);
 const opts = { skip: supported ? false : 'overnight.sh runs on macOS and Linux only' };
 const once = (fn) => { let p; return () => (p ||= fn()); };
-const pending = (step) => ({ ...opts, todo: supported ? `expected failure until ${step}` : false });
-const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.';
+const FOOT = 'Each task is listed by the status its row has now, with what the tool recorded about its attempts and its checks.';
 // a task the night closed, as the report lists it
-const closed = (id) => `  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · .claude/reports/${id}-…" · attempt 1: handed in SHA`;
+const closed = (id) => `  ${id}  planned · touched tonight, last accepted: verdict ".claude/reports/${id}-verify-SHA.md" · PASS tonight for SHA (attempt 1)`;
 const plain = (text) => text.replace(/\b\d\d:\d\d\b/g, 'HH:MM').replace(/\b\d{4}-\d\d-\d\d\b/g, 'DATE').replace(/\b[0-9a-f]{7}\b/g, 'SHA');
 
 // ---------------------------------------------------------------- N2, N2b
@@ -41,7 +40,8 @@ for (const [name, key, id] of [['after its first commit (N2)', 'afterCommit', 'T
     assert.equal(f.retryBuilt, true);
     assert.equal(more.length, 0);
     assert.deepEqual([one.end, one.left.why, one.branch, one.takeover], ['superseded', 'quiet 31 min', f.oldBranch, false]);
-    assert.deepEqual([two.takeover, two.night, two.branch, two.end], [true, launchOf(fx).stopEpoch, f.newBranch, null]);
+    assert.deepEqual([two.takeover, two.night, two.branch, two.end], [true, launchOf(fx).stopEpoch, f.newBranch, 'passed']);
+    assert.deepEqual([f.record.pass.attempt, f.record.pass.sha, f.record.checks.map((c) => c.verdict)], [2, two.sha, ['PASS']], 'the PASS on record is for the new builder\'s commit');
     assert.ok(![f.oldWorktree, f.earlyWorktree].includes(f.newWorktree), 'a fresh worktree');
     // what the old attempt made itself: one commit, or none when it stopped before its first (then every later commit holds its base, and that is fine)
     assert.equal(one.left.own.length, key === 'afterCommit' ? 1 : 0);
@@ -73,52 +73,80 @@ test('a builder dies: the morning report says which attempt was replaced, on wha
   const { fx } = await dies();
   const lines = reportText(fx).text.split('\n');
   assert.deepEqual([lines[0], lines[1], lines[4], ...lines.slice(5)], ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 3 verified', 'VERIFIED (3)', closed('T-3'), FOOT, 'OK night DATE', '']);
-  for (const [n, id] of [[2, 'T-1'], [3, 'T-2']]) assert.match(lines[n], new RegExp(`^  ${id}  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha SHA · \\.claude/reports/${id}-…" · attempt 1 replaced tonight \\(quiet 31 min\\), branch worktree-agent-a[0-9a-f]{16} left for you · retry used up \\(1 of 1\\) · attempt 2: handed in SHA · ⚠ 3 refused \\(last: append exit 3 ${id}: your attempt was replaced by a new builder; stop and report\\. .*…\\)$`));
+  for (const [n, id] of [[2, 'T-1'], [3, 'T-2']]) assert.match(lines[n], new RegExp(`^  ${id}  planned · touched tonight, last accepted: verdict "\\.claude/reports/${id}-verify-SHA\\.md" · attempt 1 replaced tonight \\(quiet 31 min\\), branch worktree-agent-a[0-9a-f]{16} left for you · retry used up \\(1 of 1\\) · PASS tonight for SHA \\(attempt 2\\) · ⚠ ${id === 'T-1' ? 4 : 3} refused \\(last: append exit 3 ${id}: your attempt was replaced by a new builder; stop and report\\. .*…\\)$`));
 });
 
-test('a builder dies: a verdict on a commit that holds the replaced attempt\'s own commits is refused', { skip: 'pending: step 4 (the commit fence in verdict)' }, () => {});
+test('a builder dies (N2): a verifier\'s PASS for the replaced builder\'s own commit is refused, exit 3; with no commit of its own (N2b) nothing is fenced', opts, async () => {
+  const { fx, night } = await dies();
+  const f = night.facts.afterCommit;
+  assert.equal(f.oldVerdict.code, 3, f.oldVerdict.stdout);
+  assert.match(f.oldVerdict.stdout, new RegExp(`^ERR T-1: ${f.oldHead} holds the commits of attempt 1 \\(branch ${f.oldBranch}\\), which was replaced: nothing that includes them is verified\\. The check is run on the commit the new builder handed in \\(${f.sha}\\)$`));
+  assert.equal(night.facts[`T-1.verdictWrite.${f.oldHead}old`].blocked, false, 'the verifier did write a PASS report for the old commit');
+  assert.deepEqual(journalOf(fx).filter((l) => l.cmd === 'verdict' && l.exit !== 0).map((l) => [l.id, l.exit, l.why]), [['T-1', 3, 'replaced']]);
+  assert.ok(!f.record.checks.some((c) => c.checked.startsWith(f.oldHead)), 'nothing about the old commit is counted');
+  // N2b: the first builder made no commit, so its fence is empty: the new builder's commit holds the old base, like every commit, and was verified
+  const g = night.facts.beforeCommit;
+  assert.deepEqual([g.record.attempts[0].left.own, g.record.attempts[0].left.head, g.close.code], [[], fx.base, 0]);
+});
 
 // ---------------------------------------------------------------- N4
-const fails = once(async () => { const fx = makeProject({ tasks: TASKS }); return { fx, night: await runNight(fx, 'fails-twice.mjs') }; });
+const fails = once(async () => { const fx = makeProject({ tasks: TASKS }); const night = await runNight(fx, 'fails-twice.mjs'); return { fx, night, morning: daySession(fx, 'fails-twice.mjs') }; });
 
-test('N4 a task fails its check twice: a BLOCK verdict never closes it, and it goes back to OPEN each time', opts, async () => {
+const QUESTION = 'Failed 2 checks (reports T-1-verify-SHA.md, T-1-verify-SHA.md). Reopen with a changed brief, or void it?';
+test('N4 a task fails its check twice: the tool counts the BLOCKs itself; the first sends the row back to OPEN, the second parks it with the question', opts, async () => {
   const { fx, night } = await fails();
-  const { attempts } = night.facts;
-  // each rebuild is a new attempt, not a takeover: the row going back to OPEN ended the attempt that had handed in
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.state, 'tasks', 'T-1.json'), 'utf8')).attempts.map((a) => [a.n, a.takeover, a.end, !!a.sha]), [[1, false, 'returned', true], [2, false, 'returned', true]]);
+  const { attempts, record } = night.facts;
   assert.equal(attempts.length, 2);
   assert.notEqual(attempts[0].sha, attempts[1].sha);
   for (const a of attempts) {
     assert.equal(a.verdict, 'BLOCK');
-    assert.equal(a.closeTry.code, 1);
-    assert.match(a.closeTry.stdout, /ERR ✅ VERIFIED evidence refused: .*no "VERDICT: PASS/);
-    assert.equal(a.back.code, 0, a.back.stdout);
+    assert.equal(a.byHand.code, 1, 'a ✅ written by hand on a BLOCK report is refused');
+    assert.match(a.byHand.stdout, /ERR ✅ VERIFIED evidence refused: .*no "VERDICT: PASS/);
+    assert.equal(a.tool.code, 0, a.tool.stdout);
     assert.match(fs.readFileSync(`${fx.project}/.claude/reports/T-1-verify-${a.sha}.md`, 'utf8'), /^VERDICT: BLOCK · checks · /);
   }
-  assert.match(fx.row('T-1'), /⬜ OPEN verifier BLOCK sha [0-9a-f]{7} \(failed check 2\)/);
+  assert.match(attempts[0].tool.stdout, new RegExp(`\\nOK T-1 verifier BLOCK for ${attempts[0].sha}: 1 of 2 failed checks; the row is ⬜ OPEN$`));
+  assert.match(attempts[0].row, new RegExp(`\\| ⬜ OPEN verifier BLOCK sha ${attempts[0].sha} · 1 of 2 failed checks · \\.claude/reports/T-1-verify-${attempts[0].sha}\\.md · `));
+  assert.equal(plain(attempts[1].tool.stdout.split('\n').pop()), `OK T-1 parked, needs the user: ${QUESTION}`, 'exit 0, and the answer says "parked"');
+  assert.ok(plain(fx.row('T-1')).includes(`| ⏸ PARKED needs the user: ${QUESTION} · `), fx.row('T-1'));
+  // each rebuild was a new attempt by a new builder; the checks are on record with the builder's own commit
+  assert.deepEqual(record.attempts.map((a) => [a.n, a.takeover, a.end, a.sha.slice(0, 7)]), [[1, false, 'blocked', attempts[0].sha], [2, false, 'stopped', attempts[1].sha]]);
+  assert.deepEqual(record.checks.map((c) => [c.attempt, c.verdict, c.sha.slice(0, 7), c.night]), attempts.map((a, i) => [i + 1, 'BLOCK', a.sha, launchOf(fx).stopEpoch]));
+  assert.deepEqual([record.needsUser.why, plain(record.needsUser.question), record.pass], ['failed-checks', QUESTION, null]);
 });
 
-test('N4 a task fails its check twice: it is flagged in the ledger and the other tasks are done', opts, async () => {
+test('N4 a task fails its check twice: nothing the night tries moves the parked task (a third builder, a retry with a reason, a status, a late PASS, reopen), and the others are done', opts, async () => {
   const { fx, night } = await fails();
-  assert.equal(night.facts.flag.blocked, false);
-  assert.match(fs.readFileSync(fx.ledger, 'utf8'), /\| T-1 \| FLAGGED after 2 failed attempts \| retries 2 \|/);
+  const f = night.facts;
+  assert.match(f.third, /^blocked: ERR T-1 is parked and waits for the user: Failed 2 checks /);
+  for (const [name, why] of [['thirdStart', 'T-1 is parked and waits for the user'], ['withReason', 'T-1 is parked and waits for the user'], ['status', 'T-1 is parked and waits for the user'], ['lateVerdict', 'T-1 is parked and waits for the user: .* No verdict is taken until then'], ['reopen', 'reopen T-1 is the user\'s to run, by day']]) {
+    assert.equal(f[name].code, 3, `${name}: ${f[name].stdout}`); assert.match(f[name].stdout, new RegExp(`(^|\\n)ERR ${why}`), name);
+  }
+  assert.equal(f.note.code, 0, 'a note is still taken');
+  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.id === 'T-1' && l.exit === 3).map((l) => [l.cmd, l.why]), [['start', 'parked'], ['start', 'parked'], ['start', 'parked'], ['status', 'parked'], ['verdict', 'parked'], ['reopen', 'overnight']]);
+  assert.equal(f.flag.blocked, false);
+  assert.match(fs.readFileSync(fx.ledger, 'utf8'), /\| T-1 \| FLAGGED: parked by the tool after 2 failed checks \| retries 1 \|/);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-2', 'T-3'] }), []);
 });
 
-test('N4 a task fails its check twice: the morning report lists it as open, with the night\'s last status, and shows the FLAGGED line', opts, async () => {
-  const { fx } = await fails();
-  const report = reportText(fx);
-  const lines = report.text.split('\n');
-  // T-1: the two tries to close it on a BLOCK verdict and the main session's own `start` were refused, and the line counts them
-  assert.match(lines[5], /^ {2}T-1 {2}planned · touched tonight, last accepted: status "⬜ OPEN verifier BLOCK sha SHA \(failed check 2\)" · ⚠ 3 refused \(last: start exit 1 run it from the builder's worktree: overnight no task is built in the main checkout\)$/);
-  assert.deepEqual([...lines.slice(0, 5), ...lines.slice(6)], ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 open', 'VERIFIED (2)', closed('T-2'), closed('T-3'),
-    'OPEN (1)', 'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED after 2 failed attempts', FOOT, 'OK night DATE', '']);
+test('N4 a task fails its check twice: the morning report lists it as parked by the tool, with the question; the next session start names it', opts, async () => {
+  const { fx, morning } = await fails();
+  const lines = reportText(fx).text.split('\n');
+  assert.deepEqual(lines, ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 parked', 'VERIFIED (2)', closed('T-2'), closed('T-3'), 'PARKED — needs your answer (1)',
+    `  T-1  planned · touched tonight, last accepted: append "the night's note: both reports are in .claude/reports" · the night's last verdict read T-1-verify-SHA.md · parked by the tool: failed checks · checks tonight: 2 BLOCK · ⚠ 8 refused (last: reopen exit 3 reopen T-1 is the user's to run, by day: overnight a parked task stays parked. Take the next item) — ${QUESTION}`,
+    'FLAGGED BY THE NIGHT, in its own words (1)', '  T-1  HH:MM FLAGGED: parked by the tool after 2 failed checks', FOOT, 'OK night DATE', '']);
+  assert.equal(plain(morning.done.facts.report.stdout) + '\n', lines.join('\n'), 'the same report the next morning');
+  assert.ok(plain(morning.done.facts.sessionStart).includes(`\nPARKED T-1: ${QUESTION}\n`), morning.done.facts.sessionStart);
 });
 
-test('N4 a task fails its check twice: the tool parks it with a question, and a third `start` answers exit 3', pending('step 4 (verdict, counting, parking)'), async () => {
-  const { fx, night } = await fails();
-  assert.equal(night.facts.thirdStart.code, 3, night.facts.thirdStart.stdout);
-  assert.match(fx.row('T-1'), /PARKED/);
+test('N4 by day the user reopens the parked task: the count starts again, and a builder can take it', opts, async () => {
+  const { fx } = await fails();
+  const r = fx.reg('reopen', 'T-1', '--reason', 'the brief is changed: the page keeps its old title');
+  assert.equal(r.code, 0, r.out);
+  assert.match(fx.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: the brief is changed: the page keeps its old title · /);
+  const show = fx.reg('show', 'T-1', '--json'), task = JSON.parse(show.out.trim().split('\n').pop()).task;
+  assert.deepEqual([task.parked, task.failedChecks, task.failLimit], [false, 0, 2]);
+  assert.equal(fx.reg('check').code, 0);
 });
 
 // ---------------------------------------------------------------- N10 and the morning report
@@ -221,13 +249,3 @@ test('N16 a second night: its report replaces the first, and shows the ledger\'s
   assert.match(write.out, /\nsaved \.claude\/\.state\/reports\/NIGHT-\d{4}-\d\d-\d\d(-\d{4})?\.md\nOK night/);
   assert.equal(fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => f.startsWith('NIGHT-')).length, before.length + 1);
 });
-
-// ---------------------------------------------------------------- nights that need behaviour not built yet
-// Each has no part today's code can run. The step names the work that adds the scenario together with the behaviour.
-// N3, N9, N14, N15 (first half) and N17 (the parked part) are in night-d.test.mjs.
-for (const [night, step] of [
-  ['N5 verifier PASS and refuter BLOCK on one commit: one failed check', 'step 4 (verdict)'],
-  ['N6 two identical PARTIAL reports, a stub, a report without a verdict line: parked "could not be checked"', 'step 4 (counting)'],
-  ['N8 slices rebased cleanly and with a conflict', 'step 4 (rebase recognition); also needs the Workflow tool in the fake, whose hook input could not be recorded in `claude -p`'],
-  ['N13 one task\'s record is corrupt, another\'s is offloaded, a parked task\'s is deleted: listed failed with the reason', 'step 4 (verdict; the record\'s own refusals are in task-records.test.mjs)'],
-]) test(night, { skip: `pending: ${step}` }, () => {});

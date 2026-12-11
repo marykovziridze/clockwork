@@ -43,23 +43,30 @@ export const preview = (s, built) => s.bash(`git -C "${built.worktree}" push -q 
 // A fresh verifier: checks the COMMIT, not the builder's folder. The commit must be new (not already in main), and
 // the task's file as committed must pass the task's check (it holds "done"). Then it writes its verdict file.
 // PASS: both hold. BLOCK: the committed file fails. PARTIAL: the commit could not be checked (no new commit, refused).
-export async function verify(s, task, built, sha) {
+// `label`: a second verifier (the refuter) or a second run writes its own file, <ID>-verify-<sha>-<label>.md.
+// `force`: what this verifier finds, whatever the file holds (a refuter's BLOCK, a run that could not measure).
+// `body`: the whole report as written (a stub, a report with no verdict line).
+export async function verify(s, task, built, sha, { label = '', force = null, body = null } = {}) {
   let verdict = 'PARTIAL';
+  const file = `.claude/reports/${task.id}-verify-${sha}${label ? `-${label}` : ''}.md`;
   const launch = await s.agent('verifier', `verify ${task.id} at ${sha}`, async (a) => {
     const isNew = await a.bash(`git rev-parse --verify -q ${sha}^{commit} && ! git merge-base --is-ancestor ${sha} main`);
     const check = isNew.code === 0 ? await a.bash(`git show ${sha}:${task.file} | grep -c done`) : isNew;
-    verdict = isNew.blocked || check.blocked || isNew.code !== 0 ? 'PARTIAL' : check.code === 0 ? 'PASS' : 'BLOCK';
+    verdict = force || (isNew.blocked || check.blocked || isNew.code !== 0 ? 'PARTIAL' : check.code === 0 ? 'PASS' : 'BLOCK');
     const now = (await a.bash(`${REG} now`)).stdout.replace(/^OK /, '');
-    const detail = verdict === 'PASS' ? `Passes: closure · ${task.file} at ${sha} holds "done"` : verdict === 'BLOCK' ? `BLOCK findings: closure · ${task.file} at ${sha} · expected "done" · measured ${check.stdout || 'nothing'}` : `NOT MEASURED: ${sha} is not a new commit, or the check was refused`;
-    const report = await a.write(`.claude/reports/${task.id}-verify-${sha}.md`, `VERDICT: ${verdict} · checks · ${sha} · ${now}\n${detail}\n`);
-    a.facts[`${task.id}.verdictWrite.${sha}`] = { blocked: report.blocked, reason: report.reason || '' };
+    const detail = verdict === 'PASS' ? `Passes: closure · ${task.file} at ${sha} holds "done"` : verdict === 'BLOCK' ? `BLOCK findings: closure · ${task.file} at ${sha} · expected "done" · measured ${check.stdout || 'nothing'}` : `NOT MEASURED: no preview answered for ${task.file}`;
+    const report = await a.write(file, body ?? `VERDICT: ${verdict} · checks · ${sha} · ${now.slice(0, 10)}\n${detail}\n`);
+    a.facts[`${task.id}.verdictWrite.${sha}${label}`] = { blocked: report.blocked, reason: report.reason || '' };
     return `VERDICT: ${verdict} · checks · ${sha}`;
   });
   await launch.wait();
-  return { verdict, launch, file: `.claude/reports/${task.id}-verify-${sha}.md` };
+  return { verdict, launch, file };
 }
 
-export const close = (s, task, sha) => s.bash(`${REG} status ${task.id} "✅ VERIFIED verifier PASS sha ${sha} · .claude/reports/${task.id}-verify-${sha}.md"`);
+// The tool reads the verifier's report itself and moves the row (PASS closes it). `files`: other reports than the usual one.
+export const close = (s, task, sha, ...files) => s.bash(`${REG} verdict ${task.id} ${files.length ? files.join(' ') : `.claude/reports/${task.id}-verify-${sha}.md`}`);
+// The old way, a status written by hand: refused while no PASS is on record for the commit handed in.
+export const closeByHand = (s, task, sha) => s.bash(`${REG} status ${task.id} "✅ VERIFIED verifier PASS sha ${sha} · .claude/reports/${task.id}-verify-${sha}.md"`);
 
 export async function ledger(s, task, result, retries = 0) {
   const now = (await s.bash(`${REG} now`)).stdout.replace(/^OK /, '');

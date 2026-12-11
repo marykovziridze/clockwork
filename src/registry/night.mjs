@@ -7,6 +7,7 @@ import { exists, keyOf, offloadState, offloadedWords, real, sha } from './helper
 import { archiveOf, loadConfig } from './config.mjs';
 import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
 import { openAttempt, placeKey, readTask } from './attempts.mjs';
+import { tool } from './verdict.mjs';
 
 // ---------- the night: journal, marks, report ----------
 // Rule: the morning report never depends on the night session writing anything. It is worked out from files that
@@ -130,7 +131,7 @@ export function nightJournal(root, e) {
 // means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
-const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe', 'start', 'reopen']);
+const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe', 'start', 'reopen', 'verdict']);
 // One spelling per ID, the one rows and the plan use: T-007 and T-07 are T-7.
 const idKey = (id) => { const m = /^([A-Z]+)-(\d+)$/.exec(String(id || '')); return m ? keyOf(m[1], m[2]) : ''; };
 const taskPrefix = (cfg, prefix) => !!cfg?.idPrefixes?.T && (prefix === 'T' || cfg.idPrefixes[prefix] === cfg.idPrefixes.T);
@@ -200,7 +201,7 @@ function rowsOf(root, cfg) {
 // The report does not tell the story of a task ("done tonight", "passed, your look owed", "verified before the
 // night"): every guess of that kind from row or note text went wrong somewhere. It sorts each task by the status its
 // row has NOW, and adds only facts: what the journal holds, and what the task's record holds about its attempts
-// (recordFacts). LIMIT of this version: checks are not counted yet, so which check passed or failed is not told.
+// (recordFacts): its attempts, and the checks `verdict` recorded this night.
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
 // One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
@@ -216,7 +217,9 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 // What a task's record (attempts.mjs) says about this night: exact facts the tool wrote as they happened.
 //   attempt <n> replaced tonight (<the evidence>), branch <b> left for you   a stopped builder's task was taken over
 //   retry used up (<n> of <limit>)                                           no further takeover this night
-//   parked by the tool: builders stopped                                     with the stored question
+//   parked by the tool: builders stopped · failed checks · could not be checked   with the stored question
+//   checks tonight: 1 BLOCK, 1 PARTIAL                                       the reports `verdict` read that did not pass
+//   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
@@ -226,7 +229,11 @@ function recordFacts(root, cfg, id, l) {
   const tonight = (x) => x.night === l.stop, used = st.attempts.filter((x) => x.takeover && tonight(x)).length;
   for (const x of st.attempts) if (x.left && x.end === 'superseded' && st.attempts.some((y) => y.n === x.n + 1 && y.takeover && tonight(y))) out.facts.push(`attempt ${x.n} replaced tonight (${cut(x.left.why, 40)})${x.branch ? `, branch ${cut(x.branch, 60)} left for you` : ''}`);
   if (used && used >= cfg.tasks.takeoverLimit) out.facts.push(`retry used up (${used} of ${cfg.tasks.takeoverLimit})`);
-  if (st.needsUser?.why === 'builders-stopped' && Date.parse(st.needsUser.since) / 1000 >= l.start) { out.facts.push('parked by the tool: builders stopped'); out.question = st.needsUser.question; }
+  const parkedWhy = { 'builders-stopped': 'builders stopped', 'failed-checks': 'failed checks', 'not-measured': 'could not be checked' }[st.needsUser?.why];
+  if (parkedWhy && Date.parse(st.needsUser.since) / 1000 >= l.start) { out.facts.push(`parked by the tool: ${parkedWhy}`); out.question = st.needsUser.question; }
+  const bad = ['BLOCK', 'PARTIAL'].map((v) => [v, (st.checks || []).filter((c) => c.night === l.stop && c.verdict === v).length]).filter(([, n]) => n);
+  if (bad.length) out.facts.push(`checks tonight: ${bad.map(([v, n]) => `${n} ${v}`).join(', ')}`);
+  if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
   const open = openAttempt(st);
   if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}`);
   return out;
@@ -241,7 +248,7 @@ function parkedQuestion(row) {
   return q;
 }
 function taskEntry(id, row, ev, planned, readable, rec = { facts: [], question: '' }) {
-  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status').at(-1);
+  const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status' || e.cmd === 'verdict').at(-1);
   if (!planned && !writes.length) return null;
   const now = !readable ? 'unread' : row === undefined ? 'missing' : classify(row);
   const bad = writes.filter((e) => e.exit !== 0), known = !!SECTION_OF[now];
@@ -250,7 +257,7 @@ function taskEntry(id, row, ev, planned, readable, rec = { facts: [], question: 
   const facts = [planned ? 'planned' : 'not in the plan'];
   if (ok.some((e) => e.cmd === 'mint')) facts.push('minted tonight');
   if (writes.length) facts.push(lastOk ? `touched tonight, last accepted: ${lastOk.cmd}${lastOk.text ? ` "${cut(lastOk.text, 60)}"` : ''}` : 'touched tonight, nothing accepted');
-  if (lastSet && lastSet !== lastOk) facts.push(`the night last set ${classify(String(lastSet.text || ''))}`);
+  if (lastSet && lastSet !== lastOk) facts.push(lastSet.cmd === 'verdict' ? `the night's last verdict read ${cut(String(lastSet.text || '').split('/').pop(), 60)}` : `the night last set ${classify(String(lastSet.text || ''))}`);
   if (section === 'unknown' || (section === 'never' && now !== 'OPEN')) facts.push(rowWord);
   facts.push(...rec.facts);
   // the night's `start` was answered "started by day": the task was left exactly as the user had it
@@ -326,7 +333,7 @@ export function nightReport(root, opts = {}) {
   section(`FLAGGED BY THE NIGHT, in its own words (${r.flagged.length})`, r.flagged);
   section(`THE GUARD REFUSED ${many(r.guard.length, 'COMMAND')}`, r.guard, refused(false), 20);
   section(`CLAUDE CODE REFUSED ${many(r.denied.length, 'ACTION')} (the window waits for a person after 3 in a row or 20 in total)`, r.denied, refused(true), 20);
-  out.push('Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.');
+  out.push('Each task is listed by the status its row has now, with what the tool recorded about its attempts and its checks.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
   const stuck = listed.filter((t) => t.refused), crashed = listed.filter((t) => t.crashed);

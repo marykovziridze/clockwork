@@ -283,7 +283,7 @@ const decide = (reason, overnight) => out({ hookSpecificOutput: { hookEventName:
 
 // A verdict file is known by its NAME (<ID>-verify-<sha>.md), wherever the path points: "./", "//", "x/../" and a
 // symlinked folder all reach the same file (verify-g5 N-6). The real path is checked too, for a symlinked file.
-export const VERDICT_NAME_RE = /^[A-Z]+-\d+-verify-[0-9a-f]{7,40}\.md$/i;
+export const VERDICT_NAME_RE = /^[A-Z]+-\d+-verify-[0-9a-f]{7,40}(?:-[A-Za-z0-9]{1,12})?\.md$/i; // with a label: …-refuter.md, …-r2.md
 export function isVerdictFile(file, cwd = process.cwd()) {
   const abs = path.resolve(cwd, String(file));
   if (VERDICT_NAME_RE.test(path.basename(abs))) return true;
