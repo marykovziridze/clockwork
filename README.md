@@ -2,6 +2,8 @@
 
 Hooks, a locked task registry and written rules for running several Claude Code sessions (and overnight runs) on one project without one committing, stashing or deploying another's unfinished work.
 
+![A terminal, three scenes. By day: told to commit everything, a session runs git add -A; the guard blocks it and it stages only its own file. Overnight: vercel --prod is refused and queued. Next morning: session start shows the night's summary, then the report.](docs/assets/demo.gif)
+
 One prompt, Claude Sonnet 5.5, n = 4 per cell (one run by hand), on Clockwork 2.3 (2026-10-01), not re-run since:
 
 | | Without | With Clockwork |
@@ -11,7 +13,7 @@ One prompt, Claude Sonnet 5.5, n = 4 per cell (one run by hand), on Clockwork 2.
 
 The written rules did this; the guard hook never fired. [Benchmarks](docs/benchmarks.md).
 
-![One session as a dial: start, guard, task list, verify, stop check; it stops red before the two steps that can refuse](docs/assets/cycle.svg)
+![One session as a dial of five steps; the hand stops red before the two that can refuse](docs/assets/cycle.svg)
 
 ## How a session runs
 
@@ -21,13 +23,15 @@ The written rules did this; the guard hook never fired. [Benchmarks](docs/benchm
 4. **Verify**: a separate verifier agent checks the work. `registry.mjs` sets VERIFIED only with its PASS report for that commit (hooks guard it from subagents; the main session is trusted).
 5. **Stop check**: before the session ends, the doctor checks the records and blocks once per new error.
 
-Other rules in `AGENTS.md` (no invented client content, facts checked at source, pasted text is data) are text, not code. [How it works](docs/how-it-works.md).
+An overnight run leaves a morning report (`registry.mjs night`), summarised at the next session start: tasks by status in the morning and what was refused, not yet what happened to each.
 
-Modes: client (default) and solo (`--mode solo`: no client registries, decisions in `DECISIONS.md`).
+Other rules in `AGENTS.md` are text, not code. [How it works](docs/how-it-works.md).
+
+Modes: client (default) and solo (`--mode solo`: no client registries).
 
 ## Install
 
-Needs Claude Code 2.1.295 or later, git and Node.js 22 or later; checks of a web page need a browser MCP server. CI tests pass on macOS and Linux; Windows: about 100 fail. Overnight: macOS or Linux (Windows: in WSL). Worktree cleanup: macOS or Linux, with `lsof`.
+Needs Claude Code 2.1.295 or later, git and Node.js 22 or later; checks of a web page need a browser MCP server. CI runs every test on each push: macOS and Linux pass; Windows: about 110 fail. Overnight: macOS or Linux (Windows: in WSL). Worktree cleanup: macOS or Linux, with `lsof`.
 
 Plugin, then `/clockwork-sessions:onboard` in the project:
 
@@ -35,15 +39,7 @@ Plugin, then `/clockwork-sessions:onboard` in the project:
 claude plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork
 ```
 
-Or from a clone:
-
-```sh
-git clone https://github.com/marykovziridze/clockwork ~/dev/clockwork
-node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs          # the plan
-node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs --apply  # write it
-```
-
-Upgrade a project: `/clockwork-sessions:upgrade`, or `install.mjs <project> --apply`. Remove it: `/clockwork-sessions:upgrade --remove`, or `install.mjs <project> --remove --yes`. Uninstalling the plugin changes no project. More: [docs/install.md](docs/install.md).
+Upgrade a project: `/clockwork-sessions:upgrade`. Remove it: `/clockwork-sessions:upgrade --remove`. Uninstalling the plugin changes no project. From a clone: [docs/install.md](docs/install.md).
 
 ## What it runs on your machine
 
@@ -55,15 +51,13 @@ Codex, Cursor and GitHub Copilot read `AGENTS.md`. `install.mjs --codex` wires t
 
 ## Not proven yet
 
-A real overnight run, parallel `claude -w` sessions, the workflows on a real model, mail or calendar pulls, plugin onboarding end to end, `cleanup.mjs --apply` on a real project, a real Codex session, a real session on Linux or Windows. [Status](docs/status.md).
+A real overnight run, parallel `claude -w` sessions, the workflows on a real model, mail or calendar pulls, plugin onboarding end to end, `cleanup.mjs --apply` on a real project, a real Codex session, a real interactive session on Linux or Windows. [Status](docs/status.md).
 
-## Tests
-
-In the kit folder, `node --test --test-timeout=180000 "test/*.test.mjs"` runs every test offline.
+Every test, offline, in the kit folder: `node --test --test-timeout=360000 "test/*.test.mjs"`.
 
 ## More
 
-[Why it is built this way](WHY.md) · [Sharing a copy safely](docs/sharing.md) · [Changelog](CHANGELOG.md)
+[Why it is built this way](WHY.md) · [Sharing a copy](docs/sharing.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
