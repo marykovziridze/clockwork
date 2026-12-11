@@ -189,7 +189,7 @@ test('N17 the upgrade: the first task command writes every record and the stamp;
   assert.deepEqual(f.records, { 'T-1': { legacy: false, why: 'parked-before', attempts: 0 }, 'T-2': { legacy: true, why: null, attempts: 0 }, 'T-3': { legacy: false, why: null, attempts: 0 } });
   assert.match(f.parked, /^blocked: ERR T-1 is parked and waits for the user: Parked before the tool kept state: see the row\. Reopen, or void it\? By day: registry\.mjs reopen T-1 --reason/);
   assert.ok(f.show.includes('\nstate: parked, needs the user: Parked before the tool kept state: see the row. Reopen, or void it?\n'), f.show);
-  assert.match(f.onBuilt, /^blocked: ERR T-2 is built: verify it \(the row is BUILT\); nothing to start$/);
+  assert.match(f.onBuilt, /^blocked: ERR T-2 is built: verify it \(the row is BUILT\); nothing to start\. A rework starts from ⬜ OPEN$/);
   assert.match(fx.row('T-1'), /\| ⏸ PARKED waits for the client's logo · opened/); assert.match(fx.row('T-2'), /\| 🔧 BUILT sha abc1234 · opened/);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-3'] }), [], 'the open task was built and verified as on any night');
 });

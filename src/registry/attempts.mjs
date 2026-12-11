@@ -256,44 +256,71 @@ export function prepTask(ctx, key, file, to = '') {
   const here = herePlace(ctx);
   if (to !== 'BUILT' || !here?.head) return;
   let open = null; try { open = openAttempt(readTask(ctx, key) || { attempts: [] }); } catch { /* the command itself reports the record */ }
-  if (open && samePlace(ctx, here, open)) ctx.pre = { base: open.base, head: here.head, fp: fingerprint(here.worktree, open.base, here.head) };
+  if (open && holds(ctx, here, open)) ctx.pre = { base: open.base, head: here.head, fp: fingerprint(here.worktree, open.base, here.head) };
 }
 
+// The holder of an attempt: the command runs in the attempt's worktree (same folder, common dir and machine) and that
+// folder is still on the attempt's branch; for an attempt with no branch (a detached HEAD), its HEAD still holds the
+// commit the attempt started from. A folder that was removed and made again for another branch holds nothing.
+const GATED = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'];
+function holds(ctx, here, att) {
+  if (!samePlace(ctx, here, att)) return false;
+  return att.branch && att.branch !== 'HEAD' ? here.branch === att.branch : !!here.head && (here.head === att.base || isAncestor(ctx.root, att.base, here.head));
+}
 // Who may write (a `status` on a task row, after the move table has allowed it; `append` is anyone's). The rule goes
-// by the status a write lands on and by the record, never by the status it comes from, so no chain of moves leads
-// round it. "Handed in": the open attempt has a commit on record (sha).
+// by the status a write lands on and by the record, so no chain of moves leads round it. "Handed in": the open
+// attempt has a commit on record (sha). test/task-routes.test.mjs walks every route; keep it green.
 //   to 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED, each row the first that applies:
-//     the record is legacy            anyone's, as before the tool kept records
-//     🔧 from the holder's worktree   a hand-in: the tool records the commit itself, HEAD of that worktree. The holder
-//                                     is the place equal to the open attempt's worktree, common dir and machine.
-//     🔧 by day with --reason, an attempt open
-//                                     a hand-in on the holder's behalf: HEAD of the holder's worktree; when that is
-//                                     gone, HEAD of the checkout the command runs in (merged, its worktree removed)
-//     the row has that status already a note, anyone's
-//     handed in                       anyone's plain write; the commit on record is kept (the verifier's PARTIAL sets
-//                                     🔧 from the main session)
-//     else                            refused. 🔎 and 🚀: exit 1 no-hand-in. 🔧 with no attempt open: exit 1 no-attempt,
-//                                     with the command to run. 🔧 with an attempt open: not-holder (holder-gone when
-//                                     its worktree is), exit 1 by day, exit 3 overnight.
-//   a row back to ⬜ OPEN             anyone's. An attempt that had handed in ends there ('returned'): the next builder
-//                                     runs `start` and gets a new attempt, not a takeover. A legacy record stops being
-//                                     legacy there: what is built from now on is built through `start`.
-//   every other move                  anyone's, by the move table.
-//   the task is parked (needsUser)    every status is refused, exit 3, by day and overnight; only a move to ✖ VOID goes
-//                                     through, by day (the stored question offers it to the user: overnight it is
-//                                     refused like the rest), and `reopen` by day un-parks.
-// Returns true when the record changed.
+//     the record is legacy, or it has no open attempt and the row is one of the three already (its record was lost,
+//     or the row was pulled in built)     anyone's, as before the tool kept records
+//     🔎 and 🚀
+//       handed in, or the row has that status already (a note)      anyone's
+//       else                              exit 1 no-hand-in
+//     🔧
+//       no attempt open                   exit 1 no-attempt, with the command to run
+//       from the holder (`holds`)         a hand-in: the tool records the commit itself, HEAD of that worktree
+//       handed in, from the main checkout, or anywhere by day with --reason
+//                                         a plain write, the commit on record kept (the verifier's PARTIAL). From
+//                                         another builder's worktree it is refused: its work would not be recorded
+//       nothing handed in, by day with --reason
+//                                         a hand-in on the holder's behalf: HEAD of the holder's worktree; when that
+//                                         is gone, HEAD of the checkout the command runs in (merged, worktree removed)
+//       else                              not-holder (holder-gone when its worktree is), exit 1 by day, 3 overnight
+//   a row back to ⬜ OPEN                 anyone's. An attempt that had handed in ends there ('returned'): the next
+//                                         builder runs `start` and gets a new attempt, not a takeover (the way a
+//                                         rework after PARTIAL or BLOCK goes). A legacy record stops being legacy.
+//   every other move                      anyone's, by the move table.
+//   the task is parked (needsUser)        every status is refused, exit 3, by day and overnight; only a move to ✖ VOID
+//                                         goes through, by day, and `reopen` by day un-parks.
+// A refusal's NEXT is a command this row accepts, or none. Returns true when the record changed.
 export function holderRule(ctx, a, t, id, from, to) {
   const st = t.st, open = openAttempt(st);
   if (st.needsUser && (to !== 'VOID' || isNightRun())) { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} ${to === 'VOID' ? 'Voiding it is the user\'s answer to give, by day: overnight it is left as it is. Take the next item' : `Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`}`, 3); }
-  if (['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].includes(to) && !st.legacy) {
-    const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '', holder = !!open && samePlace(ctx, t.here, open);
-    let head = open ? headIn(open.worktree) : null;
-    if (to === 'BUILT' && open && (holder || (reason && !isNightRun()))) {
+  if (GATED.includes(to) && !st.legacy && (open || !GATED.includes(from))) {
+    const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '', byReason = !!reason && !isNightRun();
+    const start = from === 'OPEN' ? `registry.mjs start ${id}   (from the worktree the task is built in; then 🔧 BUILT from there)` : from === 'PARKED' ? `registry.mjs status ${id} "⬜ OPEN <why it goes on>"   (then registry.mjs start ${id} from the worktree it is built in, and 🔧 BUILT from there)` : null;
+    if (to !== 'BUILT') {
+      if (from === to || open?.sha) return false;
+      ctx.next = open ? `from ${whereOf(ctx, open).split(',')[0]}, after its last commit: registry.mjs status ${id} "🔧 BUILT"` : start;
+      stop('no-hand-in', `${id}: nothing was handed in, so there is nothing to ${to === 'VERIFYING' ? 'verify' : 'ship'}. ${open ? `Attempt ${open.n} (${whereOf(ctx, open)}) sets 🔧 BUILT first, from its worktree` : `A builder runs registry.mjs start ${id} from its worktree (the row is ⬜ OPEN then), commits, and sets 🔧 BUILT from there`}`);
+    }
+    if (!open) {
+      ctx.next = start;
+      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. ${from === 'OPEN' ? 'Whoever' : `It is ${from}: it is set ⬜ OPEN first. Then whoever`} builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
+    }
+    const holder = holds(ctx, t.here, open);
+    let head = headIn(open.worktree);
+    if (!holder && open.sha) {
+      if (!t.here || t.here.main || byReason) return false;
+      ctx.next = `registry.mjs status ${id} "⬜ OPEN <why it is reworked>"   (then registry.mjs start ${id} from this worktree, and 🔧 BUILT from here)`;
+      stop('not-holder', `${id} was handed in by attempt ${open.n} (${whereOf(ctx, open)}): a 🔧 BUILT from this worktree would record none of its work. A rework by a new builder: the row is set ⬜ OPEN first, then registry.mjs start ${id} from here`, isNightRun() ? 3 : 1);
+    }
+    if (holder || byReason) {
       let dir = open.worktree, by = null;
+      if (!holder && head && placeKey(t.here?.worktree || '') === placeKey(open.worktree)) head = null; // the folder is another branch's now: the attempt's own worktree is gone
       if (!head) {
         // by day, with the user's reason: the work is where this command runs (its branch was merged, its worktree removed)
-        if (isNightRun() || !reason || !t.here?.head) { ctx.next = null; stop('holder-gone', `${id}: the worktree of attempt ${open.n} (${whereOf(ctx, open)}) is gone, so its commit cannot be recorded${isNightRun() ? '' : `. By day, from the checkout that holds the work: registry.mjs status ${id} "🔧 BUILT" --reason "<why>"`}`); }
+        if (!byReason || !t.here?.head) { ctx.next = null; stop('holder-gone', `${id}: the worktree of attempt ${open.n} (${whereOf(ctx, open)}) is gone, so its commit cannot be recorded${isNightRun() ? '' : `. By day, from the checkout that holds the work: registry.mjs status ${id} "🔧 BUILT" --reason "<why>"`}`); }
         head = t.here.head; dir = t.here.worktree; by = { from: t.here.worktree, reason, at: nowIso() };
       }
       // The fingerprint is of this attempt's own commits: from its own base. (An earlier attempt's base would count
@@ -302,18 +329,8 @@ export function holderRule(ctx, a, t, id, from, to) {
       Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null }, fp || {}, by ? { handedInBy: by } : {});
       return true;
     }
-    if (from === to || open?.sha) return false;
-    ctx.next = null; // the move table's hint holds only for a write that goes through
-    if (to !== 'BUILT') {
-      ctx.next = open ? `from ${whereOf(ctx, open).split(',')[0]}, after its last commit: registry.mjs status ${id} "🔧 BUILT"` : `registry.mjs start ${id}   (from the worktree the task is built in; then 🔧 BUILT from there)`;
-      stop('no-hand-in', `${id}: nothing was handed in, so there is nothing to ${to === 'VERIFYING' ? 'verify' : 'ship'}. ${open ? `Attempt ${open.n} (${whereOf(ctx, open)}) sets 🔧 BUILT first, from its worktree` : `A builder runs registry.mjs start ${id} from its worktree, commits, and sets 🔧 BUILT from there`}`);
-    }
-    if (!open) {
-      ctx.next = from === 'OPEN' ? `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)` : `registry.mjs status ${id} "⬜ OPEN <why it goes on>"   (then registry.mjs start ${id} from the worktree it is built in, and 🔧 BUILT from there)`;
-      stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. ${from === 'OPEN' ? 'Whoever' : `It is ${from}: set it ⬜ OPEN first. Then whoever`} builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
-    }
     const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)})${head ? ': 🔧 BUILT is set from that worktree, after its last commit' : ', and that worktree is gone'}`;
-    if (head) ctx.next = `from ${whereOf(ctx, open).split(',')[0]}: registry.mjs status ${id} "🔧 BUILT"`;
+    ctx.next = head ? `from ${whereOf(ctx, open).split(',')[0]}: registry.mjs status ${id} "🔧 BUILT"` : null;
     if (isNightRun()) stop(head ? 'not-holder' : 'holder-gone', `${who}. Overnight no exception is made`, 3);
     stop(head ? 'not-holder' : 'holder-gone', `${who}. By day --reason "<why>" hands it in from here${head ? '' : ': the HEAD of this checkout is then recorded as the hand-in'}`);
   }
