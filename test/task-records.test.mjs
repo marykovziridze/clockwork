@@ -1,3 +1,4 @@
+import './home.mjs';
 // The task records, part 2 (part 1: task-attempts.test.mjs): the upgrade, records that cannot be used, a slow git, a
 // parked task, this machine's id, work that was merged, an ID that comes back, a refused row write, reopen, mint,
 // dedupe, and what the morning report takes from the records. Real git repositories in os.tmpdir(); offline.

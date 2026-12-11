@@ -1,3 +1,4 @@
+import './home.mjs';
 // The task records, part 3: every route. The holder rule is stated by where a write lands, so this file does not test
 // moves one by one: it walks them. From each starting record (a new task, a legacy row, a task the tool parked, a built
 // row whose record is gone, a handed-in task whose worktree folder was used again for another branch) it runs every

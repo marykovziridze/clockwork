@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for the onboarding skill and workflow (build contract CONTRACT-ONBOARD §2, §4, §5): onboard/SKILL.md,
 // onboard/workflows/onboard.js, onboard/mapping.md, onboard/plan-template.md. Offline; temp files in os.tmpdir(),
 // removed afterwards. Every allowed subcommand and flag is read from the real tools, never from a list kept here.

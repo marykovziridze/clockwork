@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 10a (cross-check A-4, A-6, A-10, N7, N10; deploy-guard-design.md section 7): production detection that does not
 // assume one platform. Three sources: the built-in tool table (by day: ask; overnight: deny), effect words on an
 // unknown tool (overnight only) and the project's own productionPatterns / productionBranches / deployRemotes (additive),

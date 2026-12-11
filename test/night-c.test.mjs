@@ -1,3 +1,4 @@
+import './home.mjs';
 // Whole nights, part 2 (see night-b.test.mjs for how a night runs): a builder that dies, with and without a first
 // commit, and is replaced once (N2, N2b); a task that fails its check twice (N4); the window dying and the next
 // morning (N10); a window that never starts working (N16). Checks are not counted yet: N4 proves what the night

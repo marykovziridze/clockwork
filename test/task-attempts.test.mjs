@@ -1,3 +1,4 @@
+import './home.mjs';
 // The record the tool keeps per task (src/registry/attempts.mjs, start.mjs): `start`, who may hand in, the takeover
 // of a stopped builder's task, parking, `reopen`, the upgrade, and a change that crashes between its two files.
 // Real git repositories and real worktrees in os.tmpdir(); offline. "Time passing" is a test back-dating files: the

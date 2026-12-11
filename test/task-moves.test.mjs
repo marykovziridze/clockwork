@@ -1,3 +1,4 @@
+import './home.mjs';
 // Task status moves and the --json / exit-code contract of registry.mjs (decision 2026-12-09). Offline; fixtures in
 // os.tmpdir(). Most tests here fail on 2.6.0, where any move was free; the others guard what must not change.
 import { test, after } from 'node:test';

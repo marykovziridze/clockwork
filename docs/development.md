@@ -5,7 +5,7 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 - `node --test --test-timeout=180000 "test/*.test.mjs"`: every offline test (CI gives each file 6 minutes, `--test-timeout=360000`, as its machines are slower).
 - `node dev/check-size.mjs`: no code file over 600 lines (tests 800). Larger files are listed in `dev/size-baseline.txt` and may only shrink.
 - `node dev/build.mjs --check`: `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
-- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,081 inputs, by day and overnight.
+- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,118 inputs, by day and overnight.
 
 ## The whole-night test
 

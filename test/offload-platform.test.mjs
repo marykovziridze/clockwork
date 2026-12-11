@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 4 (cross-check 2026-11-17: B-1, A-7, D-10, F-12): the "offloaded by iCloud" test (a file with a size but 0 disk
 // blocks) runs only on macOS. Elsewhere a small or sparse file can report 0 blocks (libuv on Windows sets st_blocks from
 // the allocation size), and the kit then refused healthy files with a macOS-only `brctl` hint.

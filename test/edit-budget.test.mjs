@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 2 follow-up (verify-g1 N4): guard-edit asks git as little as possible and gives all git calls one time budget
 // below the hook's 10 s limit. A slow git: by day the edit goes ahead with a visible notice; overnight it is refused
 // with the guard's own reason. Simulated slow git: a `git` first on PATH that waits, then runs the real one.
