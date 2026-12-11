@@ -16,7 +16,7 @@ export const keyOf = (prefix, num) => `${prefix}-${Number(num)}`;
 export const cellText = (s) => String(s).replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
 export const chars = (s) => [...s].length;
 const gitEnv = () => { const e = { ...process.env }; for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete e[k]; return e; };
-export const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, env: gitEnv() }).trim();
+export const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Number(process.env.CLOCKWORK_GIT_TIMEOUT_MS) || 10_000, env: gitEnv() }).trim(); // the variable is for the kit's own tests
 export const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 // ---------- iCloud "Optimize Mac Storage" (seen 2026-09-30) ----------

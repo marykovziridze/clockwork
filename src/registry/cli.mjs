@@ -21,6 +21,11 @@
 //        status its row has now, never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
 //        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
+//   … start T-12 [--reason "<why>"]   a builder takes the task, from the worktree it builds in; 🔧 BUILT is then set
+//        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
+//        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
+//        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
+//   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
 //   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
@@ -43,6 +48,7 @@ import { cmdMint, cmdNext } from './mint.mjs';
 import { cmdCompact } from './compact.mjs';
 import { cmdMoves } from './moves.mjs';
 import { cmdAppend, cmdStatus } from './status.mjs';
+import { cmdReopen, cmdStart } from './start.mjs';
 import { cmdDedupe } from './dedupe.mjs';
 import { cmdBackup, cmdCheck, cmdRotate } from './rotate.mjs';
 import { cmdLine, cmdList, cmdReport, cmdShow } from './views.mjs';
@@ -102,7 +108,7 @@ function cmdSecrets(ctx, a) {
 const NO_ROOT = new Set(['now', 'port', 'secrets', 'moves']);
 const COMMANDS = { now: cmdNow, port: cmdPort, secrets: cmdSecrets, mint: cmdMint, next: cmdNext, append: cmdAppend, status: cmdStatus, backup: cmdBackup, rotate: cmdRotate, check: cmdCheck,
   show: cmdShow, list: cmdList, line: cmdLine, report: cmdReport, claim: cmdClaim, release: cmdRelease, claims: cmdClaims, dedupe: cmdDedupe, compact: cmdCompact,
-  moves: cmdMoves, night: cmdNight };
+  moves: cmdMoves, night: cmdNight, start: cmdStart, reopen: cmdReopen };
 // The OS refused a write (cross-check B-6). The usual cause: Claude Code's sandbox in a worktree session, which may write
 // only its own folder, while every registry write goes to the main copy. Say what to do instead of a stack trace.
 function denied(ctx, e) {
@@ -115,7 +121,10 @@ function denied(ctx, e) {
     + 'Otherwise check that the folder is writable by you and not on a read-only disk.';
 }
 // Output: "NEXT: <command>" when there is one next step, then the last line "OK …" or "ERR …". With --json the last line
-// is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message }, exit }.
+// is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message, reason }, next, exit };
+// start and show add task: { id, status, attempt, holder, sha, parked, question, retryFrom, legacy }. error.reason is a
+// word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
+// not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded.
 // Exit 0 ok · 1 refused · 2 crash · 3 only the user can unblock it (nothing was written: a move outside the table
 // overnight) · 4 busy (the registry lock is held): run it again in a moment.
 function main() {
@@ -128,16 +137,18 @@ function main() {
   const journal = (out) => { try { journalCommand(ctx, a, out); } catch { /* best effort */ } };
   const done = (result) => {
     const exit = 0;
-    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, exit }));
+    if (json) say(JSON.stringify({ ok: true, command, result, next: ctx.next || null, ...(ctx.task ? { task: ctx.task } : {}), exit }));
     else { if (ctx.next) say(`NEXT: ${ctx.next}`); say(`OK ${result}`); }
     process.exitCode = exit;
     journal({ exit, result, last: `OK ${typeof result === 'string' ? result : command}` });
   };
-  const fail = (code, message, exit) => {
-    if (json) say(JSON.stringify({ ok: false, command, error: { code, message }, exit }));
-    else say(`ERR ${message}`);
+  const fail = (code, message, exit, reason = '') => {
+    // a NEXT line goes with a refusal only when the refusal named it itself (one with a reason word)
+    const next = reason && ctx.next ? ctx.next : null;
+    if (json) say(JSON.stringify({ ok: false, command, error: { code, message, ...(reason ? { reason } : {}) }, ...(next ? { next } : {}), ...(ctx.task ? { task: ctx.task } : {}), exit }));
+    else { if (next) say(`NEXT: ${next}`); say(`ERR ${message}`); }
     process.exitCode = exit;
-    journal({ exit, code, last: `ERR ${message}` });
+    journal({ exit, code, reason, last: `ERR ${message}` });
   };
   try {
     a = parseArgs(process.argv.slice(2));
@@ -149,9 +160,9 @@ function main() {
     ctx.root = resolveRoot(); ctx.cfg = loadConfig(ctx.root);
     done(fn(ctx, a));
   } catch (e) {
-    if (e instanceof NeedsHuman) fail('needs-human', e.message, 3);
+    if (e instanceof NeedsHuman) fail('needs-human', e.message, 3, e.reason);
     else if (e instanceof Busy) fail('busy', e.message, 4);
-    else if (e instanceof Refusal || e instanceof Conflict) fail('refused', e.message, 1);
+    else if (e instanceof Refusal || e instanceof Conflict) fail('refused', e.message, 1, e.reason);
     else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code) && ctx.root) fail('denied', denied(ctx, e), 1);
     else { console.error(e?.stack || e); fail('crash', `crash: ${e?.message || e}`, 2); }
   }

@@ -21,8 +21,8 @@ From the project or worktree root, any shell (else the absolute path session sta
     node .claude/tools/registry.mjs status T-<n> "✅ VERIFIED <one evidence line>" [--reason "…"]
     node .claude/tools/registry.mjs line FACTS.md --section "## Facts" --text "…" [--replace "<exact old line>"]
     node .claude/tools/registry.mjs show T-<n> · list T --status BUILT · check · now
-    node .claude/tools/registry.mjs dedupe T-<n> [--keep <line>]   one row per ID; reused IDs renumbered
-    node .claude/tools/registry.mjs compact T-<n>   old status text to reports/<ID>-history.md
+    node .claude/tools/registry.mjs dedupe T-<n> [--keep <line>] · compact T-<n>
+    node .claude/tools/registry.mjs start T-<n>   in your worktree, before 🔧 BUILT · reopen T-<n> --reason "…"
 Last line: `OK <ID>` or `ERR <reason>`; never hand-edit.
 Always the main copy; a worktree's copy is stale: read it with `show`/`list`.
 Commits: a main-checkout session or the user commits registry changes and tool-made files (archives, reports, PM sources), by path (the doctor prints the command). A worktree session never commits them: it tells the user.

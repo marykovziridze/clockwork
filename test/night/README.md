@@ -13,7 +13,7 @@ follows a script instead of a model. Test code only; nothing here is installed i
 | `fixtures/*.jsonl` | recordings of real Claude Code sessions, scrubbed |
 | `recorder.mjs`, `scrub.mjs` | how the recordings were made |
 | `../night-a.test.mjs` | the recordings, the hook runner, the fake's input shapes |
-| `../night-b.test.mjs`, `../night-c.test.mjs` | the nights; each ends with its morning report (`registry.mjs night`) checked |
+| `../night-b.test.mjs`, `../night-c.test.mjs`, `../night-d.test.mjs` | the nights; each ends with its morning report (`registry.mjs night`) checked |
 
 ## What it proves, and what it does not
 
@@ -43,7 +43,16 @@ fake: whether the real app fires `PermissionDenied` for it is not known. So a de
 here, and may be missing from a real night's report too.
 
 **Time.** No clock is faked in the shipped code. `shiftNight(fx, secs)` sets a finished night earlier (its launch
-record, its journal lines, its marks), which is how N10 is read "hours later".
+record, its journal lines, its marks), which is how N10 is read "hours later". Inside a night, a scenario moves time
+for one builder with `silentFor(s, worktree, minutes, ids)` (`scenarios/steps.mjs`): it sets back that builder's
+attempt start in the task's record, its activity mark and git's own files in its worktree, which is all the tool
+reads to judge how long a builder has been quiet. `nightAsleep` sets the night's tick back (nobody made a call: the
+usage limit), and `wokeAgo` the stored wake-up time. These are the test's own hand on the files, not calls of the
+session, so they pass no hook.
+
+**Commands at the same moment.** By default the fake runs one shell command at a time, which keeps a script's order
+exact. `s.bash(command, { together: true })` does not hold the fake up, so the commands of agents working at once
+really overlap; N14's four builders take and hand in their tasks that way.
 
 A test marked **todo** is an expected failure: it states what a later step of the plan must make true and fails on
 today's code. A **skipped** test names the step that adds it. When a step lands, its todo tests must pass; remove the
@@ -75,7 +84,7 @@ What they show (each is asserted in `night-a.test.mjs`):
 
 What could not be recorded:
 
-- **A `build-slices` builder.** `claude -p` has no `Workflow` tool ("Workflow is disabled for this session, in subagents as well as here"), and the night's real window is interactive. So whether agents started inside a workflow reach the hooks, and the shape of a `Workflow` launch's hook input, are still unknown. The fake has no `s.workflow()` for that reason.
+- **A `build-slices` builder.** `claude -p` has no `Workflow` tool ("Workflow is disabled for this session, in subagents as well as here"), and the night's real window is interactive. So whether agents started inside a workflow reach the hooks, and the shape of a `Workflow` launch's hook input, are still unknown. The fake has no `s.workflow()` for that reason. What the tool does about it: a builder's quiet time is read from two clocks, the activity mark the hooks set for its worktree and git's own files in that worktree, and the later one counts; a builder whose calls reach no hook is still seen through its commits.
 - **An interactive session.** Every recording is print mode. There the Agent tool started the builder in the background; whether the night's interactive window does the same was not recorded.
 - **A refusal by auto mode or by a `permissions.deny` rule,** and so the `PermissionDenied` input and whether a deny rule fires it at all. The night recording's refusals all came from the kit's hooks.
 - **Auto mode's pause** after 3 blocked actions in a row: the night recording has three hook refusals, never three in a row, so whether a hook's refusal counts is still unknown.

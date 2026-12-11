@@ -2,10 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { DEFAULTS, ID_TOKEN_RE, say } from './defs.mjs';
+import { DEFAULTS, ID_TOKEN_RE, TASK_LIMITS, say } from './defs.mjs';
 import { exists, keyOf, offloadState, offloadedWords, real, sha } from './helpers.mjs';
 import { archiveOf, loadConfig } from './config.mjs';
 import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
+import { openAttempt, placeKey, readTask } from './attempts.mjs';
 
 // ---------- the night: journal, marks, report ----------
 // Rule: the morning report never depends on the night session writing anything. It is worked out from files that
@@ -33,25 +34,41 @@ function launchOf(root) {
 // OVERNIGHT=1 set by hand next to an old limits file then adds nothing to that old night.
 const nightOpen = (l) => !!l && Date.now() / 1000 <= (l.stop || l.start) + 12 * 3600;
 
-// Activity marks (set by both guards on every call overnight). A mark is a file's time, set with no read-then-write,
+// Activity marks (set by both guards on every call they see overnight: shell commands, edits, agent launches; a tool
+// no guard is wired to, such as Read or Grep, sets none). A mark is a file's time, set with no read-then-write,
 // so hooks running at the same moment cannot damage it. `tick`: the night is awake. `activity/<hash of the checkout's
 // real path>`: a call was made from inside that checkout (a builder's worktree). Never throws; false = nothing set.
+// `wake`: set when a call finds `tick` older than the quiet limit (tasks.quietMinutes): the whole night was silent
+// until now (a usage limit, a sleeping machine, a prompt nobody answered), so no builder's silence counts from before it.
+const touchMark = (f) => { const t = new Date(); try { fs.utimesSync(f, t, t); } catch { fs.closeSync(fs.openSync(f, 'a')); } };
+export const activityFile = (root, worktree) => path.join(nightDir(root), 'activity', sha(placeKey(worktree)).slice(0, 16));
+export const wakeFile = (root) => path.join(nightDir(root), 'wake');
+// Never throws. quietMs: the limit when the caller has it; else it is read from clockwork.json, and only when the
+// tick is older than the smallest limit there can be (10 minutes), so an ordinary call reads nothing.
+export function nightWake(root, quietMs = 0) {
+  try {
+    const tick = path.join(nightDir(root), 'tick'), age = Date.now() - fs.statSync(tick).mtimeMs;
+    if (age <= 10 * 60_000) return;
+    if (!quietMs) { try { quietMs = loadConfig(root).tasks.quietMinutes * 60_000; } catch { quietMs = TASK_LIMITS.quietMinutes[0] * 60_000; } }
+    if (age > quietMs) { touchMark(wakeFile(root)); touchMark(tick); }
+  } catch { /* no tick yet: nothing was asleep */ }
+}
 export function nightMark(root, cwd = '') {
   try {
     if (!nightOpen(launchOf(root))) return false;
     const dir = nightDir(root);
     fs.mkdirSync(path.join(dir, 'activity'), { recursive: true });
-    const touch = (f) => { const t = new Date(); try { fs.utimesSync(f, t, t); } catch { fs.closeSync(fs.openSync(f, 'a')); } };
-    touch(path.join(dir, 'tick'));
+    nightWake(root);
+    touchMark(path.join(dir, 'tick'));
     let top = cwd ? real(cwd) : '';
     while (top && !exists(path.join(top, '.git'))) { const up = path.dirname(top); top = up === top ? '' : up; }
-    if (top) touch(path.join(dir, 'activity', sha(top).slice(0, 16)));
+    if (top) touchMark(activityFile(root, top));
     return true;
   } catch { return false; }
 }
 
 // One journal line. `e.k` says who wrote it:
-//   'reg'     this tool, for a command on a task run with OVERNIGHT=1: id, cmd, exit, why (error code), text (the
+//   'reg'     this tool, for a command on a task run with OVERNIGHT=1: id, cmd, exit, why (the refusal's reason word, else the error code), text (the
 //             status or note given), last (the last output line)
 //   'guard'   guard-bash or guard-edit refused a call: tool, what (the command or file), why, agent
 //   'denied'  Claude Code itself refused a call (the PermissionDenied hook): tool, what, why
@@ -113,7 +130,7 @@ export function nightJournal(root, e) {
 // means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
-const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe']);
+const ON_A_ROW = new Set(['status', 'append', 'show', 'compact', 'dedupe', 'start', 'reopen']);
 // One spelling per ID, the one rows and the plan use: T-007 and T-07 are T-7.
 const idKey = (id) => { const m = /^([A-Z]+)-(\d+)$/.exec(String(id || '')); return m ? keyOf(m[1], m[2]) : ''; };
 const taskPrefix = (cfg, prefix) => !!cfg?.idPrefixes?.T && (prefix === 'T' || cfg.idPrefixes[prefix] === cfg.idPrefixes.T);
@@ -123,7 +140,7 @@ export function journalCommand(ctx, a, out) {
   if (process.env.OVERNIGHT !== '1' || !ctx.root || !ctx.cfg) return;
   const id = idKey(ON_A_ROW.has(a._[0]) ? a._[1] : a._[0] === 'mint' && typeof out.result === 'string' ? out.result : '');
   if (!id || !taskPrefix(ctx.cfg, id.split('-')[0])) return;
-  nightJournal(ctx.root, { k: 'reg', id, cmd: a._[0], exit: out.exit, why: out.code, text: a._[0] === 'append' ? a.text ?? a._.slice(2).join(' ') : a._[2], last: out.last });
+  nightJournal(ctx.root, { k: 'reg', id, cmd: a._[0], exit: out.exit, why: out.reason || out.code, text: a._[0] === 'append' ? a.text ?? a._.slice(2).join(' ') : a._[2], last: out.last });
 }
 
 // ---------- reading the night back ----------
@@ -144,8 +161,11 @@ function readJournal(root, start) {
   return out;
 }
 // "Planned" = every task ID in the plan's "## Bucket 1" section, in order. ids: null when the plan could not be read.
+const planFile = (root, l) => (l?.plan ? path.resolve(root, l.plan) : path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md'));
+// The plan of the latest launch (PM/overnight/OVERNIGHT-PLAN.md in the main checkout unless the launch named another), or null.
+export const planText = (root) => localText(planFile(root, launchOf(root)));
 function planOf(root, cfg, l) {
-  const file = l.plan ? path.resolve(root, l.plan) : path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md');
+  const file = planFile(root, l);
   const text = localText(file);
   if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
   const lines = text.split(/\r?\n/), from = lines.findIndex((x) => /^##\s+Bucket 1\b/i.test(x));
@@ -177,10 +197,10 @@ function rowsOf(root, cfg) {
 }
 
 // ---------- the report ----------
-// LIMIT of this version: the tool keeps no record per task yet (no attempts, no count of failed checks, no stored
-// question). So the report does not tell the story of a task ("done tonight", "passed, your look owed", "verified
-// before the night"): every guess of that kind from row or note text went wrong somewhere. It sorts each task by the
-// status its row has NOW, and adds only facts the journal holds. The exact story comes with the per-task records.
+// The report does not tell the story of a task ("done tonight", "passed, your look owed", "verified before the
+// night"): every guess of that kind from row or note text went wrong somewhere. It sorts each task by the status its
+// row has NOW, and adds only facts: what the journal holds, and what the task's record holds about its attempts
+// (recordFacts). LIMIT of this version: checks are not counted yet, so which check passed or failed is not told.
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
 // One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
@@ -188,11 +208,39 @@ const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being c
 const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built', OPEN: 'open', PARKED: 'parked', VOID: 'out', 'LIVE-UNVERIFIED': 'out' };
 // One task: its section and its line. The facts on a line, and no others: planned or not; "minted tonight" (the
 // journal has the mint); "touched tonight" with the night's last accepted command; the status the night last set, when
-// that is not the last command; and ⚠ with how many of the night's commands on the task were refused, and the last of
-// them (counted whether or not a later try went through: nothing is judged). A parked row also shows its own text:
-// that is the question.
+// that is not the last command; and ⚠ with how many of the night's commands on the task did not go through, by kind
+// (refused: exit 1 or 3; busy: exit 4, the lock was held and the command is simply run again; crashed: exit 2), and
+// the last of them (counted whether or not a later try went through: nothing is judged). A parked row also shows its
+// own text: that is the question.
 // row: the status text, undefined when there is no row. ev: the task's journal lines. null: nothing to list.
-function taskEntry(id, row, ev, planned, readable) {
+// What a task's record (attempts.mjs) says about this night: exact facts the tool wrote as they happened.
+//   attempt <n> replaced tonight (<the evidence>), branch <b> left for you   a stopped builder's task was taken over
+//   retry used up (<n> of <limit>)                                           no further takeover this night
+//   parked by the tool: builders stopped                                     with the stored question
+//   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
+// "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
+function recordFacts(root, cfg, id, l) {
+  const out = { facts: [], question: '' };
+  let st; try { st = readTask({ root, cfg }, id); } catch { out.facts.push('its record could not be read'); return out; }
+  if (!st || !(l.stop > 0)) return out;
+  const tonight = (x) => x.night === l.stop, used = st.attempts.filter((x) => x.takeover && tonight(x)).length;
+  for (const x of st.attempts) if (x.left && x.end === 'superseded' && st.attempts.some((y) => y.n === x.n + 1 && y.takeover && tonight(y))) out.facts.push(`attempt ${x.n} replaced tonight (${cut(x.left.why, 40)})${x.branch ? `, branch ${cut(x.branch, 60)} left for you` : ''}`);
+  if (used && used >= cfg.tasks.takeoverLimit) out.facts.push(`retry used up (${used} of ${cfg.tasks.takeoverLimit})`);
+  if (st.needsUser?.why === 'builders-stopped' && Date.parse(st.needsUser.since) / 1000 >= l.start) { out.facts.push('parked by the tool: builders stopped'); out.question = st.needsUser.question; }
+  const open = openAttempt(st);
+  if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}`);
+  return out;
+}
+const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');
+// The question of a parked row: its text without the marker, bold or not ("**⏸ PARKED** — …", "⏸ **PARKED** — …",
+// "⏸ waits …"). A hyphen counts as a separator only before a space ("- why", never "-5 °C"), and a closing bold or
+// italic mark is dropped only when it has no opening one left in the question (the row's own wrapper).
+function parkedQuestion(row) {
+  let q = String(row).replace(/^[*_\s]*⏸️?[*_\s]*(?:PARKED(?![\w-]))?[*_\s]*(?:(?:[—–:·]|-(?=\s))\s*)*/u, '').trim();
+  for (const mark of ['**', '__', '*', '_']) if (q.endsWith(mark) && (q.split(mark).length - 1) % 2 === 1) { q = q.slice(0, -mark.length).trim(); break; }
+  return q;
+}
+function taskEntry(id, row, ev, planned, readable, rec = { facts: [], question: '' }) {
   const writes = ev.filter((e) => !READS.has(e.cmd)), ok = writes.filter((e) => e.exit === 0), lastOk = ok.at(-1), lastSet = ok.filter((e) => e.cmd === 'status').at(-1);
   if (!planned && !writes.length) return null;
   const now = !readable ? 'unread' : row === undefined ? 'missing' : classify(row);
@@ -204,10 +252,13 @@ function taskEntry(id, row, ev, planned, readable) {
   if (writes.length) facts.push(lastOk ? `touched tonight, last accepted: ${lastOk.cmd}${lastOk.text ? ` "${cut(lastOk.text, 60)}"` : ''}` : 'touched tonight, nothing accepted');
   if (lastSet && lastSet !== lastOk) facts.push(`the night last set ${classify(String(lastSet.text || ''))}`);
   if (section === 'unknown' || (section === 'never' && now !== 'OPEN')) facts.push(rowWord);
-  if (bad.length) facts.push(`⚠ ${bad.length} refused (last: ${bad.at(-1).cmd} exit ${bad.at(-1).exit} ${cut(String(bad.at(-1).last || '').replace(/^ERR\s*/, ''), 100)})`);
-  // the question: the row's text without its marker, bold or not ("**⏸ PARKED** — …", "⏸ **PARKED** — …", "⏸ waits …")
-  const question = section === 'parked' ? cut(row.replace(/^[*_\s]*⏸️?[*_\s]*(?:PARKED(?![\w-]))?[*_\s]*[—–:·-]*\s*/u, '').replace(/[*_\s]+$/, ''), 160) || 'no reason in the row' : '';
-  return { id, section, now, planned, touched: writes.length > 0, refused: bad.length > 0, question, line: facts.join(' · ') + (question ? ` — ${question}` : '') };
+  facts.push(...rec.facts);
+  // the night's `start` was answered "started by day": the task was left exactly as the user had it
+  if (ev.some((e) => e.cmd === 'start' && e.why === 'day-started')) facts.push('started by day, not touched');
+  const kinds = ['refused', 'busy', 'crashed'].map((k) => [k, bad.filter((e) => kindOf(e) === k).length]).filter(([, n]) => n);
+  if (bad.length) facts.push(`⚠ ${kinds.map(([k, n]) => `${n} ${k}`).join(', ')} (last: ${bad.at(-1).cmd} exit ${bad.at(-1).exit} ${cut(String(bad.at(-1).last || '').replace(/^ERR\s*/, ''), 100)})`);
+  const question = section === 'parked' ? cut(rec.question || parkedQuestion(row), 160) || 'no reason in the row' : '';
+  return { id, section, now, planned, touched: writes.length > 0, refused: bad.some((e) => kindOf(e) === 'refused'), crashed: bad.some((e) => kindOf(e) === 'crashed'), question, line: facts.join(' · ') + (question ? ` — ${question}` : '') };
 }
 
 // The morning report for the latest launch, as data and as text. Read-only unless opts.save. A piece that cannot be
@@ -234,7 +285,7 @@ export function nightReport(root, opts = {}) {
   for (const [key] of SECTIONS) r[key] = [];
   const planned = new Set(plan.ids || []), listed = [];
   for (const id of [...planned, ...[...byId.keys()].filter((x) => !planned.has(x))]) {
-    const t = taskEntry(id, rows.get(id), byId.get(id) || [], planned.has(id), readable);
+    const t = taskEntry(id, rows.get(id), byId.get(id) || [], planned.has(id), readable, cfg.tasks ? recordFacts(root, cfg, id, l) : undefined);
     if (t) { listed.push(t); r[t.section].push(t); }
   }
   r.flagged = flag.lines;
@@ -251,11 +302,13 @@ export function nightReport(root, opts = {}) {
   const log = `.claude/.state/overnight-${r.date}.log`, end = l.stop ? Math.min(now, l.stop) : now;
   if (plan.note) notes.unshift(plan.note);
   // A long silence before the stop time is stated as a fact, with no verdict: whether it matters is read from the
-  // sections below (a night that finished early is silent too).
-  if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: the window probably never started working${plan.ids ? ` (${many(plan.ids.length, 'planned task', 'planned tasks')})` : ''}. Look at ${log}.`);
+  // sections below (a night that finished early is silent too). "Activity" is what the marks and the journal record:
+  // shell commands, edits and agent launches (the guards see those), task commands and refusals. A window that only
+  // read or searched files leaves no mark, so the line says what was recorded, not that the window stood still.
+  if (!r.lastActivity) notes.unshift(`Launched ${hm(l.start)}. Nothing was recorded after the launch: no shell command, edit or agent launch, no task command, no refusal${plan.ids ? ` (${many(plan.ids.length, 'planned task', 'planned tasks')})` : ''}. Look at ${log}.`);
   else if (end - r.lastActivity > 30 * 60) {
     notes.unshift(`Last activity ${hm(r.lastActivity)}, ${now >= l.stop && l.stop ? `${span(l.stop - r.lastActivity)} before the stop time` : `${span(now - r.lastActivity)} ago, ${l.stop ? 'with the stop time still ahead' : 'and this night has no stop time on record'}`}.`
-      + `${journal.lines.at(-1)?.k === 'denied' && journal.lines.at(-1).t >= r.lastActivity - 5 ? ' The last recorded event is a refusal by Claude Code: the window may have been waiting at a prompt.' : ''} If tasks below are still open, the window may have stopped: look at ${log}.`);
+      + `${journal.lines.at(-1)?.k === 'denied' && journal.lines.at(-1).t >= r.lastActivity - 1 ? ' The last recorded event is a refusal by Claude Code; no shell command, edit or agent launch came after it (reads and searches are not recorded).' : ''} The night's window ${locked ? 'still holds its lock' : 'is gone: its lock is released'}. The heartbeat log: ${log}.`);
   }
   if (flag.note) notes.push(flag.note);
   if (journal.bad) notes.push(`${many(journal.bad, 'journal line', 'journal lines')} could not be read and ${journal.bad === 1 ? 'is' : 'are'} left out.`);
@@ -273,11 +326,11 @@ export function nightReport(root, opts = {}) {
   section(`FLAGGED BY THE NIGHT, in its own words (${r.flagged.length})`, r.flagged);
   section(`THE GUARD REFUSED ${many(r.guard.length, 'COMMAND')}`, r.guard, refused(false), 20);
   section(`CLAUDE CODE REFUSED ${many(r.denied.length, 'ACTION')} (the window waits for a person after 3 in a row or 20 in total)`, r.denied, refused(true), 20);
-  out.push('Each task is listed by the status its row has now. What happened to it in the night, step by step, is not worked out yet: that comes with the per-task records.');
+  out.push('Each task is listed by the status its row has now, with what the tool recorded about its attempts. Which checks passed or failed in the night is not worked out yet.');
   r.text = out.join('\n');
   const idsOf = (list) => (list.length ? ` (${list.slice(0, 8).map((x) => x.id).join(', ')}${list.length > 8 ? ', …' : ''})` : '');
-  const stuck = listed.filter((t) => t.refused);
-  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}), tasks by their status now: ${SECTIONS.filter(([key]) => r[key].length).map(([key, title]) => `${r[key].length} ${title.split(' — ')[0].toLowerCase()}${idsOf(r[key])}`).join(' · ') || 'no task listed'}${stuck.length ? ` · ⚠ ${stuck.length} with a refused command${idsOf(stuck)}` : ''} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
+  const stuck = listed.filter((t) => t.refused), crashed = listed.filter((t) => t.crashed);
+  r.brief = [`${r.over ? 'The last night' : 'A night is running'} (launched ${r.date} ${hm(l.start)}${l.stop ? `, stop time ${hm(l.stop)}` : ''}), tasks by their status now: ${SECTIONS.filter(([key]) => r[key].length).map(([key, title]) => `${r[key].length} ${title.split(' — ')[0].toLowerCase()}${idsOf(r[key])}`).join(' · ') || 'no task listed'}${stuck.length ? ` · ⚠ ${stuck.length} with a refused command${idsOf(stuck)}` : ''}${crashed.length ? ` · ⚠ ${crashed.length} with a crashed command${idsOf(crashed)}` : ''} · ${r.flagged.length} flagged by the night · the guard refused ${r.guard.length}, Claude Code ${r.denied.length}.`,
     ...notes.slice(0, 2), ...r.parked.slice(0, 8).map((x) => `PARKED ${x.id}: ${x.question}`)];
   r.saved = null;
   if (opts.save === true || (opts.save === 'over' && r.settled)) { try { r.saved = saveNight(root, r); } catch (e) { r.saveError = e.message; } }

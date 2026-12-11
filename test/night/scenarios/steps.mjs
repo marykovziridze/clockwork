@@ -1,5 +1,10 @@
 // The steps a night session takes for one task, as the overnight skill and the builder and verifier agents describe
 // them (plugin/templates/claude/skills/overnight/SKILL.md §3). Every step is a tool call through the real hooks.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+
 export const REG = 'node .claude/tools/registry.mjs';
 export const LEDGER = 'PM/overnight/OVERNIGHT-LEDGER.md';
 
@@ -7,10 +12,16 @@ export const LEDGER = 'PM/overnight/OVERNIGHT-LEDGER.md';
 // task's check. `dieAfter`: 'start' (before any commit), 'commit' (after its first commit, before BUILT).
 // Returns the agent's handle at once (the builder works in the background); `build` also waits for its report.
 // Every answer the builder got is in facts["<ID>.builderCalls"], so a test can see that each call ran and passed.
-export function launchBuild(s, task, { content = 'done\n', dieAfter = null } = {}) {
+// The builder first takes the task (`registry.mjs start`, from its worktree) and stops with a report when that is
+// refused, as builder.md says. `calls`: the name its answers are kept under; a builder whose start is expected to be
+// refused gets another name than "builderCalls", which the end checks require to have passed. `together`: its
+// registry commands overlap with those of builders working at the same time.
+export function launchBuild(s, task, { content = 'done\n', dieAfter = null, calls: name = 'builderCalls', together = false } = {}) {
   return s.agent('builder', `build ${task.id}`, async (a) => {
-    const calls = (a.facts[`${task.id}.builderCalls`] ||= []);
-    const step = async (what, p) => { const r = await p; calls.push({ what, blocked: r.blocked, code: r.code ?? null, error: r.error || r.reason || r.stderr || '' }); return r; };
+    const calls = (a.facts[`${task.id}.${name}`] ||= []);
+    const step = async (what, p) => { const r = await p; calls.push({ what, blocked: r.blocked, code: r.code ?? null, error: r.error || r.reason || r.stderr || '', last: String(r.stdout || '').split('\n').pop() }); return r; };
+    const start = await step('start', a.bash(`${REG} start ${task.id}`, { together }));
+    if (start.blocked || start.code !== 0) return `blocked: ${String(start.stdout || start.reason || '').split('\n').pop()}`;
     await step('write', a.write(task.file, 'work in progress\n'));
     if (dieAfter === 'start') a.die('stopped before its first commit');
     await step('first commit', a.bash(`git add -- ${task.file} && git commit -q -m "${task.id}: first piece"`));
@@ -18,7 +29,7 @@ export function launchBuild(s, task, { content = 'done\n', dieAfter = null } = {
     await step('write', a.write(task.file, content));
     await step('commit', a.bash(`git add -- ${task.file} && git commit -q -m "${task.id}: ${task.title}"`));
     const sha = (await step('sha', a.bash('git rev-parse --short HEAD'))).stdout;
-    await step('BUILT', a.bash(`${REG} status ${task.id} "🔧 BUILT sha ${sha}, check not run by the builder"`));
+    await step('BUILT', a.bash(`${REG} status ${task.id} "🔧 BUILT sha ${sha}, check not run by the builder"`, { together }));
     return `BUILT ${task.id} sha ${sha}`;
   });
 }
@@ -77,5 +88,30 @@ export async function cycle(s, task) {
   return r;
 }
 
-const slim = (x) => (x && typeof x === 'object' ? { blocked: x.blocked, by: x.by, code: x.code, stdout: x.stdout, stderr: x.stderr, reason: x.reason, died: x.died, verdict: x.verdict, error: x.error } : x);
+export const slim = (x) => (x && typeof x === 'object' ? { blocked: x.blocked, by: x.by, code: x.code, stdout: x.stdout, stderr: x.stderr, reason: x.reason, died: x.died, verdict: x.verdict, error: x.error } : x);
 export const facts = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, slim(v)]));
+
+// "Time passes": the test's own hand on the clock, not a call of the session (no clock is faked in the shipped code).
+// silentFor: the builder in `worktree` has made no call and no commit for `minutes`: its attempt's start in the
+// task's record, its activity mark and git's own files are set back. nightAsleep: the whole night made no call for
+// `minutes` (a usage limit): the night's tick is set back. wokeAgo: the stored wake-up time is set back.
+const stateOf = (s, ...f) => path.join(s.project, '.claude', '.state', ...f);
+const setBack = (f, ms) => { try { const t = new Date(Math.min(fs.statSync(f).mtimeMs, ms)); fs.utimesSync(f, t, t); } catch { /* no such file */ } };
+export function silentFor(s, worktree, minutes, ids = []) {
+  const t = Date.now() - minutes * 60000, real = fs.existsSync(worktree) ? fs.realpathSync(worktree) : worktree;
+  for (const id of ids) {
+    const f = stateOf(s, 'tasks', `${id}.json`), st = JSON.parse(fs.readFileSync(f, 'utf8'));
+    for (const a of st.attempts) if (a.worktree === real && !a.end) a.started = new Date(Math.min(Date.parse(a.started), t)).toISOString();
+    fs.writeFileSync(f, JSON.stringify(st, null, 1) + '\n');
+  }
+  setBack(stateOf(s, 'night', 'activity', crypto.createHash('sha256').update(['darwin', 'win32'].includes(process.platform) ? real.toLowerCase() : real).digest('hex').slice(0, 16)), t);
+  if (!fs.existsSync(worktree)) return;
+  const gd = spawnSync('git', ['-C', worktree, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).stdout.trim();
+  for (const f of ['HEAD', 'index', 'logs/HEAD']) setBack(path.join(gd, f), t);
+}
+export const nightAsleep = (s, minutes) => setBack(stateOf(s, 'night', 'tick'), Date.now() - minutes * 60000);
+export const wokeAgo = (s, minutes) => setBack(stateOf(s, 'night', 'wake'), Date.now() - minutes * 60000);
+export const record = (s, id) => JSON.parse(fs.readFileSync(stateOf(s, 'tasks', `${id}.json`), 'utf8'));
+// How many minutes ago a mark of the night was set (tick, wake); null when there is none.
+export const markAge = (s, name) => { try { return (Date.now() - fs.statSync(stateOf(s, 'night', name)).mtimeMs) / 60000; } catch { return null; } };
+export const stamped = (s) => fs.existsSync(stateOf(s, 'tasks', '.upgraded'));
