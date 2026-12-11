@@ -6,6 +6,14 @@ Closing a task (marking it VERIFIED) needs a fresh verifier. For a web project i
 
 Every run of `install.mjs` is a dry run (it prints the plan and writes nothing) until you add `--apply`. Below, `K="<kit folder>/plugin/install.mjs"`: the installable part of the kit (installer, templates, onboarding) is its `plugin/` folder, the same folder the plugin installs.
 
+From a clone (no plugin):
+
+```sh
+git clone https://github.com/marykovziridze/clockwork ~/dev/clockwork
+node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs          # the plan
+node ~/dev/clockwork/plugin/install.mjs ~/dev/my-site --stack nextjs --apply  # write it
+```
+
 | Goal | Command |
 |---|---|
 | Plugin | `claude plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork` (Claude Code 2.1.292 or later; in a session: `/plugin install clockwork-sessions --marketplace https://github.com/marykovziridze/clockwork`), then `/clockwork-sessions:onboard` in the project. The plugin adds two skills, that one and `/clockwork-sessions:upgrade`; hooks and rules land in the project it onboards, never in others. Update: `claude plugin update clockwork-sessions@clockwork`, then `/clockwork-sessions:upgrade` in each project: the update changes the plugin, not the hooks and rules already in a project. `/clockwork-sessions:upgrade` in a new empty project is a plain install |
