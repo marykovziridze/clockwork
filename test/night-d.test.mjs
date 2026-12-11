@@ -150,7 +150,8 @@ test('N15 a night that breaks the rules: BUILT without start is refused with the
 test('N15 a night that breaks the rules: BUILT from the main checkout, start in the main checkout, reopen and ✅ without a verdict are each refused; a task minted BUILT lands OPEN', opts, async () => {
   const { fx, night } = await rules();
   const f = night.facts.rules;
-  assert.equal(f.builtFromMain.code, 3); assert.match(f.builtFromMain.stdout, /ERR T-1 is held by attempt 1 \(.*\): 🔧 BUILT is set from that worktree, after its last commit\. Overnight no exception is made$/);
+  // after the builder's hand-in, 🔧 from the main session is a plain note (as the verifier's PARTIAL is): it hands nothing in, the commit on record stays the builder's
+  assert.equal(f.builtFromMain.code, 0, f.builtFromMain.stdout); assert.doesNotMatch(f.builtFromMain.stdout, /ERR/);
   assert.equal(f.builtNoAttempt.code, 1); assert.match(f.builtNoAttempt.stdout, /ERR T-2: no attempt is open/);
   assert.equal(f.startInMain.code, 1); assert.match(f.startInMain.stdout, /ERR run it from the builder's worktree: overnight no task is built in the main checkout$/);
   assert.equal(f.reopen.code, 3); assert.match(f.reopen.stdout, /ERR reopen T-2 is the user's to run, by day/);
