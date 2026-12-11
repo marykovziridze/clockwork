@@ -10,7 +10,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const TPL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates');
-const SRC = path.join(TPL, 'claude', 'tools', 'isolate.mjs');
+const INSTALL = path.join(TPL, '..', 'install.mjs');
 const OS_TMP = fs.realpathSync(os.tmpdir());
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw isolate ')));
 const made = [];
@@ -18,14 +18,13 @@ after(() => { for (const d of [TMP, ...made]) fs.rmSync(d, { recursive: true, fo
 const GB = 1024 ** 3;
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 
-// A project with the tool installed where the installer puts it, and two commits.
-function project(name, config = {}) {
+// A project with Clockwork installed by the kit's installer (the tool, the guard it asks, the config), and two commits.
+function project(name) {
   const p = path.join(TMP, name);
-  fs.mkdirSync(path.join(p, '.claude', 'tools'), { recursive: true });
-  fs.copyFileSync(SRC, path.join(p, '.claude', 'tools', 'isolate.mjs'));
-  fs.writeFileSync(path.join(p, '.claude', 'clockwork.json'), JSON.stringify(config));
+  fs.mkdirSync(p, { recursive: true });
   const git = (...a) => execFileSync('git', ['-C', p, ...a], { encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim();
   git('init', '-q', '-b', 'main');
+  execFileSync(process.execPath, [INSTALL, p, '--stack', 'other', '--project', 'Iso', '--apply'], { stdio: 'pipe' });
   fs.writeFileSync(path.join(p, 'a.txt'), 'one\n'); git('add', '.'); git('commit', '-q', '-m', 'one');
   const first = git('rev-parse', 'HEAD');
   fs.writeFileSync(path.join(p, 'a.txt'), 'two\n'); git('add', '.'); git('commit', '-q', '-m', 'two');
@@ -60,8 +59,9 @@ test('checkout refuses with exit 2 under the free-disk limit: verify.minFreeGb, 
   const low = iso(pr, ['checkout', pr.first], { CLOCKWORK_FAKE_FREE_BYTES: String(4.9 * GB) });
   assert.equal(low.code, 2, low.out); assert.match(low.last, /^ERR only 4\.9 GB free .* under the 5 GB limit \(verify\.minFreeGb/);
   assert.doesNotMatch(pr.git('worktree', 'list'), /clockwork-iso-/, 'nothing was checked out');
+  const cfg = JSON.parse(fs.readFileSync(path.join(pr.p, '.claude', 'clockwork.json'), 'utf8'));
   for (const bad of [{}, { verify: {} }, { verify: { minFreeGb: 'lots' } }, { verify: { minFreeGb: -1 } }, { verify: { minFreeGb: 0 } }]) {
-    fs.writeFileSync(path.join(pr.p, '.claude', 'clockwork.json'), JSON.stringify(bad));
+    fs.writeFileSync(path.join(pr.p, '.claude', 'clockwork.json'), JSON.stringify({ ...cfg, ...bad }));
     assert.match(iso(pr, ['checkout', pr.first], { CLOCKWORK_FAKE_FREE_BYTES: String(4 * GB) }).last, /under the 5 GB limit/, JSON.stringify(bad));
   }
   fs.writeFileSync(path.join(pr.p, '.claude', 'clockwork.json'), '{ not json');
@@ -162,6 +162,92 @@ test('run --in <a file>: an ERR line and exit 1, no stack trace, no temp home le
   assert.equal(r.code, 1, r.out + r.err); assert.match(r.last, /^ERR --in .*a\.txt: not a folder/);
   assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
   assert.equal(homes(), before);
+});
+
+// ── the tool shows the command to the project's guard before running it ──
+// A stand-in for a deploy tool: if the wrapper ever lets it run, it leaves a file.
+function withVercel(pr) {
+  const bin = path.join(pr.p, 'fake-bin'); fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'vercel'), `#!/bin/sh\necho ran >> "${path.join(pr.p, 'DEPLOYED')}"\n`, { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+}
+const sh = (pr, line, env = {}) => { const r = spawnSync('bash', ['-c', line], { cwd: pr.p, encoding: 'utf8', env: { ...process.env, ...withVercel(pr), ...env } }); return { code: r.status, out: r.stdout, err: r.stderr }; };
+const ISO = 'node .claude/tools/isolate.mjs';
+const unix = { skip: process.platform === 'win32' && 'needs bash' };
+
+test('run asks the guard: a production command is refused however the wrapper call is spelled, and never starts', unix, () => {
+  const pr = project('guarded');
+  const lines = [
+    `${ISO} run -- vercel deploy --prod`,
+    `${ISO} $(echo run) -- vercel deploy --prod`,
+    `R=run; ${ISO} $R -- vercel deploy --prod`,
+    `${ISO} {run,--} vercel deploy --prod`,
+    'node .claude/tools/isolate.m* run -- vercel deploy --prod',
+    'node .claude/tools/isolat?.mjs run -- vercel deploy --prod',
+    'node .claude/tools/isolate.mj[s] run -- vercel deploy --prod',
+    'node .claude/tools/isolate.mjs$(true) run -- vercel deploy --prod',
+    'node "$(echo .claude/tools/isolate.mjs)" run -- vercel deploy --prod',
+    'T=.claude/tools/isolate.mjs; node $T run -- vercel deploy --prod',
+    `echo --prod | xargs ${ISO} run -- vercel deploy`,
+    'node --title isolate.mjs .claude/tools/isolate.mjs run -- vercel deploy --prod',
+    'ln -sf .claude/tools/isolate.mjs i.mjs; node i.mjs run -- vercel deploy --prod',
+    `${ISO} run -- env vercel deploy --prod`,
+    `${ISO} run -- sh -c 'vercel deploy --prod'`,
+    `${ISO} run --in "$PWD" -- npx vercel --prod`,
+  ];
+  for (const line of lines) {
+    const r = sh(pr, line);
+    assert.equal(r.code, 1, `${line}\n${r.out}${r.err}`);
+    assert.match(r.out.trim().split('\n').pop(), /^ERR guard: .*Run it without the isolate\.mjs wrapper, so that you are asked\.$/, line);
+    assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), `it ran: ${line}`);
+  }
+});
+
+test('run: by day a guard refusal is exit 1, overnight exit 3', unix, () => {
+  const pr = project('night');
+  assert.equal(sh(pr, `${ISO} run -- vercel deploy --prod`).code, 1);
+  const n = sh(pr, `${ISO} run -- vercel deploy --prod`, { OVERNIGHT: '1' });
+  assert.equal(n.code, 3, n.out + n.err); assert.match(n.out, /^ERR guard: Blocked/m); assert.doesNotMatch(n.out, /so that you are asked/);
+  assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')));
+});
+
+test('run: nothing reaches the command on standard input, and a shell that would read it is refused', unix, () => {
+  const pr = project('stdin');
+  const here = sh(pr, `${ISO} run -- bash <<EOF\nvercel deploy --prod\nEOF`);
+  assert.equal(here.code, 1, here.out + here.err); assert.match(here.out, /^ERR guard: bash without -c or a script file reads its commands from standard input/m);
+  assert.equal(sh(pr, `${ISO} run -- bash <<< 'vercel deploy --prod'`).code, 1);
+  assert.equal(sh(pr, `${ISO} run -- sh -s <<< 'vercel deploy --prod'`).code, 1);
+  assert.match(sh(pr, `${ISO} run -- eval vercel deploy --prod`).out, /^ERR guard: eval/m);
+  // behind another program the shell is not seen by name: it gets an empty standard input and runs nothing
+  sh(pr, `${ISO} run -- env bash <<< 'vercel deploy --prod'`);
+  sh(pr, `echo 'vercel deploy --prod' | ${ISO} run -- xargs -I{} sh -c '{}'`);
+  assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), 'a piped-in script ran');
+  // a script file and -c are read by the guard, so they run
+  fs.writeFileSync(path.join(pr.p, 'ok.sh'), 'echo from-file\n');
+  assert.match(sh(pr, `${ISO} run -- sh ok.sh`).out, /from-file/);
+  assert.match(sh(pr, `${ISO} run -- sh -c 'echo from-c'`).out, /from-c/);
+});
+
+test('run: a command the guard has no objection to runs; without the guard nothing runs', () => {
+  const pr = project('allowed');
+  const mark = path.join(TMP, 'allowed-ran.txt');
+  const js = `require('fs').writeFileSync(${JSON.stringify(mark)}, 'yes')`;
+  const ok = iso(pr, ['run', ...print(js)]);
+  assert.equal(ok.code, 0, ok.out + ok.err); assert.equal(fs.readFileSync(mark, 'utf8'), 'yes');
+  fs.rmSync(mark);
+  // the guard answers with something that is not a decision: refused
+  const hook = path.join(pr.p, '.claude', 'hooks', 'guard-bash.mjs'), kept = fs.readFileSync(hook);
+  for (const [body, re] of [['console.log("not json")', /cannot be read/], ['process.exit(1)', /did not finish \(exit 1\)/], ['console.log(JSON.stringify({systemMessage:"x. This command was NOT checked."}))', /NOT checked/]]) {
+    fs.writeFileSync(hook, body);
+    const r = iso(pr, ['run', ...print(js)]);
+    assert.equal(r.code, 1, body); assert.match(r.last, /^ERR guard: /); assert.match(r.last, re); assert.ok(!fs.existsSync(mark), body);
+  }
+  fs.rmSync(hook);
+  const gone = iso(pr, ['run', ...print(js)]);
+  assert.equal(gone.code, 1, gone.out + gone.err); assert.match(gone.last, /^ERR guard: .*guard-bash\.mjs not found, so the command cannot be checked/);
+  assert.equal(iso(pr, ['run', ...print(js)], { OVERNIGHT: '1' }).code, 3);
+  assert.ok(!fs.existsSync(mark), 'nothing ran without the guard');
+  fs.writeFileSync(hook, kept);
 });
 
 test('the shipped config carries the limit, and the agents and skills name the tool', () => {
