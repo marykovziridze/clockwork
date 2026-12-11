@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 20 (cross-check C-5): the kit's close-a-task skill is `verify-task`, not `verify`. Claude Code tells Claude to run
 // a project skill named `verify` (or `simplify`) right before each commit (https://code.claude.com/docs/en/skills,
 // "Run your checks before each commit", read 2026-11-17), and the bundled /verify should stay free. An upgrade removes

@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 23 (cross-check B-2, B-6, B-9 to B-14, B-16): registry.mjs hardening. Each test failed on the code before the
 // fix (the reviewers' scripts, re-run: scratchpad g5/b23.sh). Offline. Run: node --test test/registry-hardening.test.mjs
 import { test, after } from 'node:test';

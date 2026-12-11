@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 19 (cross-check F-8, F-9, F-6, F-7, F-11, F-23): onboarding's proof and recovery. compare accepts a line the
 // plan names only when a copy holds it (tested in onboard.test.mjs and onboard-skill.test.mjs); apply re-runs compare
 // itself and needs the plan file even with --yes; a failed step still leaves a result file; a run can be come back to

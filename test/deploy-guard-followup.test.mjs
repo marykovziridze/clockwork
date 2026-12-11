@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 10 follow-up (verify-g4 N1-N9, N11-N13, N16-N17, N19-N20, C-8): an independent verifier ran 458 commands through
 // the installed guard and found production commands that passed overnight. This file holds one case per shape it named
 // and the new ones from the docs check, plus the night's self-protection, the launch cap, Claude in Chrome and the

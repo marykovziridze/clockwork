@@ -1,3 +1,4 @@
+import './home.mjs';
 // The public face of the kit: README.md, docs/ and LICENSE. Every relative link and image resolves, the figures carry
 // their text as outlines (a README image cannot load web fonts), and the pages hold no emoji and no em dashes.
 import { test } from 'node:test';

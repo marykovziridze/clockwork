@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 13 (cross-check B-3, C-12, claims 11 and 13): ✅ VERIFIED on a task needs the verifier's verdict file, and the
 // hooks stop a subagent other than the verifier from writing one or closing a task. Before: `--file .claude/TASKS.md`
 // skipped the gate, and ./AGENTS.md, the registry file itself, any URL or any commit sha counted as evidence.

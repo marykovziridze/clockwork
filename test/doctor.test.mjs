@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for templates/claude/hooks/clockwork-doctor.mjs — node --test, offline, fixtures in os.tmpdir().
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';

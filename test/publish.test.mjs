@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for publish.mjs: the kit reaches a remote only when no published file names a private term or the home
 // folder path. Offline; throwaway kits and bare remotes in os.tmpdir().
 import { test, after } from 'node:test';

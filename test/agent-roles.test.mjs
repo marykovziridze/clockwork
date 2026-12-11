@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 21 (cross-check D-6, D-15, F-15, C-19 and the D5 ruling "agents by role: fails in part"): agents that read
 // untrusted source text get it in the prompt and have no file, shell or web tool; the shipped settings deny Read on
 // env files (Fix 21; removed again by verify-g3 N6); quote checks are code, not agents; the unwired `checker` agent and the verify "pin" relay are gone.

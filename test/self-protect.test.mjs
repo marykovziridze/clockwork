@@ -1,3 +1,4 @@
+import './home.mjs';
 // Fix 2/3 follow-up (verify-g1 N1, N2, N9, 2026-11-17): overnight the guards protect everything they depend on
 // (.claude/hooks/, .claude/tools/ with registry.mjs that both guards import, settings files, clockwork.json,
 // .codex/hooks.json) from Edit and from shell writes by any route; a redirect on a nested shell is seen.
