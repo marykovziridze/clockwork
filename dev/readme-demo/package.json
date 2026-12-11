@@ -3,9 +3,8 @@
   "private": true,
   "description": "Renders docs/assets/demo.gif. Not part of the kit; nothing here is installed into a project.",
   "scripts": {
-    "capture": "node capture.mjs",
     "render": "remotion render src/index.jsx Demo out/demo.mp4 --scale=2 --crf=12",
-    "gif": "ffmpeg -y -loglevel error -i out/demo.mp4 -vf \"fps=10,scale=840:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle\" ../../docs/assets/demo.gif",
+    "gif": "ffmpeg -y -loglevel error -i out/demo.mp4 -vf \"fps=12,scale=840:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle\" ../../docs/assets/demo.gif",
     "build": "npm run render && npm run gif"
   },
   "dependencies": {
