@@ -1,3 +1,4 @@
+import './home.mjs';
 // Every `registry.mjs status|append T-<n> "…"` line the kit's markdown tells a session to run is run here against a
 // fixture, with its placeholders filled. A documented command the tool refuses (a bare "✅ VERIFIED") fails the test.
 import { test, after } from 'node:test';

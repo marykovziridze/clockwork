@@ -1,4 +1,4 @@
-// Tests for install.mjs (CONTRACT §1, §3, §4). Offline; fake templates tree + projects in os.tmpdir().
+import './home.mjs'; // Tests for install.mjs (CONTRACT §1, §3, §4). Offline; fake templates tree + projects in os.tmpdir().
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

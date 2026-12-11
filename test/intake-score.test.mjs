@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for benchmarks/intake-score.mjs: the answer key must pass a complete record and name what a flawed one lacks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

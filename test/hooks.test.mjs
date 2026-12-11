@@ -1,4 +1,4 @@
-// Tests for templates/claude/hooks/{guard-bash,session-start,prompt-intake}.mjs and the two settings templates.
+import './home.mjs'; // Tests for templates/claude/hooks/{guard-bash,session-start,prompt-intake}.mjs and the two settings templates.
 // Offline. Fixtures live under os.tmpdir() and are removed at the end. Run: node --test test/hooks.test.mjs
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';

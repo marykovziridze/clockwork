@@ -1,3 +1,4 @@
+import './home.mjs';
 // Tests for onboard/onboard.mjs (CONTRACT-ONBOARD §3). Offline; every fixture lives in os.tmpdir() (names with
 // spaces on purpose) and is removed afterwards. `claude agents` is replaced by a stub via CLOCKWORK_CLAUDE_BIN.
 import { test, after } from 'node:test';

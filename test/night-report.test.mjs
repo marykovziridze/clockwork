@@ -1,3 +1,4 @@
+import './home.mjs';
 // The night's journal, its activity marks and the morning report (`registry.mjs night`, src/registry/night.mjs), and
 // the hooks that write to the journal: guard-bash, guard-edit, night-journal.mjs; session-start reads the report.
 // Offline; fixtures in os.tmpdir(). Time is never faked in shipped code: a fixture's launch is written with the start

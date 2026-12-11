@@ -10,9 +10,10 @@ import { pathToFileURL } from 'node:url';
 
 // Ordinary words that hold a common first name's letters; a name inside one of them is not a leak.
 const ORDINARY = new Set(['summary', 'summaries', 'primary', 'primarily', 'customary', 'rosemary']);
-// This machine's names (user, home folder, machine), never a list written in this file.
+// This machine's names (user, home folder, machine), never a list written in this file. The home folder is the
+// account's own (os.userInfo), not $HOME: the tests run with a throwaway HOME (test/home.mjs).
 export function machineNames() {
-  return [...new Set([os.userInfo().username, os.hostname(), ...os.homedir().split(/[\\/]/)].flatMap((n) => n.split(/[^A-Za-z]+/)).map((n) => n.toLowerCase()).filter((n) => n.length >= 4 && !/^(users|home|local|root|runner)$/.test(n)))];
+  return [...new Set([os.userInfo().username, os.hostname(), ...os.userInfo().homedir.split(/[\\/]/)].flatMap((n) => n.split(/[^A-Za-z]+/)).map((n) => n.toLowerCase()).filter((n) => n.length >= 4 && !/^(users|home|local|root|runner)$/.test(n)))];
 }
 // The first private thing still in `text`, or null: a home or temp path, an address, a UUID, a tool-use ID, or one of
 // this machine's names outside an ordinary word.

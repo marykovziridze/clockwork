@@ -1,3 +1,4 @@
+import './home.mjs';
 // Where the morning report lists a task (src/registry/night.mjs taskEntry), as a matrix: every combination of planned
 // or not × the status its row has now × what the night did to it, with the section and the tags it must get.
 // Also here: the save's last edge cases. Offline; fixtures in os.tmpdir().
