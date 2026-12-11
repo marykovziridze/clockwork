@@ -61,6 +61,15 @@ export function unwrap(prog, words, assigns) {
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;
     }
+    case 'node': case 'nodejs': {
+      // node .claude/tools/isolate.mjs run [--in <dir>] -- <command…>: the kit's own wrapper (a throwaway home for the
+      // command), so the command is judged as if it ran bare. Only that path: any other script is read as a script.
+      if (!words[0] || !/(^|[\\/])\.claude[\\/]tools[\\/]isolate\.mjs$/.test(words[0].s) || !words[1] || words[1].s !== 'run') return undefined;
+      let rest = words.slice(2);
+      if (rest[0] && rest[0].s === '--in') rest = rest.slice(2);
+      if (rest[0] && rest[0].s === '--') rest = rest.slice(1);
+      return rest.length ? rest : undefined;
+    }
     case 'wsl': case 'wsl.exe': return skipFlags(words, new Set(['-d', '--distribution', '-u', '--user', '--cd']));
     case 'npx': case 'bunx': case 'pnpx': return pkgBin(skipFlags(words, new Set(['-p', '--package'])));
     case 'uvx': return skipFlags(words, new Set(['--from', '--with', '-w', '--python', '-p', '--index', '--with-requirements']));
