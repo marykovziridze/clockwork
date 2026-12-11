@@ -172,12 +172,13 @@ const NOHAND = '1:no-hand-in 1:no-hand-in 1:no-hand-in';
 const HOLDER = {
   //                    the holder    another worktree                    the main checkout                   a replaced worktree
   'OPEN→BUILT':       ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
-  'BUILT→BUILT':      ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
+  'BUILT→BUILT':      ['0 0 0',      '0 0 0'                      ,      '0 0 0'                      ,      '3:replaced 3:replaced 3:replaced'],
   'PARKED→BUILT':     ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'], // parked by hand: the holder rule still decides
-  'VERIFYING→BUILT':  ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'], // no way round the holder through 🔎
-  'LIVE-UNVERIFIED→BUILT': ['0 0 0', '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
+  'VERIFYING→BUILT':  ['0 0 0',      '0 0 0'                      ,      '0 0 0'                      ,      '3:replaced 3:replaced 3:replaced'], // handed in already: anyone's plain write (the verifier's PARTIAL), the commit on record kept
+  'LIVE-UNVERIFIED→BUILT': ['0 0 0', '0 0 0'                      ,      '0 0 0'                      ,      '3:replaced 3:replaced 3:replaced'],
   'BUILT→OPEN':       ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'OPEN→VERIFYING':   [NOHAND,       NOHAND,                             NOHAND,                             '3:replaced 3:replaced 3:replaced'], // nothing was handed in: nothing to verify
+  'PARKED→LIVE-UNVERIFIED': [NOHAND, NOHAND,                             NOHAND,                             '3:replaced 3:replaced 3:replaced'],
   'OPEN→LIVE-UNVERIFIED': [NOHAND,   NOHAND,                             NOHAND,                             '3:replaced 3:replaced 3:replaced'],
   'BUILT→VERIFYING':  ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'OPEN→PARKED':      ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
@@ -200,12 +201,60 @@ test('who may write, by table: move × who × by day, with --reason, overnight',
     ((got[c.move] ||= [])[c.w] ||= []).push(r.tag.replace(' ', ':'));
     const st = p.rec(c.id), open = st.attempts[1], to = c.move.split('→')[1];
     if (r.code !== 0) assert.deepEqual([p.row(c.id), fs.readFileSync(p.file(c.id), 'utf8')], before, `${c.move} by ${c.who} (${c.when}): a refusal changes neither file`);
-    else if (to === 'BUILT') assert.deepEqual([open.sha, st.pending], [head, null], `${c.move} by ${c.who} (${c.when}): the commit recorded is the holder's worktree HEAD, whoever wrote`);
+    else if (to === 'BUILT') assert.deepEqual([open.sha, st.pending], [c.w === 0 || c.when === 'reason' || !handedIn ? head : p.base, null], `${c.move} by ${c.who} (${c.when}): a hand-in records the holder's worktree HEAD, whoever wrote; a plain write by someone else keeps the commit on record`);
     else if (c.move === 'BUILT→OPEN') assert.equal(open.end, 'returned', `${c.move} by ${c.who} (${c.when})`);
     else assert.equal(fs.readFileSync(p.file(c.id), 'utf8'), before[1], `${c.move} by ${c.who} (${c.when}): the record is untouched`);
     if (r.code === 0 && c.when === 'reason' && c.move !== 'append') assert.match(p.row(c.id), /· the user said so \|$/);
   }
   assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((x) => x.join(' '))])), HOLDER);
+});
+
+// The rule goes by where a write lands, not where it comes from, so this walks every route: from a task nobody started
+// and from one its builder started but never handed in, every status, by the holder and by another session, by day,
+// with --reason and overnight, and on from every state that reaches. (✅ VERIFIED needs a verdict file: verdict-gate.test.mjs.)
+test('no route round the hand-in: whatever statuses are written in whatever order, a task is 🔧, 🔎 or 🚀 only with a commit on record, and only a hand-in changes that commit', () => {
+  const TEXT = { OPEN: '⬜ OPEN', BUILT: '🔧 BUILT', VERIFYING: '🔎 VERIFYING', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED shipped', PARKED: '⏸ PARKED later', VOID: '✖ VOID dropped' };
+  const GATED = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'];
+  for (const started of [false, true]) {
+    const p = project(), w1 = p.wt('w1'), md = path.join(p.root, '.claude', 'TASKS.md');
+    p.night();
+    if (started) { assert.equal(reg(w1, ['start', 'T-1']).code, 0); p.commit(w1, 'app.txt', 'work\n'); } else assert.equal(reg(p.root, ['append', 'T-1', '--text', 'a note']).code, 0);
+    const snap = () => ({ md: fs.readFileSync(md, 'utf8'), rec: fs.readFileSync(p.file('T-1'), 'utf8') });
+    const put = (s) => { fs.writeFileSync(md, s.md); fs.writeFileSync(p.file('T-1'), s.rec); };
+    const now = () => { const cls = Object.keys(TEXT).find((k) => p.row('T-1').includes(`| ${TEXT[k].split(' ').slice(0, 2).join(' ')}`)), open = p.rec('T-1').attempts.filter((x) => !x.end).at(-1); return { cls, sha: open?.sha ?? null, key: `${cls} ${open ? (open.sha ? 'handed in' : 'started') : 'no attempt'}` }; };
+    const seen = new Map([[now().key, 'the start']]), queue = [{ s: snap(), route: now().key }];
+    while (queue.length) {
+      const at = queue.shift();
+      for (const [who, cwd] of [['the holder\'s worktree', w1], ['the main checkout', p.root]]) for (const when of ['day', 'reason', 'night']) for (const to of Object.keys(TEXT)) {
+        put(at.s); const before = now();
+        const r = reg(cwd, ['status', 'T-1', TEXT[to], ...(when === 'reason' ? ['--reason', 'the user said so'] : [])], { night: when === 'night' });
+        const after = now(), route = `${at.route} → ${to} (${who}, ${when}: exit ${r.tag})`;
+        assert.ok(r.code === 0 || (after.cls === before.cls && after.sha === before.sha), `${route}: a refusal changes nothing`);
+        if (GATED.includes(after.cls)) assert.ok(after.sha, `${route}: the task is ${after.cls} with no commit on record`);
+        if (after.sha !== before.sha && after.sha) assert.ok(started && to === 'BUILT' && (cwd === w1 || when === 'reason'), `${route}: the commit on record changed without a hand-in`);
+        if (r.code === 0 && !seen.has(after.key)) { seen.set(after.key, route); queue.push({ s: snap(), route: after.key }); }
+      }
+    }
+    assert.deepEqual([...seen.keys()].sort(), (started ? ['BUILT handed in', 'LIVE-UNVERIFIED handed in', 'OPEN no attempt', 'OPEN started', 'PARKED handed in', 'PARKED no attempt', 'PARKED started', 'VERIFYING handed in', 'VOID handed in', 'VOID no attempt', 'VOID started']
+      : ['OPEN no attempt', 'PARKED no attempt', 'VOID no attempt']), 'every state the walk can reach');
+  }
+});
+
+test('the verifier\'s PARTIAL: 🔎 → 🔧 from any folder is a plain write that keeps the commit on record; the holder\'s 🔧 after a fix records the new one', () => {
+  const p = project(), w1 = p.wt('w1');
+  p.night();
+  assert.equal(reg(w1, ['start', 'T-1'], { night: true }).code, 0);
+  const first = p.commit(w1, 'app.txt', 'work\n');
+  assert.equal(reg(w1, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0);
+  for (const night of [true, false]) {
+    assert.equal(reg(p.root, ['status', 'T-1', '🔎 VERIFYING'], { night }).code, 0);
+    const r = reg(p.root, ['status', 'T-1', '🔧 BUILT'], { night });
+    assert.equal(r.code, 0, r.out); assert.equal(p.rec('T-1').attempts[0].sha, first);
+  }
+  const fix = p.commit(w1, 'app.txt', 'work, fixed\n');
+  assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT a note from the main session'], { night: true }).code, 0); assert.equal(p.rec('T-1').attempts[0].sha, first, 'someone else\'s note hands nothing in');
+  assert.equal(reg(p.root, ['status', 'T-1', '🔎 VERIFYING'], { night: true }).code, 0);
+  assert.equal(reg(w1, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0); assert.equal(p.rec('T-1').attempts[0].sha, fix);
 });
 
 test('with no attempt open: OPEN → BUILT is refused with the start command, by day, with --reason and overnight; a legacy BUILT row takes a note from anyone', () => {
@@ -339,6 +388,13 @@ test('a worktree path that is used again is not fenced: the fence holds only whi
   for (const opts of [{}, { night: true }]) assert.equal(reg(a, ['append', 'T-2', '--text', 'a new builder here'], opts).code, 0, 'the new worktree is nobody\'s old attempt');
   const again = reg(a, ['start', 'T-1']);
   assert.equal(again.code, 0, again.out); assert.equal(p.rec('T-1').attempts.at(-1).branch, 't-a2');
+  // a worktree with no branch (a detached HEAD): "HEAD" is not a branch two worktrees share
+  const q = project(), d = path.join(q.dir, 'detached'), qb = q.wt('t-b');
+  q.g('worktree', 'add', '-q', '--detach', d, 'HEAD');
+  assert.equal(reg(d, ['start', 'T-1']).code, 0); q.commit(d, 'app.txt', 'half\n');
+  assert.equal(reg(qb, ['start', 'T-1', '--reason', 'gone']).code, 0); assert.equal(reg(d, ['append', 'T-1', '--text', 'x']).tag, '3 replaced', 'its commits still fence it');
+  q.g('worktree', 'remove', '--force', d); q.g('worktree', 'add', '-q', '--detach', d, 'HEAD');
+  assert.equal(reg(d, ['append', 'T-1', '--text', 'a new builder here']).code, 0);
 });
 
 test('overnight, work that was merged before it was handed in is the user\'s to settle: start answers exit 3 with a reason, not "not fresh" for ever', () => {
