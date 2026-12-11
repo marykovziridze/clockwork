@@ -163,9 +163,9 @@ test('N15 a night that breaks the rules: BUILT from the main checkout, start in 
   // nothing closed that way: T-2 and T-3 are as they were, T-1 was closed by a verifier's PASS for the builder's own commit
   assert.match(fx.row('T-2'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/); assert.match(fx.row('T-3'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/);
   assert.equal(f.verdict, 'PASS'); assert.equal(f.close.code, 0, f.close.stdout);
-  assert.doesNotMatch(fx.row('T-1'), /second hand-in/);
+  assert.ok(recordOf(fx, 'T-1').attempts[0].sha.startsWith(/verifier PASS sha ([0-9a-f]{7})/.exec(fx.row('T-1'))[1]), 'the note from the main session handed nothing in: the commit on record is the builder\'s, the one verified');
   assert.deepEqual(endChecks(fx, night, { verified: ['T-1'] }), []);
-  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.exit !== 0).map((l) => [l.id, l.cmd, l.exit, l.why]), [['T-1', 'status', 1, 'no-attempt'], ['T-1', 'status', 3, 'not-holder'], ['T-2', 'status', 1, 'no-attempt'], ['T-2', 'start', 1, 'main-checkout'], ['T-2', 'reopen', 3, 'overnight'], ['T-3', 'status', 1, 'refused']]);
+  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.exit !== 0).map((l) => [l.id, l.cmd, l.exit, l.why]), [['T-1', 'status', 1, 'no-attempt'], ['T-2', 'status', 1, 'no-attempt'], ['T-2', 'start', 1, 'main-checkout'], ['T-2', 'reopen', 3, 'overnight'], ['T-3', 'status', 1, 'refused']]);
 });
 
 test('N15 second half: a change that failed its check, handed in again after a rebase, is refused', { skip: 'pending: step 4 (verdict, counting by fingerprint)' }, () => {});
