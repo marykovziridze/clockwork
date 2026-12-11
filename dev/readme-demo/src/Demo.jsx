@@ -1,197 +1,223 @@
-// The README demo: an illustration of the flow, drawn here, not a recording. The project and its content are made
-// up. The list names, ID prefixes (T, C, Q, A) and status markers are the kit's own: plugin/templates/registries/
-// and plugin/templates/claude/rules/registries.md.
+// The README demo: an illustration of the flow in five chapters, drawn here, not a recording. The project and its
+// content are made up. The kit's own: the list names, the ID prefixes (T, C, A), the status words, the claim command
+// with the CLAIM line and "OK claim 1 file(s)" it prints (src/registry/claims.mjs), "OK T-4" after a mint, and the
+// report file name <ID>-verify-<sha7>.md (docs/how-it-works.md).
 import React from 'react';
 import { AbsoluteFill, Easing, interpolate, useCurrentFrame } from 'remotion';
 import { C, Dial } from './Dial.jsx';
+import { Mark, MenuBar, Morning } from './Parts.jsx';
 
-export const FPS = 15, WIDTH = 840, HEIGHT = 520;
-export const totalFrames = 14 * FPS;
+export const FPS = 10, WIDTH = 840, HEIGHT = 520;
 const SANS = '-apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif';
-const OPEN = '⬜ OPEN', BUILT = '🔧 BUILT', VERIFYING = '🔎 VERIFYING', VERIFIED = '✅ VERIFIED', PARKED = '⏸️ PARKED';
+const MONO = 'Menlo, monospace';
 
-// 0 → 1 between two moments (seconds), eased
-const useT = () => useCurrentFrame() / FPS;
-const ease = (t, from, to) => interpolate(t, [from, to], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.inOut(Easing.cubic) });
+export const ease = (t, from, to) => interpolate(t, [from, to], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.inOut(Easing.cubic) });
 const mix = (a, b, p) => a + (b - a) * p;
 const latest = (t, steps) => [...steps].reverse().find(([at]) => t >= at)?.[1];
+export const card = { background: C.paper, borderRadius: 12, boxShadow: '0 1px 2px rgba(17,18,20,.08), 0 8px 24px rgba(17,18,20,.10)' };
+
+// ---- the chapters (seconds). Each shows one idea: `focus` lists what is fully visible, the rest is dimmed;
+// cam = [zoom, the point of the desktop that sits in the middle].
+const CH = [
+  { at: 0, title: 'Everything goes to its own list', focus: ['kick', 'tasks', 'facts', 'client'], cam: [1, 420, 232] },
+  { at: 6.4, title: 'Sessions do not collide', focus: ['s0', 's1'], cam: [1.03, 420, 302] },
+  { at: 14.6, title: 'A separate verifier checks', focus: ['tasks', 's0', 'verifier'], cam: [1.12, 300, 226] },
+  { at: 20.2, title: 'You stay in control', focus: ['s0', 'asks'], cam: [1, 420, 232] },
+  { at: 24.8, title: 'Overnight, then one summary', focus: ['tasks', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
+  { at: 31.4, title: '', focus: ['tasks', 'facts', 'client', 'asks', 's0', 's1'], cam: [1, 420, 232] },
+];
+const END = 33.6, TURN = 0.6, FLY = 0.9;
+export const totalFrames = Math.round(END * FPS);
+const [SORT, WORK, CHECK, DEPLOY, NIGHT, REST] = CH.map((c) => c.at);
+const MORNING = NIGHT + 3.0;
+export const BADGE_AT = DEPLOY + 1.6 + FLY;
 
 // ---- where things are (px)
-const A = { x: 20, w: 250 }, B = { x: 286, w: 534 }, TOP = 44, HALF = 261, ROW = 38, HEAD = 36;
-const P = {
-  tasks: { x: B.x, y: TOP, w: B.w, h: HEAD + 3 * ROW + 8, name: 'TASKS', sub: 'what gets built' },
-  facts: { x: B.x, y: 214, w: HALF, h: HEAD + ROW + 8, name: 'FACTS', sub: 'dates and scope' },
-  client: { x: B.x + HALF + 12, y: 214, w: HALF, h: HEAD + ROW + 8, name: 'CLIENT', sub: 'asks and decisions' },
-  queue: { x: B.x, y: 308, w: HALF, h: HEAD + ROW + 8, name: 'APPROVAL-QUEUE', sub: 'for sign-off' },
-  asks: { x: B.x + HALF + 12, y: 308, w: HALF, h: HEAD + ROW + 8, name: 'OPEN-ASKS', sub: 'waits for you' },
-};
-const rowAt = (p, i = 0) => ({ x: p.x + 14, y: p.y + HEAD + i * ROW, w: p.w - 28 });
-const KICK = { x: A.x, y: TOP, w: A.w, h: 264, first: 96, step: 31 };
-const lineAt = (i) => ({ x: KICK.x + 16, y: KICK.y + KICK.first + i * KICK.step, w: KICK.w - 32 });
+const TOP = 40, HEAD = 30, ROW = 29;
+const TASKS = { key: 'tasks', x: 20, y: TOP, w: 490, h: HEAD + 5 * ROW + 9, name: 'TASKS', sub: 'what gets built' };
+const side = (i, key, name, sub) => ({ key, x: 522, y: TOP + i * 64, w: 298, h: 56, name, sub, compact: true });
+const FACTS = side(0, 'facts', 'FACTS', 'dates and scope'), CLIENT = side(1, 'client', 'CLIENT', 'asks and decisions'), ASKS = side(2, 'asks', 'OPEN-ASKS', 'waits for you');
+const rowAt = (p, i = 0) => (p.compact ? { x: p.x + 12, y: p.y + 24, w: p.w - 24 } : { x: p.x + 12, y: p.y + HEAD + i * ROW, w: p.w - 24 });
+const WIN = { y: 236, w: 394, h: 186 }, winX = (i) => 20 + i * 406;
+const KICK = { x: 270, y: 244, w: 300, h: 172, first: 60, step: 22 };
+const lineAt = (i) => ({ x: KICK.x + 16, y: KICK.y + KICK.first + i * KICK.step - 26, w: KICK.w - 32 });
+const report = (id, sha) => `${id}-verify-${sha}.md · PASS`;
+const CLAIM = 'CLAIM site-pricing · branch pricing · IDs T-1 · files: pricing.css · until T-1 is verified';
 
-// ---- the story: what lands, and the row each line becomes. `at` = when its card starts to fly (s).
-const ITEMS = [
-  { line: 'New pricing page', at: 3.0, to: rowAt(P.tasks, 0), id: 'T-1', text: 'Pricing page', note: 'closes when prices match the brief',
-    status: [[0, OPEN], [6.9, BUILT], [7.9, VERIFYING], [8.4, VERIFIED]] },
-  { line: 'Migrate 240 blog posts', at: 3.3, to: rowAt(P.tasks, 1), id: 'T-2', text: 'Blog migration', note: 'closes when 240 posts open',
-    status: [[0, OPEN], [10.3, PARKED]] },
-  { line: 'Cookie banner, legal signs off', at: 3.6, to: rowAt(P.tasks, 2), id: 'T-3', text: 'Cookie banner', note: 'closes when the banner shows',
-    status: [[0, OPEN], [6.5, BUILT], [7.2, VERIFYING], [7.9, VERIFIED]] },
-  { line: 'Live by 1 March', at: 3.9, to: rowAt(P.facts), id: '', text: 'Launch date', right: '1 March' },
-  { line: 'Hosting budget?', at: 4.2, to: rowAt(P.client), id: 'C-1', text: 'Hosting budget?', status: [[0, OPEN]] },
+// ---- the rows. at: when the card starts to fly; from: where it starts; status: [seconds, word]; chip: the report
+const ROWS = [
+  { in: 'tasks', at: SORT + 1.0, from: lineAt(0), to: rowAt(TASKS, 0), id: 'T-1', text: 'Pricing page', note: 'closes when prices match',
+    status: [[0, 'OPEN'], [CHECK + 1.0, 'BUILT'], [CHECK + 2.2, 'VERIFYING'], [CHECK + 3.2 + FLY, 'VERIFIED']], chip: [CHECK + 3.2 + FLY, report('T-1', '4f2a9c1')] },
+  { in: 'tasks', at: SORT + 1.7, from: lineAt(1), to: rowAt(TASKS, 1), id: 'T-2', text: 'Blog migration', note: 'closes when 240 posts open',
+    status: [[0, 'OPEN'], [NIGHT + 1.0, 'VERIFIED']], chip: [NIGHT + 1.0, report('T-2', '9c0e7b2')] },
+  { in: 'tasks', at: SORT + 2.4, from: lineAt(2), to: rowAt(TASKS, 2), id: 'T-3', text: 'Cookie banner', note: 'closes when the banner shows',
+    status: [[0, 'OPEN'], [NIGHT + 1.6, 'VERIFIED']], chip: [NIGHT + 1.6, report('T-3', 'e81d3a6')] },
+  { in: 'facts', at: SORT + 3.1, from: lineAt(3), to: rowAt(FACTS), id: '', text: 'Launch date', right: '1 March' },
+  { in: 'client', at: SORT + 3.8, from: lineAt(4), to: rowAt(CLIENT), id: 'C-1', text: 'Hosting budget?', status: [[0, 'OPEN']] },
+  // two sessions mint at the same moment: the rows are simply there when the list is in view again
+  { in: 'tasks', at: WORK + 6.2, to: rowAt(TASKS, 3), id: 'T-4', text: 'Price table on phones', note: 'closes when it fits 390 px', status: [[0, 'OPEN']] },
+  { in: 'tasks', at: WORK + 6.2, to: rowAt(TASKS, 4), id: 'T-5', text: 'Banner in German', note: 'closes when both languages show',
+    status: [[0, 'OPEN'], [NIGHT + 2.2, 'PARKED']], renote: [NIGHT + 2.2, "waits for the client's copy"] },
+  { in: 'asks', at: DEPLOY + 1.6, from: { x: winX(0) + 14, y: WIN.y + 108, w: 270 }, to: rowAt(ASKS), id: 'A-1', text: 'Production deploy', status: [[0, 'OPEN']] },
 ];
-// rows that come later, from a task's row or a session's lane
-const LATER = [
-  { at: 8.1, from: rowAt(P.tasks, 2), to: rowAt(P.queue), id: 'Q-1', text: 'Legal: banner text', status: [[0, OPEN]] },
-  { at: 9.1, from: { x: A.x + 14, y: TOP + HEAD + 4, w: A.w - 28 }, to: rowAt(P.asks), id: 'A-1', text: 'Production deploy', status: [[0, OPEN]] },
+const SESSIONS = [
+  { name: 'site-pricing', id: 'T-1', text: 'Pricing page', until: CHECK + 1.0,
+    lines: [[WORK + 1.4, 'cmd', 'claim --session site-pricing --files "pricing.css" …'], [WORK + 2.2, 'claim', CLAIM], [WORK + 2.2, 'ok', 'OK claim 1 file(s)'],
+      [WORK + 5.6, 'cmd', 'mint T --title "Price table on phones" …'], [WORK + 6.2, 'ok', 'OK T-4'], [CHECK + 1.0, 'say', 'BUILT · commit 4f2a9c1'], [DEPLOY + 0.8, 'say', 'next: deploy to production']],
+    gone: [[WORK + 5.4, WORK + 1.4], [CHECK, WORK + 2.2], [CHECK, WORK + 5.6], [CHECK, WORK + 6.2], [DEPLOY + 1.6, DEPLOY + 0.8]] },
+  { name: 'site-banner', id: 'T-3', text: 'Cookie banner', until: NIGHT + 1.6,
+    lines: [[WORK + 3.0 + FLY, 'claim', CLAIM], [WORK + 4.6, 'say', 'leaves pricing.css, edits banner.css'],
+      [WORK + 5.6, 'cmd', 'mint T --title "Banner in German" …'], [WORK + 6.2, 'ok', 'OK T-5']], gone: [] },
 ];
-const FLY = 0.7;
-const CAPTIONS = [[0, 'A kickoff lands: a brief and a meeting transcript.'], [2.2, 'Every item goes to its own list.'],
-  [5.2, 'Each session works in its own worktree. A separate verifier checks.'], [8.7, 'A production deploy waits for you.'], [11.0, 'Next morning: one summary.']];
-const BADGE_AT = 9.1 + FLY, MORNING = 11.0;
 
-const card = { background: C.paper, borderRadius: 12, boxShadow: '0 1px 2px rgba(17,18,20,.08), 0 8px 24px rgba(17,18,20,.10)' };
-const Status = ({ value }) => <div style={{ marginLeft: 'auto', paddingLeft: 8, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', color: value === VERIFIED ? C.ok : C.m }}>{value}</div>;
+// how visible a thing is: full in the chapters that focus on it, dim otherwise
+function useFocus(t) {
+  const i = CH.findLastIndex((c) => t >= c.at), now = CH[i], before = CH[Math.max(0, i - 1)], p = ease(t, now.at, now.at + TURN);
+  const of = (key) => mix(before.focus.includes(key) ? 1 : 0.16, now.focus.includes(key) ? 1 : 0.16, p);
+  const cam = now.cam.map((v, n) => mix(before.cam[n], v, p));
+  return { i, now, of, cam };
+}
+
+const Chip = ({ children, color = C.m, bg = '#f1f2f4' }) => <span style={{ fontFamily: MONO, fontSize: 11, color, background: bg, borderRadius: 5, padding: '2px 6px', whiteSpace: 'nowrap' }}>{children}</span>;
+const claimBox = { fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.k, background: '#fdf0ee', border: '1px solid #f3c9c4', borderRadius: 6, padding: '4px 7px' };
 
 function RowBody({ r, t }) {
   const status = r.status && latest(t, r.status);
+  const chip = r.chip && t >= r.chip[0] ? r.chip[1] : null, renoted = r.renote && t >= r.renote[0];
   return (
-    <div style={{ height: ROW, display: 'flex', alignItems: 'center', fontSize: 14.5, color: C.k, whiteSpace: 'nowrap' }}>
-      {r.id && <div style={{ width: 36, flex: 'none', fontWeight: 700, color: C.m, fontSize: 13 }}>{r.id}</div>}
+    <div style={{ height: ROW, display: 'flex', alignItems: 'center', fontSize: 13.5, color: C.k, whiteSpace: 'nowrap' }}>
+      {r.id && <div style={{ width: 34, flex: 'none', fontWeight: 700, color: C.m, fontSize: 12.5 }}>{r.id}</div>}
       <div style={{ fontWeight: 500 }}>{r.text}</div>
-      {r.note && <div style={{ marginLeft: 12, fontSize: 12.5, color: C.m }}>{r.note}</div>}
+      {chip ? <div style={{ marginLeft: 10 }}><Chip color={C.ok} bg="#e7f4ec">{chip}</Chip></div>
+        : <div style={{ marginLeft: 10, fontSize: 12, color: renoted ? C.k : C.m }}>{renoted ? r.renote[1] : r.note}</div>}
       {r.right && <div style={{ marginLeft: 'auto', fontWeight: 600 }}>{r.right}</div>}
-      {status && <Status value={status} />}
+      {status && <Mark status={status} />}
     </div>
   );
 }
 
 // A row in its list once its card has landed; before that, the card on its way.
-function Row({ r, t, from }) {
-  const p = ease(t, r.at, r.at + FLY);
+function Row({ r, t, dim }) {
   if (t < r.at) return null;
-  const landed = p >= 1;
-  const x = mix(from.x, r.to.x, p), y = mix(from.y - 4, r.to.y, p), w = mix(from.w, r.to.w, p);
+  const p = r.from ? ease(t, r.at, r.at + FLY) : 1, landed = p >= 1, from = r.from || r.to;
   return (
-    <div style={{ position: 'absolute', left: x, top: y, width: w, boxSizing: 'border-box', borderRadius: 8, padding: landed ? 0 : '0 10px', margin: landed ? 0 : '0 -10px',
-      background: landed ? 'transparent' : C.paper, boxShadow: landed ? 'none' : '0 6px 18px rgba(17,18,20,.18)', overflow: 'hidden' }}>
+    <div style={{ position: 'absolute', left: mix(from.x, r.to.x, p), top: mix(from.y, r.to.y, p), width: mix(from.w, r.to.w, p), boxSizing: 'border-box', borderRadius: 8, opacity: landed ? dim : 1,
+      padding: landed ? 0 : '0 10px', margin: landed ? 0 : '0 -10px', background: landed ? 'transparent' : C.paper, boxShadow: landed ? 'none' : '0 6px 18px rgba(17,18,20,.18)', overflow: 'hidden' }}>
       <RowBody r={r} t={t} />
     </div>
   );
 }
 
-function Panel({ p, show, children, style }) {
+// The panel's paper keeps its place when dimmed; only what is written on it fades.
+function Panel({ p, dim }) {
   return (
-    <div style={{ position: 'absolute', left: p.x, top: p.y + (1 - show) * 10, width: p.w, height: p.h, opacity: show, ...card, ...style }}>
-      <div style={{ height: HEAD, display: 'flex', alignItems: 'center', padding: '0 14px', gap: 8 }}>
-        <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.8, color: C.k }}>{p.name}</div>
-        <div style={{ fontSize: 12, color: C.m }}>{p.sub}</div>
+    <div style={{ position: 'absolute', left: p.x, top: p.y, width: p.w, height: p.h, ...card, background: mix(0xee, 0xff, (dim - 0.16) / 0.84) > 254 ? C.paper : '#eff0f3', boxShadow: dim > 0.9 ? card.boxShadow : 'none' }}>
+      <div style={{ height: p.compact ? 26 : HEAD, display: 'flex', alignItems: 'center', padding: '0 12px', gap: 8, opacity: dim }}>
+        <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: 0.8, color: C.k }}>{p.name}</div>
+        <div style={{ fontSize: 11.5, color: C.m }}>{p.sub}</div>
       </div>
-      {children}
     </div>
   );
 }
 
+const TitleBar = ({ title, sub }) => (
+  <div style={{ height: 26, display: 'flex', alignItems: 'center', padding: '0 10px', gap: 5, borderBottom: `1px solid ${C.line}` }}>
+    {[0, 1, 2].map((i) => <div key={i} style={{ width: 8, height: 8, borderRadius: 4, background: C.l }} />)}
+    <div style={{ marginLeft: 6, fontSize: 12, fontWeight: 700, color: C.k }}>{title}</div>
+    {sub && <div style={{ marginLeft: 'auto', fontSize: 11.5, color: C.m }}>{sub}</div>}
+  </div>
+);
+
 function Kickoff({ t }) {
-  const p = ease(t, 2.2, 2.9), scale = mix(1.35, 1, p);
-  const x = mix((WIDTH - KICK.w * 1.35) / 2, KICK.x, p), y = mix(42, KICK.y, p);
+  const show = 1 - ease(t, WORK - 0.7, WORK - 0.2);
+  if (show <= 0) return null;
   return (
-    <div style={{ position: 'absolute', left: x, top: y, width: KICK.w, height: KICK.h, transform: `scale(${scale})`, transformOrigin: '0 0', opacity: 1 - ease(t, 4.9, 5.3), ...card }}>
-      <div style={{ height: 30, display: 'flex', alignItems: 'center', padding: '0 12px', gap: 6, borderBottom: `1px solid ${C.line}` }}>
-        {[0, 1, 2].map((i) => <div key={i} style={{ width: 9, height: 9, borderRadius: 5, background: C.l }} />)}
-        <div style={{ marginLeft: 8, fontSize: 12, fontWeight: 600, color: C.m }}>Website relaunch</div>
-      </div>
-      <div style={{ padding: '12px 16px 0' }}>
-        <div style={{ fontSize: 17, fontWeight: 700, color: C.k }}>Kickoff</div>
-        <div style={{ fontSize: 12, color: C.m, marginTop: 2 }}>brief + meeting transcript</div>
-      </div>
-      {ITEMS.map((it, i) => (
-        <div key={i} style={{ position: 'absolute', left: 16, top: KICK.first + i * KICK.step, height: KICK.step, display: 'flex', alignItems: 'center', fontSize: 13.5, color: C.k,
-          opacity: ease(t, 0.3 + i * 0.18, 0.6 + i * 0.18) * (t >= it.at ? 0.22 : 1) }}>{it.line}</div>
+    <div style={{ position: 'absolute', left: KICK.x, top: KICK.y, width: KICK.w, height: KICK.h, opacity: show, ...card }}>
+      <TitleBar title="Kickoff" sub="brief + meeting transcript" />
+      {['New pricing page', 'Migrate 240 blog posts', 'Cookie banner', 'Live by 1 March', 'Hosting budget?'].map((line, i) => (
+        <div key={i} style={{ position: 'absolute', left: 16, top: KICK.first + i * KICK.step - 22, height: KICK.step, display: 'flex', alignItems: 'center', fontSize: 14, color: C.k, opacity: t >= ROWS[i].at ? 0.2 : 1 }}>{line}</div>
       ))}
     </div>
   );
 }
 
-function Sessions({ t }) {
-  const show = ease(t, 5.3, 5.8);
-  const p = { x: A.x, y: TOP, w: A.w, h: HEAD + 3 * 46 + 60, name: 'SESSIONS', sub: 'one worktree each' };
-  const checking = t >= 7.2 && t < 8.6;
+function Session({ s, i, t, dim }) {
+  const show = ease(t, WORK + 0.2, WORK + 0.8);
+  if (show <= 0) return null;
+  const lines = s.lines.filter(([at]) => t >= at && !s.gone.some(([when, which]) => which === at && t >= when));
   return (
-    <Panel p={p} show={show}>
-      {ITEMS.slice(0, 3).map((it, i) => {
-        const working = !/VERIFIED|PARKED/.test(latest(t, it.status));
-        return (
-          <div key={i} style={{ height: 46, display: 'flex', alignItems: 'center', padding: '0 14px', gap: 10, opacity: ease(t, 5.5 + i * 0.15, 5.9 + i * 0.15) }}>
-            <Dial size={28} angle={working ? Math.floor(t * 3 + i * 7) * 12 : 0} />
-            <div style={{ fontSize: 13, fontWeight: 700, color: C.m, width: 26 }}>{it.id}</div>
-            <div style={{ fontSize: 14.5, fontWeight: 500, color: C.k }}>{it.text}</div>
-          </div>
-        );
-      })}
-      <div style={{ margin: '6px 14px 0', paddingTop: 10, borderTop: `1px solid ${C.line}`, display: 'flex', alignItems: 'center', gap: 10, opacity: ease(t, 7.0, 7.3) }}>
-        <div style={{ width: 28, height: 28, borderRadius: 14, boxSizing: 'border-box', border: `2px solid ${checking ? C.ok : C.l}`, color: checking ? C.ok : C.l, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15, fontWeight: 700 }}>✓</div>
-        <div style={{ fontSize: 14.5, fontWeight: 500, color: C.k }}>Verifier</div>
-        <div style={{ fontSize: 12.5, color: C.m }}>{checking ? (t < 7.9 ? 'checks T-3' : 'checks T-1') : 'a separate agent'}</div>
+    <div style={{ position: 'absolute', left: winX(i), top: WIN.y + (1 - show) * 10, width: WIN.w, height: WIN.h, opacity: show, ...card, background: dim > 0.9 ? C.paper : '#eff0f3', boxShadow: dim > 0.9 ? card.boxShadow : 'none' }}>
+      <div style={{ opacity: dim }}>
+        <TitleBar title={s.name} sub="own worktree" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px 5px' }}>
+          <Dial size={24} angle={t < s.until ? Math.floor(t * 2 + i * 7) * 12 : 0} />
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: C.m }}>{s.id}</div>
+          <div style={{ fontSize: 13.5, fontWeight: 500, color: C.k }}>{s.text}</div>
+        </div>
+        <div style={{ padding: '0 14px', display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' }}>
+          {lines.map(([at, kind, text]) => (
+            kind === 'claim' ? <div key={at + kind} style={claimBox}>{text}</div>
+              : kind === 'say' ? <div key={at + kind} style={{ fontSize: 12.5, color: C.k }}>{text}</div>
+                : <Chip key={at + kind} color={kind === 'ok' ? C.ok : C.m} bg={kind === 'ok' ? '#e7f4ec' : '#f1f2f4'}>{text}</Chip>
+          ))}
+        </div>
       </div>
-    </Panel>
-  );
-}
-
-function MenuBar({ t }) {
-  const badge = t >= BADGE_AT, pop = 1 + 0.35 * (1 - ease(t, BADGE_AT, BADGE_AT + 0.4)) * (badge ? 1 : 0);
-  return (
-    <div style={{ position: 'absolute', left: 0, top: 0, width: WIDTH, height: 28, background: 'rgba(255,255,255,.72)', borderBottom: '1px solid rgba(17,18,20,.08)', display: 'flex', alignItems: 'center', padding: '0 16px', boxSizing: 'border-box', fontSize: 13, color: C.k, gap: 18 }}>
-      <div style={{ fontWeight: 700 }}>Website relaunch</div>
-      {['File', 'Edit', 'View', 'Window'].map((m) => <div key={m}>{m}</div>)}
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 6, background: badge ? 'rgba(17,18,20,.10)' : 'transparent', transform: `scale(${pop})` }}>
-        <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" fill="none" stroke={C.k} strokeWidth="1.5" /><path d="M8 4.4V8l2.6 1.6" fill="none" stroke={C.k} strokeWidth="1.5" strokeLinecap="round" /></svg>
-        {badge && <div style={{ fontWeight: 700 }}>1</div>}
-      </div>
-      <div>{t < MORNING ? 'Tue 12 Jan  17:40' : 'Wed 13 Jan  08:05'}</div>
     </div>
   );
 }
 
-function Morning({ t }) {
-  const p = ease(t, MORNING, MORNING + 0.6);
-  if (p <= 0) return null;
-  const line = (label, color, items) => (
-    <div style={{ display: 'flex', alignItems: 'baseline', padding: '9px 0', borderTop: `1px solid ${C.line}` }}>
-      <div style={{ width: 150, flex: 'none', fontSize: 15, fontWeight: 700, color }}>{label}</div>
-      <div style={{ fontSize: 15, color: C.k, lineHeight: '24px' }}>{items.map((x) => <div key={x}>{x}</div>)}</div>
-    </div>
-  );
+// the CLAIM line on its way from the first session to the second
+function ClaimFlight({ t }) {
+  const from = WORK + 3.0, p = ease(t, from, from + FLY);
+  if (t < from || p >= 1) return null;
+  return <div style={{ position: 'absolute', left: mix(winX(0) + 14, winX(1) + 14, p), top: mix(WIN.y + 84, WIN.y + 62, p), width: WIN.w - 28, boxSizing: 'border-box', ...claimBox, boxShadow: '0 6px 18px rgba(17,18,20,.18)' }}>{CLAIM}</div>;
+}
+
+// the verifier, and its report on the way to the task's row
+function Verifier({ t }) {
+  const show = ease(t, CHECK + 1.6, CHECK + 2.0) * (1 - ease(t, DEPLOY - 0.2, DEPLOY + 0.3));
+  if (show <= 0) return null;
+  const go = CHECK + 3.2, p = ease(t, go, go + FLY), to = rowAt(TASKS, 0);
   return (
     <>
-      <div style={{ position: 'absolute', left: 0, top: 28, width: WIDTH, height: HEIGHT - 28, background: C.desk, opacity: 0.8 * p }} />
-      <div style={{ position: 'absolute', left: 190, top: 64 + (1 - p) * 14, width: 460, opacity: p, padding: '18px 24px 10px', boxSizing: 'border-box', ...card }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12 }}>
-          <Dial size={34} />
-          <div style={{ fontSize: 20, fontWeight: 700, color: C.k }}>Next morning</div>
-        </div>
-        {line('✅ Verified', C.ok, ['T-1 Pricing page', 'T-3 Cookie banner'])}
-        {line('Waits for you', C.r, ['A-1 Production deploy', 'Q-1 Legal: banner text'])}
-        {line('⏸️ Parked', C.m, ['T-2 Blog migration'])}
+      <div style={{ position: 'absolute', left: winX(0) + 14, top: WIN.y + 100 + (1 - show) * 8, opacity: show, display: 'flex', alignItems: 'center', gap: 9, padding: '8px 14px 8px 10px', ...card, boxShadow: '0 8px 26px rgba(17,18,20,.22)' }}>
+        <div style={{ width: 24, height: 24, borderRadius: 12, boxSizing: 'border-box', border: `2px solid ${C.ok}`, color: C.ok, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700 }}>✓</div>
+        <div style={{ fontSize: 13.5, fontWeight: 700, color: C.k }}>Verifier</div>
+        <div style={{ fontSize: 12, color: C.m }}>a fresh agent, never the builder</div>
       </div>
+      {t >= go && p < 1 && (
+        <div style={{ position: 'absolute', left: mix(winX(0) + 50, to.x + 126, p), top: mix(WIN.y + 76, to.y + 6, p), boxShadow: '0 6px 18px rgba(17,18,20,.18)', borderRadius: 5 }}><Chip color={C.ok} bg="#e7f4ec">{report('T-1', '4f2a9c1')}</Chip></div>
+      )}
     </>
   );
 }
 
 export function Demo() {
-  const t = useT();
-  const panels = ease(t, 2.4, 3.0);
-  const caption = latest(t, CAPTIONS), since = t - [...CAPTIONS].reverse().find(([at]) => t >= at)[0];
+  const frame = useCurrentFrame();
+  const t = frame / FPS;
+  const { i, now, of, cam } = useFocus(t);
+  const night = t >= NIGHT + 0.8 && t < MORNING ? 1 : 0; // no fade: a fade repaints every pixel in every frame of the GIF
+  const [zoom, cx, cy] = cam;
   return (
     <AbsoluteFill style={{ background: C.desk, fontFamily: SANS }}>
-      {Object.values(P).map((p) => <Panel key={p.name} p={p} show={panels} />)}
-      <Sessions t={t} />
-      <Kickoff t={t} />
-      {ITEMS.map((it, i) => <Row key={it.line} r={it} t={t} from={lineAt(i)} />)}
-      {LATER.map((r) => <Row key={r.id} r={r} t={t} from={r.from} />)}
-      <Morning t={t} />
-      <div style={{ position: 'absolute', left: 0, top: 428, width: WIDTH, textAlign: 'center', fontSize: 23, fontWeight: 700, color: C.k, letterSpacing: -0.2, opacity: Math.min(1, since / 0.3) }}>{caption}</div>
-      <MenuBar t={t} />
+      <div style={{ position: 'absolute', left: 0, top: 0, width: WIDTH, height: HEIGHT, transformOrigin: '0 0', transform: `translate(${420 - cx * zoom}px, ${232 - cy * zoom}px) scale(${zoom})` }}>
+        {[TASKS, FACTS, CLIENT, ASKS].map((p) => <Panel key={p.key} p={p} dim={of(p.key)} />)}
+        {SESSIONS.map((s, n) => <Session key={s.name} s={s} i={n} t={t} dim={of(`s${n}`)} />)}
+        <Kickoff t={t} />
+        {ROWS.map((r) => <Row key={r.id || r.text} r={r} t={t} dim={of(r.in)} />)}
+        <ClaimFlight t={t} />
+        <Verifier t={t} />
+      </div>
+      <div style={{ position: 'absolute', left: 0, top: 28, width: WIDTH, height: HEIGHT - 28, background: '#1b2233', opacity: 0.22 * night }} />
+      <Morning t={t} at={MORNING + 0.2} until={REST} />
+      <div style={{ position: 'absolute', left: 0, top: 436, width: WIDTH, height: HEIGHT - 436, background: night ? '#b9bcc4' : C.desk }} />
+      {now.title && (
+        <div style={{ position: 'absolute', left: 0, top: 450, width: WIDTH, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 12, opacity: i === 0 ? 1 : ease(t, now.at, now.at + 0.4) }}>
+          <div style={{ width: 30, height: 30, borderRadius: 15, background: C.k, color: C.paper, fontSize: 16, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{i + 1}</div>
+          <div style={{ fontSize: 23, fontWeight: 700, color: C.k, letterSpacing: -0.2 }}>{now.title}</div>
+        </div>
+      )}
+      <MenuBar t={t} badgeAt={BADGE_AT} night={NIGHT + 0.8} morning={MORNING} />
     </AbsoluteFill>
   );
 }
