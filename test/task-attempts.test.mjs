@@ -83,7 +83,7 @@ test('start by table: every situation, by day and overnight', () => {
       const p = project([status]), a = p.wt('t1-a'), b = p.wt('t1-b'), other = attempt({ worktree: a, branch: 't1-a', commonDir: common(p), base: p.base, night: night ? 1 : null });
       if (night) p.night({ stopIn: name === 'after the stop time' ? -60 : 8 * 3600 });
       const st = record('T-1', name.includes('another') ? [{ ...other, night: night ? p.night() : null }] : name.includes('mine') ? [{ ...other, worktree: b, branch: 't1-b' }]
-        : name.includes('replaced') ? [{ ...other, worktree: b, end: 'superseded', left: { at: iso(Date.now()), head: p.base, own: [], why: 'quiet 31 min' } }, { ...other, n: 2, takeover: true }] : []);
+        : name.includes('replaced') ? [{ ...other, worktree: b, branch: 't1-b', end: 'superseded', left: { at: iso(Date.now()), head: p.base, own: [], why: 'quiet 31 min' } }, { ...other, n: 2, takeover: true }] : []);
       if (name === 'parked') st.needsUser = { why: 'builders-stopped', since: iso(Date.now()), question: 'Two builders stopped halfway. Reopen, or split the task?' };
       craft(p, st);
       const outside = path.join(p.dir, 'elsewhere'); fs.mkdirSync(outside);
@@ -168,26 +168,30 @@ test('the takeover by table: machine × started by night, by day, by day and lis
 // A `status` or `append` on a task with an open attempt held by worktree A. Columns: by day, by day with --reason,
 // overnight. Expected: "<exit>[:<reason>]".
 const WHO = ['the holder', 'another worktree', 'the main checkout', 'a replaced worktree'];
+const NOHAND = '1:no-hand-in 1:no-hand-in 1:no-hand-in';
 const HOLDER = {
   //                    the holder    another worktree                    the main checkout                   a replaced worktree
   'OPEN→BUILT':       ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
   'BUILT→BUILT':      ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
   'PARKED→BUILT':     ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'], // parked by hand: the holder rule still decides
+  'VERIFYING→BUILT':  ['0 0 0',      '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'], // no way round the holder through 🔎
+  'LIVE-UNVERIFIED→BUILT': ['0 0 0', '1:not-holder 0 3:not-holder',      '1:not-holder 0 3:not-holder',      '3:replaced 3:replaced 3:replaced'],
   'BUILT→OPEN':       ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
-  'OPEN→VERIFYING':   ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
+  'OPEN→VERIFYING':   [NOHAND,       NOHAND,                             NOHAND,                             '3:replaced 3:replaced 3:replaced'], // nothing was handed in: nothing to verify
+  'OPEN→LIVE-UNVERIFIED': [NOHAND,   NOHAND,                             NOHAND,                             '3:replaced 3:replaced 3:replaced'],
   'BUILT→VERIFYING':  ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'OPEN→PARKED':      ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
   'append':           ['0 0 0',      '0 0 0',                            '0 0 0',                            '3:replaced 3:replaced 3:replaced'],
 };
 test('who may write, by table: move × who × by day, with --reason, overnight', () => {
   const cells = Object.keys(HOLDER).flatMap((move) => WHO.flatMap((who, w) => ['day', 'reason', 'night'].map((when) => ({ move, who, w, when, id: '' }))));
-  const p = project(cells.map((c) => (c.move.startsWith('BUILT') ? '🔧 BUILT sha abc1234' : c.move.startsWith('PARKED') ? '⏸ PARKED waits for the client' : '⬜ OPEN')));
+  const p = project(cells.map((c) => ({ BUILT: '🔧 BUILT sha abc1234', PARKED: '⏸ PARKED waits for the client', VERIFYING: '🔎 VERIFYING', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED the user said ship' })[c.move.split('→')[0]] || '⬜ OPEN'));
   const a = p.wt('t-a'), b = p.wt('t-b'), old = p.wt('t-old'), head = p.commit(a, 'app.txt', 'built\n');
-  const TEXT = { BUILT: '🔧 BUILT handed in', OPEN: '⬜ OPEN sent back', VERIFYING: '🔎 VERIFYING', PARKED: '⏸ PARKED waits for the client' };
+  const TEXT = { BUILT: '🔧 BUILT handed in', OPEN: '⬜ OPEN sent back', VERIFYING: '🔎 VERIFYING', PARKED: '⏸ PARKED waits for the client', 'LIVE-UNVERIFIED': '🚀 LIVE-UNVERIFIED the user said ship' };
   const got = {};
   for (const [i, c] of cells.entries()) {
     c.id = `T-${i + 1}`;
-    const handedIn = c.move.startsWith('BUILT');
+    const handedIn = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].includes(c.move.split('→')[0]);
     craft(p, record(c.id, [attempt({ worktree: old, branch: 't-old', commonDir: common(p), base: p.base, end: 'superseded', left: { at: iso(Date.now()), head: p.base, own: [], why: 'quiet 31 min' } }),
       attempt({ n: 2, takeover: true, worktree: a, branch: 't-a', commonDir: common(p), base: p.base, sha: handedIn ? p.base : null })]));
     const before = [p.row(c.id), fs.readFileSync(p.file(c.id), 'utf8')];
@@ -213,6 +217,10 @@ test('with no attempt open: OPEN → BUILT is refused with the start command, by
   assert.equal(p.rec('T-2').legacy, true, 'the upgrade pass marked the row that was already BUILT');
   assert.equal(reg(p.root, ['status', 'T-2', '🔧 BUILT a note'], { night: true }).code, 0);
   assert.equal(reg(a, ['status', 'T-2', '🔎 VERIFYING']).code, 0);
+  // nor is there a way round `start` through 🔎 or 🚀: a task nobody handed in takes neither, and its record stays empty
+  for (const s of ['🔎 VERIFYING', '🚀 LIVE-UNVERIFIED shipped anyway']) for (const opts of [{}, { night: true }]) assert.equal(reg(a, ['status', 'T-1', s], opts).tag, '1 no-hand-in');
+  assert.deepEqual([p.rec('T-1').attempts, p.row('T-1').endsWith('| ⬜ OPEN |')], [[], true]);
+  assert.equal(reg(p.root, ['status', 'T-2', '🔧 BUILT back from the verifier'], { night: true }).code, 0, 'a legacy row goes 🔎 → 🔧 as before');
   // a task parked by hand is no way round it: PARKED → BUILT with no attempt is refused too, and names the way back
   assert.equal(reg(p.root, ['status', 'T-4', '⏸ PARKED waits for the client']).code, 0); assert.equal(p.rec('T-4').needsUser, null);
   for (const [from, opts, extra] of [[a, {}, []], [p.root, {}, ['--reason', 'no time for start']], [a, { night: true }, []]]) {
@@ -312,6 +320,38 @@ test('a takeover needs a fresh worktree: one that holds the old attempt\'s commi
   assert.equal(reg(onTop, ['start', 'T-1', '--reason', 'continue from its work']).tag, '1 not-fresh', 'by day too');
   assert.equal(reg(same, ['start', 'T-2'], { night: true }).code, 0, 'the old builder made no commit: every worktree holds its base, and that is fine');
   assert.deepEqual(p.rec('T-2').attempts[0].left.own, []);
+});
+
+test('a worktree path that is used again is not fenced: the fence holds only while the folder still holds the replaced attempt (its branch, or its commits)', () => {
+  const p = project(['⬜ OPEN', '⬜ OPEN']), a = p.wt('t-a'), b = p.wt('t-b');
+  for (const id of ['T-1', 'T-2']) { assert.equal(reg(a, ['start', id]).code, 0); }
+  p.commit(a, 'app.txt', 'half\n');
+  for (const id of ['T-1', 'T-2']) assert.equal(reg(b, ['start', id, '--reason', 'the first builder is gone']).code, 0);
+  p.commit(b, 'b.txt', 'done\n');
+  assert.equal(reg(b, ['status', 'T-1', '🔧 BUILT']).code, 0); assert.equal(reg(p.root, ['status', 'T-1', '⬜ OPEN the check failed']).code, 0);
+  assert.equal(reg(a, ['start', 'T-1']).tag, '3 replaced', 'the replaced worktree itself stays fenced');
+  // the old builder changes its branch's name: its folder still holds the replaced attempt's commits
+  sh(a, 'git', ['checkout', '-q', '-b', 't-a-renamed']);
+  assert.equal(reg(a, ['append', 'T-2', '--text', 'still here']).tag, '3 replaced');
+  // the user removes that worktree and its branches, and a new worktree is made at the same path
+  p.g('worktree', 'remove', '--force', a); p.g('branch', '-D', 't-a', 't-a-renamed');
+  p.g('worktree', 'add', '-q', '-b', 't-a2', a, 'HEAD');
+  for (const opts of [{}, { night: true }]) assert.equal(reg(a, ['append', 'T-2', '--text', 'a new builder here'], opts).code, 0, 'the new worktree is nobody\'s old attempt');
+  const again = reg(a, ['start', 'T-1']);
+  assert.equal(again.code, 0, again.out); assert.equal(p.rec('T-1').attempts.at(-1).branch, 't-a2');
+});
+
+test('overnight, work that was merged before it was handed in is the user\'s to settle: start answers exit 3 with a reason, not "not fresh" for ever', () => {
+  const p = project(), a = p.wt('t-a');
+  p.night();
+  assert.equal(reg(a, ['start', 'T-1'], { night: true }).code, 0);
+  p.commit(a, 'app.txt', 'done\n'); p.g('merge', '-q', '--ff-only', 't-a'); p.g('worktree', 'remove', '--force', a);
+  const b = p.wt('t-b'), before = fs.readFileSync(p.file('T-1'), 'utf8');
+  assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT'], { night: true }).tag, '3 holder-gone');
+  const r = reg(b, ['start', 'T-1'], { night: true });
+  assert.equal(r.tag, '3 merged', r.out); assert.match(r.j.error.message, /already in the main branch/);
+  assert.deepEqual([fs.readFileSync(p.file('T-1'), 'utf8'), p.row('T-1').endsWith('| ⬜ OPEN |')], [before, true], 'nothing is changed, and the task is not parked');
+  assert.equal(reg(p.root, ['status', 'T-1', '🔧 BUILT', '--reason', 'merged before the hand-in']).code, 0, 'by day the user hands it in from the main checkout');
 });
 
 test('the per-night cap: a second stopped builder parks the task with the question; a relaunch in the same night gets no new retry; limits come from clockwork.json', () => {

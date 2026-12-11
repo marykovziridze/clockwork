@@ -25,6 +25,7 @@ import { isTaskFile } from './status.mjs';
 //   attempt.end     null while it is open; 'superseded' (another builder took over), 'stopped' (the task was parked
 //                   with it), 'returned' (handed in, then the row went back to OPEN), 'reopened'.
 //   attempt.left    for a replaced attempt: { at, head, own, why }. own = the commits it made itself.
+//   attempt.fenceOff  set by the user's `reopen`: the write fence of this replaced or stopped attempt is lifted.
 //   needsUser       { why, since, question }: the task is parked and only the user's `reopen` (by day) clears it.
 //   pending         { from, to }: the row text a two-file change was about to write (see commitTask).
 //   checks, floor, pass: counted from the step that adds `verdict`; written empty here so the file's shape is final.
@@ -117,12 +118,24 @@ function machineId(ctx, create = true) {
   if (offloadState(file) === 'offloaded') trouble('state-offloaded', `${path.relative(ctx.root, file)} is ${offloadedWords()}. ${offloadNote(file)}`);
   const read = () => { try { const t = fs.readFileSync(file, 'utf8').trim(); return MACHINE_RE.test(t) ? t : ''; } catch { return ''; } };
   let id = read();
-  for (let i = 0; !id && create && i < 2; i++) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    // the first writer wins; a file that holds no id is written anew
-    try { fs.writeFileSync(file, `m-${crypto.randomBytes(8).toString('hex')}\n`, { flag: i ? 'w' : 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    id = read();
-  }
+  if (id || !create) return (ctx.machine = id);
+  for (let i = 0; !id && exists(file) && i < 5; i++) { sleep(40); id = read(); } // a file with no id in it: give its writer a moment
+  if (id) return (ctx.machine = id);
+  // No id. A new one is written only while no record carries one: with records, a new id would make every builder a
+  // stranger to its own task and lift every fence, so the command stops for the user instead (by day and overnight).
+  const known = new Set();
+  for (const key of taskKeys(ctx)) { try { if (offloadState(taskFile(ctx, key)) === 'local') for (const x of JSON.parse(fs.readFileSync(taskFile(ctx, key), 'utf8')).attempts) if (MACHINE_RE.test(x.host || '')) known.add(x.host); } catch { /* a record that cannot be read names no id */ } }
+  if (known.size) stop('machine-id', `${path.relative(ctx.root, file)} ${exists(file) ? 'holds no machine id (it is empty or damaged)' : 'is missing'}, and the task records here carry ${[...known].join(', ')}. No new id is written: every builder would lose its own task. Put the id back by hand: the file holds one line, ${[...known][0]}${known.size > 1 ? ' (the id of this copy; another machine\'s attempts carry the other)' : ''}`, 3);
+  // The file appears with its id in it (a temp file, hard-linked into place), so no reader ever finds it half written;
+  // the first writer wins and everyone reads the winner's id.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`, text = `m-${crypto.randomBytes(8).toString('hex')}\n`;
+  try {
+    fs.writeFileSync(tmp, text);
+    if (exists(file)) fs.renameSync(tmp, file); // it held no id, and no record carries one
+    else try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== 'EEXIST') { try { fs.writeFileSync(file, text, { flag: 'wx' }); } catch (e2) { if (e2.code !== 'EEXIST') throw e2; } } } // a disk without hard links
+  } finally { try { fs.unlinkSync(tmp); } catch { /* renamed, or never made */ } }
+  for (let i = 0; !(id = read()) && i < 5; i++) sleep(40);
   return (ctx.machine = id);
 }
 // Is the attempt this machine's? Its id is ours; or it holds a host name (a record written before the id existed)
@@ -189,16 +202,21 @@ export function openTask(ctx, a, live, row, { fence = true, minted = false } = {
   // The write fence: once an attempt is replaced, or the task was parked with it, its worktree can no longer write the
   // task, by day or overnight, however late the old builder wakes. The main checkout is never fenced: the
   // orchestrating session works there.
-  const over = fence && here && !here.main && !samePlace(ctx, here, openAttempt(st)) && st.attempts.find((x) => ['superseded', 'stopped'].includes(x.end) && samePlace(ctx, here, x));
+  // A folder is fenced only while it still holds that attempt: it is on the attempt's branch, or its HEAD holds the
+  // attempt's own commits. A new worktree made later at the same path is nobody's old attempt. The user's `reopen`
+  // lifts the fences of the attempts ended until then (fenceOff).
+  const holds = (x) => !x.fenceOff && (here.branch === x.branch || (x.left?.own?.length > 0 && !!here.head && isAncestor(ctx.root, x.left.head, here.head)));
+  const over = fence && here && !here.main && !samePlace(ctx, here, openAttempt(st)) && st.attempts.find((x) => ['superseded', 'stopped'].includes(x.end) && samePlace(ctx, here, x) && holds(x));
   if (over) stop('replaced', `${row.key}: your attempt was ${over.end === 'stopped' ? 'stopped (the task is parked for the user)' : 'replaced by a new builder'}; stop and report. Nothing from this worktree is written to the task any more (its branch is left for the user)`, 3);
   return { st, here, row };
 }
 // Two files, one change: the record is written first, with `pending` (the row text it is about to write), then the
 // row, then `pending` is cleared. A crash in between is finished by the next command on that ID (openTask).
-// CLOCKWORK_REGISTRY_FAULT (the kit's tests only): task-after-state / task-after-row stop the change at that point.
+// CLOCKWORK_REGISTRY_FAULT (the kit's tests only): task-after-state / task-after-row stop the change at that point; task-row-conflict(-once) refuses the row write.
 // `pending` is for a crash only. When the row write is refused in this process (the registry changed under it, the
 // disk said no), nothing was written to the row, so the record is put back as it was before the error goes on: a
 // hand-in the caller was told failed must not go live with the next command.
+let conflictedOnce = 0; // task-row-conflict-once: the row write is refused the first time only, so the lock's second try goes through
 export function commitTask(ctx, st, live, row, newLine) {
   const fault = process.env.CLOCKWORK_REGISTRY_FAULT || '', cell = statusOf(row.text);
   let before = null; try { before = fs.readFileSync(taskFile(ctx, st.id), 'utf8'); } catch { /* no record yet */ }
@@ -206,7 +224,7 @@ export function commitTask(ctx, st, live, row, newLine) {
   writeTask(ctx, st);
   if (fault === 'task-after-state') throw new Error(`injected fault after the record of ${st.id} was written, before its row`);
   try {
-    if (fault === 'task-row-conflict') throw new Conflict(`injected: ${live.name} changed on disk since it was read`);
+    if (fault === 'task-row-conflict' || (fault === 'task-row-conflict-once' && !conflictedOnce++)) throw new Conflict(`injected: ${live.name} changed on disk since it was read`);
     putRow(live, row, newLine);
   } catch (e) {
     if (e instanceof Refusal || e instanceof Conflict || ['EPERM', 'EACCES', 'EROFS', 'ENOSPC', 'EBUSY'].includes(e?.code)) { if (before === null) fs.rmSync(taskFile(ctx, st.id), { force: true }); else writeRecord(ctx, st.id, before); }
@@ -242,7 +260,7 @@ export function prepTask(ctx, key, file, to = '') {
 }
 
 // Who may write (a `status` on a task row, after the move table has allowed it; `append` is anyone's):
-//   to BUILT from OPEN, BUILT or PARKED (parked by hand: no needsUser)
+//   to BUILT from OPEN, BUILT, PARKED (parked by hand: no needsUser), VERIFYING or LIVE-UNVERIFIED
 //                                 the holder's worktree: the place equal to the open attempt's worktree, common dir and
 //                                 machine. Anyone else: by day with --reason (it is in the row), overnight exit 3.
 //                                 The tool then records the commit itself: HEAD of the holder's worktree.
@@ -252,6 +270,8 @@ export function prepTask(ctx, key, file, to = '') {
 //                                 builder runs `start` and gets a new attempt, not a takeover.
 //   every other move              anyone's, by the move table.
 // A task with no open attempt (a legacy row, or one whose attempt has ended) takes a BUILT note from anyone.
+//   OPEN → VERIFYING or LIVE-UNVERIFIED  only after a hand-in (the open attempt has a commit on record): else exit 1,
+//                                 no-hand-in. Otherwise 🔎 would be a way to BUILT round `start` and the holder.
 //   the holder's worktree is gone  by day with --reason: the HEAD of the checkout the command runs in is recorded as
 //                                 the hand-in, with the reason (the branch was merged and its worktree removed).
 //   the task is parked (needsUser) every status is refused, exit 3, by day and overnight; only a move to ✖ VOID goes
@@ -261,11 +281,15 @@ export function prepTask(ctx, key, file, to = '') {
 export function holderRule(ctx, a, t, id, from, to) {
   const st = t.st, open = openAttempt(st);
   if (st.needsUser && (to !== 'VOID' || isNightRun())) { ctx.next = null; stop('parked', `${id} is parked and waits for the user: ${st.needsUser.question} ${to === 'VOID' ? 'Voiding it is the user\'s answer to give, by day: overnight it is left as it is. Take the next item' : `Its status is not changed until then. By day: registry.mjs reopen ${id} --reason "<what the user said>" (or status ${id} "✖ VOID <why>")`}`, 3); }
-  if (to === 'BUILT' && ['OPEN', 'BUILT', 'PARKED'].includes(from)) {
+  if (from === 'OPEN' && ['VERIFYING', 'LIVE-UNVERIFIED'].includes(to) && !st.legacy && !open?.sha) {
+    ctx.next = open ? `from ${whereOf(ctx, open).split(',')[0]}, after its last commit: registry.mjs status ${id} "🔧 BUILT"` : `registry.mjs start ${id}   (from the worktree the task is built in; then 🔧 BUILT from there)`;
+    stop('no-hand-in', `${id}: nothing was handed in, so there is nothing to ${to === 'VERIFYING' ? 'verify' : 'ship'}. ${open ? `Attempt ${open.n} (${whereOf(ctx, open)}) sets 🔧 BUILT first, from its worktree` : `A builder runs registry.mjs start ${id} from its worktree, commits, and sets 🔧 BUILT from there`}`);
+  }
+  if (to === 'BUILT' && ['OPEN', 'BUILT', 'PARKED', 'VERIFYING', 'LIVE-UNVERIFIED'].includes(from)) {
     const hint = ctx.next; ctx.next = null; // the move table's hint holds only if the hand-in is accepted
     if (!open) {
       ctx.next = hint;
-      if (from === 'BUILT' || (from === 'PARKED' && st.legacy)) return false;
+      if (['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'].includes(from) || (from === 'PARKED' && st.legacy)) return false;
       ctx.next = from === 'PARKED' ? `registry.mjs status ${id} "⬜ OPEN <why it goes on>"   (then registry.mjs start ${id} from the worktree it is built in, and 🔧 BUILT from there)` : `registry.mjs start ${id}   (from the worktree the task is built in; then set 🔧 BUILT again)`;
       stop('no-attempt', `${id}: no attempt is open, so nobody holds this task. ${from === 'PARKED' ? `It is parked: set it ⬜ OPEN first. Then whoever` : 'Whoever'} builds it first runs: registry.mjs start ${id}, from the checkout it is built in (overnight: a builder's worktree), then commits and sets 🔧 BUILT from there`);
     }
