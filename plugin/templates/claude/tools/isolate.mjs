@@ -15,12 +15,18 @@
 //                                              config, cache and data folders, the global git config (an empty file)
 //                                              and, on Windows, APPDATA and LOCALAPPDATA pointing into a fresh temp
 //                                              folder, deleted afterwards. Output and exit code are the command's own.
+//                                              Before it starts, the command is shown to the project's own guard
+//                                              (.claude/hooks/guard-bash.mjs, as Claude Code shows it a Bash call):
+//                                              whatever the guard would refuse or ask about is refused here, and so
+//                                              is everything when the guard is missing or fails. The command gets no
+//                                              standard input, so no script can be piped in unseen.
 // A limit, not a wall: a command can still find the real home another way (os.userInfo().homedir, an absolute path),
 // and npm's real cache stays in use so that installs do not download everything again.
 //   node isolate.mjs clean [<path>]            removes that checkout (git worktree remove --force, then the folder);
 //                                              without a path, only its own folders older than 24 hours.
 // Output: its own last stdout line is "OK …" or "ERR …" (as registry.mjs); `run` adds nothing to the command's output
-// unless it could not start it. Exit: 0 done, 1 wrong use or a failed step, 2 not enough free disk space.
+// unless it refused or could not start it. Exit: 0 done, 1 wrong use, a failed step or a guard refusal by day, 2 not
+// enough free disk space, 3 a guard refusal overnight (OVERNIGHT=1: only the user can unblock it).
 // Test hook: CLOCKWORK_FAKE_FREE_BYTES replaces the measured free space.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -139,6 +145,45 @@ export function isolatedEnv(home, env = process.env, realHome = os.homedir()) {
   return out;
 }
 
+// One word of a shell command line, quoted so that a shell (and the guard's parser) reads it as exactly this text.
+const shellWord = (w) => (/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
+const SHELL_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']);
+const progOf = (w) => path.basename(String(w).replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+// A shell given neither -c nor a script file would take its commands from standard input, which the guard never sees.
+function readsStdin(cmd) {
+  if (!SHELL_NAMES.has(progOf(cmd[0]))) return false;
+  for (let k = 1; k < cmd.length; k++) {
+    const a = cmd[k];
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(a)) return false;
+    if (/^-[A-Za-z]*s[A-Za-z]*$/.test(a)) return true;
+    if (a === '-o' || a === '+o' || a === '-O' || a === '+O') { k++; continue; }
+    if (!a.startsWith('-') && !a.startsWith('+')) return false;
+  }
+  return true;
+}
+
+// The project's guard judges the command as it would a Bash call: `cd <--in dir> && <command>`, each word quoted.
+// Returns null when the command may run, else the reason. Anything but a clear "no objection" is a refusal.
+function guardRefusal(cmd, inDir) {
+  if (progOf(cmd[0]) === 'eval') return 'eval runs text the guard cannot read';
+  if (readsStdin(cmd)) return `${progOf(cmd[0])} without -c or a script file reads its commands from standard input, which the guard cannot see. Use ${progOf(cmd[0])} -c '<commands>'`;
+  const hook = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'guard-bash.mjs');
+  if (!fs.existsSync(hook)) return `${hook} not found, so the command cannot be checked`;
+  const command = `${inDir ? `cd ${shellWord(inDir)} && ` : ''}${cmd.map(shellWord).join(' ')}`;
+  const input = { session_id: 'clockwork-isolate', cwd: process.cwd(), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
+  const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(input), cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: 30000 });
+  let out = null;
+  if (r.stdout && r.stdout.trim()) { try { out = JSON.parse(r.stdout); } catch { return 'the guard gave an answer that cannot be read'; } }
+  const decision = out?.hookSpecificOutput?.permissionDecision;
+  if (r.status === 2 || decision === 'deny' || decision === 'ask') {
+    const why = out?.hookSpecificOutput?.permissionDecisionReason || r.stderr.trim() || 'refused';
+    return decision === 'ask' ? `${why} Run it without the isolate.mjs wrapper, so that you are asked.` : why;
+  }
+  if (r.error || r.status !== 0) return `the guard did not finish (${r.error ? r.error.message : `exit ${r.status}`}), so the command was not checked`;
+  if (/NOT checked/.test(out?.systemMessage || '')) return out.systemMessage;
+  return null;
+}
+
 function run(args) {
   let cwd = process.cwd();
   if (args[0] === '--in') {
@@ -147,6 +192,9 @@ function run(args) {
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Refusal(`--in ${cwd}: not a folder`);
   }
   if (args[0] !== '--' || !args[1]) throw new Refusal('usage: isolate.mjs run [--in <dir>] -- <command…>');
+  const inDir = cwd === process.cwd() ? null : cwd;
+  const refused = guardRefusal(args.slice(1), inDir);
+  if (refused) throw new Refusal(`guard: ${refused}`, process.env.OVERNIGHT === '1' ? 3 : 1);
   const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX));
   const drop = () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } };
   return new Promise((done) => {
@@ -156,7 +204,7 @@ function run(args) {
       for (const d of [env.CLAUDE_CONFIG_DIR, env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.APPDATA, env.LOCALAPPDATA]) if (d) fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
       // Windows: npm, pnpm and the like are .cmd files, which only a shell starts.
-      child = spawn(args[1], args.slice(2), { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' });
+      child = spawn(args[1], args.slice(2), { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' });
     } catch (e) { drop(); console.log(`ERR could not start ${args[1]}: ${e.message}`); done(1); return; }
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => forward(sig));
