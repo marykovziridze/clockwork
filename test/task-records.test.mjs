@@ -128,7 +128,7 @@ const FROZEN = {
   '→ BUILT':            ['3:replaced 3:replaced 3:replaced',   '3:parked 3:parked 3:parked',   '3:parked 3:parked 3:parked'],
   '→ LIVE-UNVERIFIED':  ['3:replaced 3:replaced 3:replaced',   '3:parked 3:parked 3:parked',   '3:parked 3:parked 3:parked'],
   '→ PARKED (a note)':  ['3:replaced 3:replaced 3:replaced',   '3:parked 3:parked 3:parked',   '3:parked 3:parked 3:parked'],
-  '→ VOID':             ['3:replaced 3:replaced 3:replaced',   '0 0 0',                        '0 0 0'],
+  '→ VOID':             ['3:replaced 3:replaced 3:replaced',   '0 0 3:parked',                 '0 0 3:parked'], // the user may void it by day; the night never does
   'append':             ['3:replaced 3:replaced 3:replaced',   '0 0 0',                        '0 0 0'],
   'start':              ['3:replaced 3:replaced 3:replaced',   '3:parked 3:parked 3:parked',   '3:parked 3:parked 3:parked'],
 };
@@ -154,6 +154,34 @@ test('a task the tool parked, by table: every status is refused until the user r
   assert.equal(reg(p.root, ['reopen', 'T-1', '--reason', 'try again']).code, 0);
   assert.equal(reg(stopped, ['start', 'T-1']).tag, '3 replaced'); assert.equal(reg(first, ['start', 'T-1']).tag, '3 replaced');
   assert.equal(reg(other, ['start', 'T-1']).code, 0);
+});
+
+// A command that answers "busy, run it again" (exit 4) must not have written first: the second run would do it twice.
+test('mint: a git that does not answer in time stops the command before the row is written, so running it again mints one task, not two', posix, () => {
+  const p = project(), a = p.wt('t-a'), tasks = path.join(p.root, '.claude', 'TASKS.md'), before = fs.readFileSync(tasks, 'utf8');
+  const mint = ['mint', 'T', '--title', 'one more'];
+  for (const [cwd, pattern] of [[p.root, '*"--show-toplevel --git-common-dir"'], [p.root, '*"--abbrev-ref HEAD"'], [a, '*t-a*"--abbrev-ref HEAD"']]) {
+    const r = reg(cwd, mint, { env: slowGit(p, pattern) });
+    assert.equal(r.code, 4, r.out); assert.equal(r.j.error.code, 'busy');
+    assert.deepEqual([fs.readFileSync(tasks, 'utf8'), fs.existsSync(p.file('T-2'))], [before, false], `slow git (${pattern}): exit 4 means nothing was written`);
+  }
+  const again = reg(a, mint);
+  assert.deepEqual([again.code, again.result], [0, 'T-2'], again.out);
+  assert.equal(fs.readFileSync(tasks, 'utf8').split('\n').filter((l) => /\| one more \|/.test(l)).length, 1, 'one row for one task');
+  assert.match(fs.readFileSync(tasks, 'utf8'), /next free: `T-3`/);
+});
+
+test('reopen: a git that does not answer in time stops the command before the unusable record is moved aside, so running it again still reopens', posix, () => {
+  const p = project(['⬜ OPEN']), a = p.wt('t-a');
+  assert.equal(reg(a, ['start', 'T-1']).code, 0);
+  fs.writeFileSync(p.file('T-1'), '{ not json');
+  const files = () => fs.readdirSync(path.join(p.state, 'tasks')).filter((f) => f.startsWith('T-1')).sort();
+  const r = reg(a, ['reopen', 'T-1', '--reason', 'start clean'], { env: slowGit(p, '*t-a*"--abbrev-ref HEAD"') });
+  assert.equal(r.code, 4, r.out);
+  assert.deepEqual([files(), fs.readFileSync(p.file('T-1'), 'utf8'), p.row('T-1').endsWith('| ⬜ OPEN |')], [['T-1.json'], '{ not json', true], 'exit 4 means nothing was moved or written');
+  const again = reg(a, ['reopen', 'T-1', '--reason', 'start clean']);
+  assert.equal(again.code, 0, again.out); assert.match(again.out, /NOTICE: the unusable record was moved aside/);
+  assert.match(p.row('T-1'), /\| ⬜ OPEN reopened \d{4}-\d\d-\d\d: start clean/);
 });
 
 // ---------------------------------------------------------------- this machine
