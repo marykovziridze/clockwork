@@ -34,7 +34,7 @@ export function judgeTaskMove(ctx, a, id, s, built) {
     out = `${out} · off-table ${from} → ${to}: ${reason}`;
   } else if (reason) out = `${out} · ${reason}`;
   if (to === 'BUILT') ctx.next = `a fresh verifier checks it (verify-task skill), which first sets: registry.mjs status ${id} "🔎 VERIFYING"`;
-  else if (to === 'VERIFYING') ctx.next = `when the verifier passes: registry.mjs status ${id} "✅ VERIFIED verifier PASS sha <sha7> · <the verdict file>"`;
+  else if (to === 'VERIFYING') ctx.next = `when the verifier passes, blocks or could not measure: registry.mjs verdict ${id} <its report>   (the tool reads the report and moves the row)`;
   return out;
 }
 

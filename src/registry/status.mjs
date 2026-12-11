@@ -31,7 +31,9 @@ export function isTaskFile(ctx, f) {
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
 export const VERDICT_LINE_RE = /^\s*`?VERDICT:\s*PASS(?:\s*\([^)]*\))?\s*·\s*\S+\s*·\s*([0-9a-f]{7,40})\b/i;
-export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})\.md)\b/gi;
+// A report's name may end in a label of 1 to 12 letters or digits (T-12-verify-abc1234-refuter.md, …-r2.md): two
+// verifiers on one commit, or a second run of one, each keep their own file.
+export const VERDICT_PATH_RE = /(?:^|[\s(`'"])((?:[\w.~-]+\/)*reports\/([A-Z]+-\d+)-verify-([0-9a-f]{7,40})(?:-[A-Za-z0-9]{1,12})?\.md)\b/gi;
 export function verdictFound(ctx, id, text) {
   const reports = real(path.join(ctx.root, ctx.cfg.registryDir, 'reports'));
   const tried = [];
@@ -60,7 +62,7 @@ export function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   const task = isTaskRow(ctx, a);
   const gated = next.startsWith('✅') && task;
-  const how = `the verifier's report: status ${a._[1]} "✅ VERIFIED verifier PASS sha <sha7> · ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md", where that file (written by the verifier, or by the main session from verify-change's verdict_file) holds the line "VERDICT: PASS · <url> · <sha> · <date>". Closing visual work after the user's look: status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by the verifier, or by the main session from verify-change's verdict_file, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;
