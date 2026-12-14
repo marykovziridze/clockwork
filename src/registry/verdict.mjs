@@ -8,7 +8,7 @@ import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus, putRow } from './mint.mjs';
 import { blockedHit, checkCounts, commitTask, fingerprint, gitTry, headIn, isAncestor, isTaskId, nightNow, nowIso, openAttempt, openTask, patchIds, prepTask, printOf, readTask, stop, whereOf, writeTask } from './attempts.mjs';
-import { passProof } from './written.mjs';
+import { passProof, textHash } from './written.mjs';
 import { leftOf, restatus, taskJson } from './start.mjs';
 
 // ---------- verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"] ----------
@@ -58,7 +58,7 @@ function readReport(ctx, key, arg) {
   if (file && (fs.lstatSync(file).isSymbolicLink() || path.basename(real(file)) !== name)) stop('bad-report', `${arg} is a link, not a verdict file: the report is read under its own name`);
   if (!file) stop('bad-report', elsewhere ? `${arg} was found at ${elsewhere}, but a verdict lives in ${relDir}/: copy it with registry.mjs report ${name} --from "${elsewhere}"` : `${arg}: no such file in ${relDir}/`);
   const body = fs.readFileSync(mustBeLocal(file), 'utf8'), named = m[3].toLowerCase();
-  const out = { hash: sha(body), name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
+  const out = { hash: textHash(body), name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
   for (const raw of body.split(/\r?\n/)) {
     const l = raw.replace(/[*`]/g, '').replace(/^[\s#>-]+/, '');
     if (!out.notMeasured) out.notMeasured = /^NOT MEASURED\s*:?\s*(.+)$/i.exec(l)?.[1].trim() || '';

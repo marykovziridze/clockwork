@@ -112,7 +112,12 @@ async function limited(n, thunks) {
 // the report-written hook's record): the session that ordered this run must not write its own PASS. So on PASS one
 // more verifier agent writes the text computed here, unchanged, and returns what it read back; the script compares
 // the two, and text that did not arrive unchanged is reported as not written. `started`: agents this run has started.
-async function writeVerdict(file, started) {
+// Whether that agent's write reaches the hook that makes the record is not known (hooks inside a workflow were never
+// recorded), and the script cannot look. So every PASS result carries the one route that works either way, in the
+// words registry.mjs uses for it (`unproven`, NEXT): if_unproven.
+const IF_UNPROVEN = `start one verifier agent (Agent tool) on ${sha7}: its own report, written with the Write tool as ${A.task || '<ID>'}-verify-${sha7}-r2.md, closes the task (registry.mjs verdict ${A.task || '<ID>'} <that report>). Use it when registry.mjs verdict answers "unproven" for this file, or when written is false; never write or change a PASS yourself`
+async function writeVerdict(file0, started) {
+  const file = { ...file0, if_unproven: IF_UNPROVEN }
   if (!file.name) return { ...file, written: false, why_not_written: file.why_no_name }
   const path = `${String(A.reportsDir || '.claude/reports').replace(/\/+$/, '')}/${file.name}`
   if (started >= MAX_AGENTS) return { ...file, path, written: false, why_not_written: `no agent left of the ${MAX_AGENTS} the user accepted` }

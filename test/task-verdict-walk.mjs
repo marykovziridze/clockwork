@@ -184,7 +184,7 @@ export async function walk(setup, { depth = 8, musts = [], least = 0, pick = () 
           assert.ok(via && p.sha.w1.startsWith(via[1]), `${route}: NEXT does not name the route (${r.j.next})`);
           fs.writeFileSync(path.join(p.root, '.claude', 'reports', via[2]), fs.readFileSync(path.join(p.root, p.report['w1 PASS']), 'utf8')); verifierWrote(p.root, `.claude/reports/${via[2]}`);
           const routed = await run(p.root, ['verdict', 'T-1', `.claude/reports/${via[2]}`, ...(m.look ? ['--look-owed'] : [])], night), end = look(p);
-          assert.ok(routed.code === 0 && !end.parked && end.rec.pass?.by === 'verifier' && end.cls === (m.look ? 'VERIFYING' : 'VERIFIED'), `${route}: the route NEXT names is a dead end (exit ${routed.tag} ${routed.j.error?.message || ''}, ${end.key})`);
+          assert.ok(routed.code === 0 && !end.parked && (before.cls === 'VERIFIED' ? end.cls === 'VERIFIED' : end.rec.pass?.by === 'verifier' && end.cls === (m.look ? 'VERIFYING' : 'VERIFIED')), `${route}: the route NEXT names is a dead end (exit ${routed.tag} ${routed.j.error?.message || ''}, ${end.key})`);
           fs.rmSync(path.join(p.root, '.claude', 'reports', via[2])); put(p, files); tally.routed++;
           tally[night ? 'refusedAtNight' : 'refusedByDay']++; if (/replayed/.test(m.file)) tally.replayRefused++;
         }

@@ -2,14 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LEAD_RE, refuse } from './defs.mjs';
-import { cellText, exists, git, mustBeLocal, real, sha, today } from './helpers.mjs';
+import { cellText, exists, git, mustBeLocal, real, today } from './helpers.mjs';
 import { regPath } from './config.mjs';
 import { classify } from './parse.mjs';
 import { normStatus, parseId } from './shared.mjs';
 import { editStatus } from './mint.mjs';
 import { judgeTaskMove } from './moves.mjs';
 import { openAttempt, readTask } from './attempts.mjs';
-import { passProof } from './written.mjs';
+import { passProof, textHash } from './written.mjs';
 import { passed } from './verdict.mjs';
 
 export function cmdAppend(ctx, a) {
@@ -55,7 +55,7 @@ export function verdictFound(ctx, id, text) {
     if (!line) { tried.push(`${rel} (no "VERDICT: PASS · <url> · ${short}… · <date>" line)`); continue; }
     let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
     if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
-    return { ok: true, name: path.basename(real(file)), rel: path.relative(ctx.root, file), hash: sha(body) };
+    return { ok: true, name: path.basename(real(file)), rel: path.relative(ctx.root, file), hash: textHash(body) };
   }
   return { ok: false, tried };
 }

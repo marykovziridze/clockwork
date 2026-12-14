@@ -218,6 +218,24 @@ export function verdictCommand(command, agentType, powershell = false, cwd = und
   return null;
 }
 
+// Overnight, the record of who wrote a verdict file (registry.mjs reportWritten, .claude/.state/tasks/.written.jsonl) is
+// made by the report-written hook only, which Claude Code runs after a verifier agent's own write. A command that runs
+// that hook, or loads its writer, by hand would record a report nobody verified: refused to the main session and to
+// every subagent. Read as the shell reads it: a program that runs code (node, bun, deno, a shell) with the hook's or
+// the writer's name among its words, or such a name piped into one. Text that is only data (echo, grep, a commit
+// message) passes. A command the guard cannot read is refused when it holds either name. A lock, as the rest: code
+// that builds the name at run time is not seen.
+const FORGE = /report-written\.mjs|reportWritten/;
+const RUNS_CODE = /^(?:node|nodejs|bun|deno|tsx|sh|bash|zsh|dash|ksh|pwsh|powershell)(?:\.exe)?$/i;
+function forgedRecord(command, powershell = false, cwd = undefined) {
+  if (!FORGE.test(command)) return null;
+  const why = 'Blocked during an overnight run: report-written.mjs and registry.mjs reportWritten record that a verifier agent wrote a verdict file, and only Claude Code runs it, after that agent\'s own write. Run or loaded by hand it would record a report nobody verified. A PASS is closed by a verifier agent\'s own report: start one (Agent tool) on the commit.';
+  const res = [];
+  try { flatten(parseShell(command), { cwd: cwd || process.cwd(), powershell }, res, { vdir: null, fill: true }, 0); } catch { return why; }
+  const runs = res.some((e) => { const all = [e.raw || e.prog || '', ...(e.args || [])]; return RUNS_CODE.test(path.basename(String(e.prog || all[0]))) && all.some((a) => FORGE.test(String(a))); });
+  return runs || /\|\s*(?:node|nodejs|bun|deno|tsx)\b/.test(command) ? why : null;
+}
+
 async function main() {
   let raw = '';
   if (!process.stdin.isTTY) {
@@ -262,6 +280,8 @@ async function main() {
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
   const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '', powershell, cwd);
   if (v) result.findings.unshift({ deny: v });
+  const forged = ctx.overnight && forgedRecord(command, powershell, cwd);
+  if (forged) result.findings.unshift({ deny: forged });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);
   const ask = result.findings.find((f) => f.ask);
