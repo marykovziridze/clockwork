@@ -38,7 +38,13 @@ export function stdinOf(c, i, cmds, state) {
     if (r.op === '<&') return r.target === '-' ? null : { hidden: `its input is another descriptor (<&${r.target})` };
     if (r.op === '<') return /[$`]/.test(r.target) ? { hidden: `its input is a file held in a variable (${r.target})` } : { file: r.target };
   }
-  if (c.sep === '|' && i > 0) { const t = echoText(cmds[i - 1]); return t == null ? { hidden: 'its input is a pipe' } : { text: t }; }
+  if (c.sep === '|' && i > 0) {
+    const prev = cmds[i - 1], t = echoText(prev);
+    if (t != null) return { text: t };
+    // cat <one file written out> |: `cat` names the file (flatten.mjs reads it as the script when it is on this disk)
+    const named = prev.words.length && !prev.words.some((w) => w.dyn) && progName(prev.words[0].s) === 'cat' && !prev.redirs.length ? prev.words.slice(1).filter((w) => !w.s.startsWith('-')) : [];
+    return { hidden: 'its input is a pipe', cat: named.length === 1 && !/[*?[]/.test(named[0].s) ? named[0].s : null };
+  }
   return state.stdin || null;
 }
 

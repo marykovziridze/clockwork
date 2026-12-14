@@ -38,3 +38,11 @@
 {"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs mint A --title \"reopen T-2 after the verdict\""}
 {"tool":"Bash","agent":"builder","command":"echo '{}' > .claude/.state/tasks/T-1.json"}
 {"tool":"Bash","agent":"builder","command":"npm test"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/Registry.mjs reopen T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/regis*.mjs reopen T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"C=reopen; node .claude/tools/registry.mjs $C T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"cat x | xargs node .claude/tools/registry.mjs"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs $C T-1 r.md"}
+{"tool":"Bash","agent":"builder","command":"echo reopen T-1 --reason x | xargs node .claude/tools/registry.mjs"}
+{"tool":"Bash","agent":"builder","command":"C=show; node .claude/tools/registry.mjs $C T-1"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs show \"$ID\""}

@@ -547,7 +547,13 @@ function stdinOf(c, i, cmds, state) {
     if (r.op === '<&') return r.target === '-' ? null : { hidden: `its input is another descriptor (<&${r.target})` };
     if (r.op === '<') return /[$`]/.test(r.target) ? { hidden: `its input is a file held in a variable (${r.target})` } : { file: r.target };
   }
-  if (c.sep === '|' && i > 0) { const t = echoText(cmds[i - 1]); return t == null ? { hidden: 'its input is a pipe' } : { text: t }; }
+  if (c.sep === '|' && i > 0) {
+    const prev = cmds[i - 1], t = echoText(prev);
+    if (t != null) return { text: t };
+    // cat <one file written out> |: `cat` names the file (flatten.mjs reads it as the script when it is on this disk)
+    const named = prev.words.length && !prev.words.some((w) => w.dyn) && progName(prev.words[0].s) === 'cat' && !prev.redirs.length ? prev.words.slice(1).filter((w) => !w.s.startsWith('-')) : [];
+    return { hidden: 'its input is a pipe', cat: named.length === 1 && !/[*?[]/.test(named[0].s) ? named[0].s : null };
+  }
   return state.stdin || null;
 }
 
@@ -763,12 +769,16 @@ const hidden = (prog, why, c, state) => ({ prog, args: [], argw: [], sep: c.sep,
 // "$@", "$1": inside double quotes the parser keeps a positional parameter as text; under xargs it is xargs's input.
 const POSITIONAL = /\$[@*0-9]/;
 const DECLARES = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
-// A deploy tool's production command behind a program the guard has no rule for (flock f vercel --prod, op run --
-// terraform apply), or a shell with -c behind one (flock f sh -c '…'): the words from the tool on, to be judged as a
-// command of their own. Programs that read or handle files, run code or have their own rules are left alone.
+// A deploy tool's production command, or a shell with -c, behind a program that runs its arguments as a command: one
+// of the wrappers named here (flock f vercel --prod, op run -- terraform apply, flock f sh -c '…'), or any program the
+// guard has no rule for once a "--" has ended its own options (sometool -- vercel --prod). The words from the tool on
+// are judged as a command of their own. A program that only names the tool (tldr npm publish) is no wrapper.
+const CARRIERS = new Set(['flock', 'op', 'doppler', 'aws-vault', 'mise', 'asdf', 'direnv', 'infisical', 'chronic', 'retry', 'arch', 'gtimeout', 'chrt', 'taskset', 'strace', 'ltrace', 'torsocks', 'busybox', 'chamber', 'sops', 'with-contenv']);
 function carried(prog, args, e, ctx) {
   if (!prog || TABLE_PROGS.has(prog) || NO_EFFECT.has(prog) || SHELL_READERS.has(prog) || SHELLS.has(prog) || INTERP.has(prog.replace(/[\d.]+$/, '')) || prog === 'eval' || ctx.powershell) return null;
-  for (let k = 0; k < args.length; k++) {
+  const from = CARRIERS.has(prog) ? 0 : args.findIndex((w) => !w.quoted && w.s === '--') + 1;
+  if (!CARRIERS.has(prog) && !from) return null;
+  for (let k = from; k < args.length; k++) {
     const w = args[k];
     if (w.dyn || w.quoted || w.s.startsWith('-')) continue;
     const p = base(w.s), rest = args.slice(k + 1);
@@ -879,10 +889,11 @@ function flatten(cmds, ctx, res, state, depth) {
       }
       // No -c text and no script file: the shell runs its standard input (echo '…' | sh, sh < file, sh <&3), or under
       // xargs the file xargs's input names. A here-document of its own was read just above.
-      if (shellReadsStdin(args) && !(sin && sin.own)) {
+      const piped = sin && sin.cat && offloadState(path.resolve(state.vdir || ctx.cwd, sin.cat)) === 'local' ? { file: sin.cat } : sin; // cat <file> | sh, the file on disk: sh <file>
+      if (args.some((a) => /^-[A-Za-z]*n[A-Za-z]*$/.test(a.s))) { /* sh -n reads the script and runs nothing */ } else if (shellReadsStdin(args) && !(sin && sin.own)) {
         if (viaXargs) res.push(hidden(prog, `xargs gives ${prog} the script to run from its input`, c, state));
         else if (sin && sin.text != null) nest(sin.text, c, { vars: innerVars, stdin: null });
-        else if (sin && sin.file) res.push({ prog, args: [sin.file], argw: [{ s: sin.file, dyn: false, quoted: true }], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
+        else if (piped && piped.file) res.push({ prog, args: [piped.file], argw: [{ s: piped.file, dyn: false, quoted: true }], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
         else if (sin && sin.hidden) res.push(hidden(prog, `${prog} runs the commands on its standard input, and ${sin.hidden}`, c, state));
       }
       // `bash deploy.sh`: the script is not read, but its name is judged (overnight deploy scripts)
@@ -1979,6 +1990,8 @@ export function guardFileWrite(e, cwd, ctx = { cwd }, k = 0, res = [e], taint = 
   }
   if (bn === 'find') return findReachesGuard(e, ctx, dir);
   if (INTERP.has(lang) || SHELLS.has(lang)) {
+    // perl -pi -e '…' file, ruby -pi.bak, perl -0pi: any option that holds "i" edits the named files in place
+    if ((lang === 'perl' || lang === 'ruby') && args.some((a) => /^-(?![MmIeErx])[A-Za-z0-9]*i/.test(a))) { const h = named(); if (h) return h; }
     const flags = INLINE_FLAG[lang] || [];
     const ci = args.findIndex((x) => flags.includes(x));
     if (ci >= 0) {
@@ -2821,23 +2834,31 @@ const WRITE_HINT = /[^2&]>|^>|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bdd\b|\bln\b|re
 // The same subagents are refused `registry.mjs verdict` by name (it records a check and can close or park the task),
 // and every subagent, the verifier too, is refused `registry.mjs reopen` (un-parking is the user's answer, carried by
 // the main session). By day and overnight. The command is the first word after registry.mjs that is not an option, as
-// registry.mjs reads it, in every nesting the guard reads; one held in a variable the line does not set is not seen.
+// registry.mjs reads it, in every nesting the guard reads. The script is known by its resolved name: a glob is
+// expanded on disk, letter case is ignored where the disk ignores it, and (for this check only) a variable the line
+// set is filled in on the outer line too. A command the guard cannot read (a variable the line does not set, xargs
+// input) is refused to every subagent, as it could be either: '?' in the list.
 const REG_BOOLS = new Set(['--dry-run', '--replace-claim', '--json', '--write', '--look-owed']);
-function registryCommands(command, powershell) {
-  const res = [], out = [];
-  try { flatten(parseShell(command), { cwd: process.cwd(), powershell }, res, { vdir: null }, 0); } catch { return out; }
+const REG_SCRIPT = /(^|[\\/])registry\.mjs$/i;
+function registryCommands(command, powershell, cwd) {
+  const res = [], out = [], ctx = { cwd: cwd || process.cwd(), powershell };
+  try { flatten(parseShell(command), ctx, res, { vdir: null, fill: true }, 0); } catch { return out; }
+  const isReg = (a, dir) => { try { return spellings(a, dir, ctx).some((p) => REG_SCRIPT.test(p) && (p.endsWith('registry.mjs') || process.platform === 'darwin' || process.platform === 'win32')); } catch { return REG_SCRIPT.test(a); } };
   for (const e of res) {
-    const all = [e.raw || e.prog || '', ...(e.args || [])];
-    const i = all.findIndex((a) => /(^|[\\/])registry\.mjs$/.test(a));
+    const all = [e.raw || e.prog || '', ...(e.args || [])], dir = e.vdir || ctx.cwd;
+    const i = all.findIndex((a) => isReg(a, dir));
     if (i < 0) continue;
-    for (let k = i + 1; k < all.length; k++) { if (!all[k].startsWith('--')) { out.push(all[k]); break; } if (!REG_BOOLS.has(all[k])) k++; }
+    let word = null;
+    for (let k = i + 1; k < all.length; k++) { if (!all[k].startsWith('--')) { word = all[k]; break; } if (!REG_BOOLS.has(all[k])) k++; }
+    out.push(word === null ? (e.viaXargs ? '?' : '') : /[$`]|[<>]\(…\)/.test(word) && (e.argw || []).some((w) => w.dyn && w.s === word) ? '?' : word);
   }
   return out;
 }
-export function verdictCommand(command, agentType, powershell = false) {
+export function verdictCommand(command, agentType, powershell = false, cwd = undefined) {
   if (!agentType) return null;
   const verifier = /^(?:clockwork-sessions:)?verifier$/.test(agentType);
-  const words = registryCommands(command, powershell);
+  const words = registryCommands(command, powershell, cwd);
+  if (words.includes('?')) return `Blocked: the guard cannot read which registry.mjs command this runs (it is held in a variable the line does not set, or comes from xargs's input), and a subagent may not run verdict (unless it is the verifier) or reopen. This is the ${agentType} agent. Write the command out in full.`;
   if (words.includes('reopen')) return `Blocked: registry.mjs reopen un-parks a task, which is the user's answer; the main session runs it on the user's word, never a subagent. This is the ${agentType} agent. Report what you found and leave the task parked.`;
   if (verifier) return null;
   if (/registry\.mjs\b[\s\S]*\bstatus\b[\s\S]*✅/.test(command)) return `Blocked: only the main session closes a task, after the verifier's PASS; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
@@ -2884,7 +2905,7 @@ async function main() {
   const off = configOffloaded(cfg);
   if (broken) result.warnings.unshift(`${broken.file} ${broken.shape ? 'holds a wrong value' : 'is not valid JSON'} (${broken.why}): checked with the built-in rules only (registry folder .claude, the built-in production table); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
-  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '', powershell);
+  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '', powershell, cwd);
   if (v) result.findings.unshift({ deny: v });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);

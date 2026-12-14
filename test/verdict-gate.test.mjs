@@ -169,6 +169,19 @@ test('registry.mjs verdict is refused in a subagent other than the verifier, and
       for (const agent of ['builder', 'verifier', 'clockwork-sessions:verifier', 'Explore']) { const r = sh(c, agent, env); assert.equal(r.code, 2, `${agent}: ${c}: ${r.out}`); assert.match(r.err, /reopen un-parks a task/); }
       assert.doesNotMatch(sh(c, '', env).err, /un-parks a task/, `main session: ${c}`);
     }
+    // other spellings of the script or the command: letter case (where the disk ignores it), a glob, a variable set on
+    // the line; and a command the guard cannot read (a variable the line does not set, xargs input) is refused too
+    fs.mkdirSync(path.join(root, '.claude', 'tools'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'tools', 'registry.mjs'), '// x\n');
+    const ci = fs.existsSync(path.join(root, '.claude', 'tools', 'REGISTRY.MJS'));
+    for (const c of ['node .claude/tools/regis*.mjs reopen T-2 --reason x', 'node .claude/tools/registry.mj? reopen T-2 --reason x', `C=reopen; ${REG} $C T-2 --reason x`, `T=.claude/tools/registry.mjs; node $T reopen T-2 --reason x`,
+      `echo reopen T-2 --reason x | xargs ${REG}`, ...(ci ? ['node .claude/tools/Registry.mjs reopen T-2 --reason x', 'node .CLAUDE/TOOLS/REGISTRY.MJS reopen T-2 --reason x'] : [])]) {
+      for (const agent of ['builder', 'verifier']) { const r = sh(c, agent, env); assert.equal(r.code, 2, `${agent}: ${c}: ${r.out}`); assert.match(r.err, /reopen un-parks a task/, c); }
+    }
+    for (const c of [`${REG} $C T-2 r.md`, `${REG} "$(cat cmd.txt)" T-2`, `cat x | xargs ${REG}`, `cat x | xargs -I{} ${REG} {} T-2`]) {
+      for (const agent of ['builder', 'verifier']) { const r = sh(c, agent, env); assert.equal(r.code, 2, `${agent}: ${c}: ${r.out}`); assert.match(r.err, /cannot read which registry\.mjs command/, c); }
+      assert.doesNotMatch(sh(c, '', env).err, /cannot read which/, `main session: ${c}`);
+    }
+    for (const c of [`C=show; ${REG} $C T-2`, `ls .claude/reports | xargs -n1 ${REG} report`, `${REG} show "$ID"`, `${REG} append T-2 "$NOTE"`]) for (const agent of ['builder', 'verifier']) assert.notEqual(sh(c, agent, env).code, 2, `${agent}: ${c}`);
     // the words as text, or as another command's argument, are not the command
     for (const c of [`${REG} append T-2 "the verdict is owed; reopen needs the user"`, `${REG} show T-2 | grep -i verdict`, `${REG} status T-2 "🔧 BUILT" --reason "after the verdict"`, 'echo "registry.mjs reopen T-2"',
       'grep -n "verdict\\|reopen" .claude/tools/registry.mjs', `${REG} mint A --title "reopen T-2 after the verdict"`]) {

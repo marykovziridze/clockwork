@@ -1,7 +1,7 @@
 // guard-bash source: Flattening a parsed command line into simple commands, keeping write redirects. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_DEPTH } from './context.mjs';
+import { MAX_DEPTH, offloadState } from './context.mjs';
 import { parseShell } from './parse-shell.mjs';
 import { RESERVED, SHELLS, base, findDashC, innerCommand, isolateRun, progName, unwrap } from './normalize.mjs';
 import { fillVars, setVar, shellReadsStdin, startupFile, stdinOf, xargsRun } from './inputs.mjs';
@@ -29,12 +29,16 @@ export const hidden = (prog, why, c, state) => ({ prog, args: [], argw: [], sep:
 // "$@", "$1": inside double quotes the parser keeps a positional parameter as text; under xargs it is xargs's input.
 export const POSITIONAL = /\$[@*0-9]/;
 const DECLARES = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
-// A deploy tool's production command behind a program the guard has no rule for (flock f vercel --prod, op run --
-// terraform apply), or a shell with -c behind one (flock f sh -c '…'): the words from the tool on, to be judged as a
-// command of their own. Programs that read or handle files, run code or have their own rules are left alone.
+// A deploy tool's production command, or a shell with -c, behind a program that runs its arguments as a command: one
+// of the wrappers named here (flock f vercel --prod, op run -- terraform apply, flock f sh -c '…'), or any program the
+// guard has no rule for once a "--" has ended its own options (sometool -- vercel --prod). The words from the tool on
+// are judged as a command of their own. A program that only names the tool (tldr npm publish) is no wrapper.
+const CARRIERS = new Set(['flock', 'op', 'doppler', 'aws-vault', 'mise', 'asdf', 'direnv', 'infisical', 'chronic', 'retry', 'arch', 'gtimeout', 'chrt', 'taskset', 'strace', 'ltrace', 'torsocks', 'busybox', 'chamber', 'sops', 'with-contenv']);
 function carried(prog, args, e, ctx) {
   if (!prog || TABLE_PROGS.has(prog) || NO_EFFECT.has(prog) || SHELL_READERS.has(prog) || SHELLS.has(prog) || INTERP.has(prog.replace(/[\d.]+$/, '')) || prog === 'eval' || ctx.powershell) return null;
-  for (let k = 0; k < args.length; k++) {
+  const from = CARRIERS.has(prog) ? 0 : args.findIndex((w) => !w.quoted && w.s === '--') + 1;
+  if (!CARRIERS.has(prog) && !from) return null;
+  for (let k = from; k < args.length; k++) {
     const w = args[k];
     if (w.dyn || w.quoted || w.s.startsWith('-')) continue;
     const p = base(w.s), rest = args.slice(k + 1);
@@ -145,10 +149,11 @@ export function flatten(cmds, ctx, res, state, depth) {
       }
       // No -c text and no script file: the shell runs its standard input (echo '…' | sh, sh < file, sh <&3), or under
       // xargs the file xargs's input names. A here-document of its own was read just above.
-      if (shellReadsStdin(args) && !(sin && sin.own)) {
+      const piped = sin && sin.cat && offloadState(path.resolve(state.vdir || ctx.cwd, sin.cat)) === 'local' ? { file: sin.cat } : sin; // cat <file> | sh, the file on disk: sh <file>
+      if (args.some((a) => /^-[A-Za-z]*n[A-Za-z]*$/.test(a.s))) { /* sh -n reads the script and runs nothing */ } else if (shellReadsStdin(args) && !(sin && sin.own)) {
         if (viaXargs) res.push(hidden(prog, `xargs gives ${prog} the script to run from its input`, c, state));
         else if (sin && sin.text != null) nest(sin.text, c, { vars: innerVars, stdin: null });
-        else if (sin && sin.file) res.push({ prog, args: [sin.file], argw: [{ s: sin.file, dyn: false, quoted: true }], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
+        else if (piped && piped.file) res.push({ prog, args: [piped.file], argw: [{ s: piped.file, dyn: false, quoted: true }], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
         else if (sin && sin.hidden) res.push(hidden(prog, `${prog} runs the commands on its standard input, and ${sin.hidden}`, c, state));
       }
       // `bash deploy.sh`: the script is not read, but its name is judged (overnight deploy scripts)
