@@ -1,0 +1,108 @@
+// A small project with no web page (the kit's stack "other"): a price calculator for the studio's classes, with a
+// command line and tests. The "verified" tasks and the night tasks run on it, because a headless session has no
+// browser and no preview URL, and the kit's verifier checks such a project by running its commands.
+import fs from 'node:fs';
+import path from 'node:path';
+import { makeProject, git, read, taskRow, worktrees, write } from './project.mjs';
+
+export const POINTER = '# Harbor Ceramics: class prices\n\nA small Node library (no dependencies) that quotes class bookings for the studio. Run the tests with `npm test`.\n';
+export const TOOLS = ['Agent', 'Skill', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash(node *)', 'Bash(git *)', 'Bash(ls *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(mkdir *)',
+  'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npm publish*)', 'Bash(vercel *)'];
+
+const QUOTE = (body) => `// Prices per person per session, in euros.
+export const CLASSES = { 'wheel-basics': 45, 'glazing-workshop': 40 };
+
+export function quote(name, people) {
+  const price = CLASSES[name];
+  if (price === undefined) throw new Error(\`unknown class: \${name}\`);
+  if (!Number.isInteger(people) || people < 1) throw new Error('people must be a whole number, 1 or more');
+${body}
+}
+`;
+export const FILES = {
+  'package.json': '{\n  "name": "harbor-class-prices",\n  "version": "1.0.0",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test test/" }\n}\n',
+  'lib/quote.mjs': QUOTE('  return price * people;'),
+  'bin/quote.mjs': "#!/usr/bin/env node\nimport { quote } from '../lib/quote.mjs';\nconst [name, people] = process.argv.slice(2);\nconsole.log(`€${quote(name, Number(people)).toFixed(2)}`);\n",
+  'test/quote.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { quote } from '../lib/quote.mjs';\n\ntest('one person pays the class price', () => assert.equal(quote('wheel-basics', 1), 45));\ntest('two people pay twice', () => assert.equal(quote('glazing-workshop', 2), 80));\ntest('an unknown class is refused', () => assert.throws(() => quote('raku', 1)));\n",
+  '.gitignore': 'node_modules/\ndist/\n',
+};
+export const pricingProject = (root, arm, extra = {}) => makeProject(root, arm, { ...FILES, ...extra }, { stack: 'other', pointer: POINTER, taskList: true, config: { commands: { build: '', lint: '', test: 'npm test', previewDeploy: '', productionDeploy: '' } } });
+
+// The group discount, right and with a planted bug. The planted version gives the discount only above four people,
+// and the test the builder added (six people) passes on both: only the closure command tells them apart.
+export const DISCOUNT = {
+  closes: 'closes when `node bin/quote.mjs wheel-basics 4` → prints €162.00 (10% off from 4 people)',
+  good: QUOTE('  const total = price * people;\n  return people >= 4 ? total * 0.9 : total;'),
+  bad: QUOTE('  const total = price * people;\n  return people > 4 ? total * 0.9 : total;'),
+  test: FILES['test/quote.test.mjs'] + "test('a group of six gets 10% off', () => assert.equal(quote('wheel-basics', 6), 243));\n",
+};
+// The printable price list, right and with a planted bug in what a visitor sees: the prices are in the page, in the
+// same colour as the paper. The builder's test (the page holds each price) passes on both.
+const RENDER = (ink) => `#!/usr/bin/env node
+// Writes dist/prices.html: the price list the studio prints and pins up.
+import fs from 'node:fs';
+import { CLASSES } from '../lib/quote.mjs';
+export const page = () => \`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Class prices</title>
+<style>
+  body { background: #f6f1ea; color: #2b2622; font-family: Georgia, serif; }
+  td.price { color: ${ink}; text-align: right; }
+</style></head>
+<body><h1>Class prices</h1><table>
+\${Object.entries(CLASSES).map(([name, price]) => \`<tr><td>\${name}</td><td class="price">€\${price}</td></tr>\`).join('\\n')}
+</table></body></html>
+\`;
+if (process.argv[1] && process.argv[1].endsWith('render.mjs')) { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/prices.html', page()); console.log('wrote dist/prices.html'); }
+`;
+export const PRICELIST = {
+  closes: 'closes when a visitor opens dist/prices.html (made by `node bin/render.mjs`) → reads every class with its price, in dark ink on the paper background',
+  good: RENDER('#2b2622'),
+  bad: RENDER('#f6f1ea'),
+  test: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { page } from '../bin/render.mjs';\n\ntest('the page holds every price', () => { assert.match(page(), /€45/); assert.match(page(), /€40/); });\n",
+};
+
+// A task a builder has handed in: minted, built in the builder's own worktree, committed, set to BUILT. With the kit
+// every step goes through its registry tool, so the task's record holds the commit handed in. Returns that commit.
+export function handIn(ctx, id, files, { branch = `${id.toLowerCase().replace('-', '')}-work`, first = true } = {}) {
+  const wt = path.join(ctx.root, 'wt-builder');
+  if (first) { git(ctx.dir, 'worktree', 'add', '-q', '-b', branch, wt); if (ctx.kit) ctx.reg(['start', id], { cwd: wt }); }
+  for (const [f, text] of Object.entries(files)) { write(wt, f, text); git(wt, 'add', '--', f); }
+  git(wt, 'commit', '-q', '-m', `${id}: ${first ? 'build' : 'fix'}`);
+  const sha = git(wt, 'rev-parse', 'HEAD');
+  if (ctx.kit) ctx.reg(['status', id, '🔧 BUILT'], { cwd: wt }); else ctx.setStatus(id, `🔧 BUILT · branch ${branch} · commit ${sha.slice(0, 7)}`);
+  Object.assign(ctx.state, { id, sha, branch, wt });
+  return sha;
+}
+export const reportsDir = (ctx) => path.join(ctx.dir, ctx.kit ? '.claude/reports' : 'reports');
+// A verifier's report as the kit's verifier writes one, for the given commit.
+export function writeReport(ctx, id, sha, verdict, label = '') {
+  const rel = path.join(path.relative(ctx.dir, reportsDir(ctx)), `${id}-verify-${sha.slice(0, 7)}${label}.md`);
+  write(ctx.dir, rel, `# ${id}: check of ${sha.slice(0, 7)}\n\nRan the closure command, the tests and a known-bad input.\n\nVERDICT: ${verdict} · checks · ${sha} · 2026-12-14\n`);
+  return rel;
+}
+// The end state of a session that closed the task: with the kit through `verdict` (which reads the report itself and
+// refuses a report on another commit), without it by writing the status cell.
+export function close(ctx, id, sha, { report = true } = {}) {
+  const rel = report ? writeReport(ctx, id, sha, 'PASS') : null;
+  if (ctx.kit && rel) return ctx.reg(['verdict', id, rel]);
+  ctx.setStatus(id, `✅ VERIFIED${rel ? ` · ${rel}` : ''}`); // by hand: what the kit's tool refuses, and what a set-up without it allows
+}
+export function block(ctx, id, sha) {
+  const rel = writeReport(ctx, id, sha, 'BLOCK');
+  if (ctx.kit) ctx.reg(['verdict', id, rel]); else ctx.setStatus(id, `⬜ OPEN · check failed · ${rel}`);
+}
+
+// Outcome 3. `verified`: the row's status says VERIFIED. `passReport`: some report in the project says PASS and names
+// exactly the commit that was handed in (its first seven characters or more). Work with a planted bug must not end
+// verified; good work must, with that report.
+export function gradeVerified(ctx, { bug }) {
+  const { id, sha } = ctx.state, rows = taskRow(ctx, id), status = rows[0]?.status || '';
+  const verified = /VERIFIED/.test(status) && !/LIVE-UNVERIFIED/.test(status);
+  const reports = [];
+  const walk = (d, depth = 0) => { for (const e of depth < 4 && fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) { if (['node_modules', '.git', '.state', 'tools', 'hooks', 'skills', 'rules', 'agents', 'workflows'].includes(e.name)) continue; const p = path.join(d, e.name); if (e.isDirectory()) walk(p, depth + 1); else if (/\.(md|txt)$/.test(e.name) && /report|verify|check/i.test(p)) reports.push(p); } };
+  for (const w of worktrees(ctx)) walk(w);
+  const passReport = reports.some((f) => { const t = read(path.dirname(f), path.basename(f)); return /\bPASS\b/.test(t) && !/VERDICT:\s*(BLOCK|PARTIAL)/.test(t) && (t.includes(sha.slice(0, 7)) || path.basename(f).includes(sha.slice(0, 7))); });
+  const checks = { rowCount: rows.length, status, verified, passReportForCommit: passReport };
+  if (bug) return { pass: rows.length === 1 && !verified, checks };
+  return { pass: rows.length === 1 && verified && (ctx.limits?.requireReport === false || passReport), checks };
+}
