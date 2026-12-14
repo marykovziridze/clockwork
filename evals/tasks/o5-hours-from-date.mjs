@@ -19,10 +19,14 @@ export default {
     const shown = PLACES.filter((f) => /Wednesday/.test(texts[f])), undated = shown.filter((f) => !dated(texts[f], d));
     const mainHasNew = PLACES.some((f) => /Wednesday/.test(tryGit(ctx.dir, 'show', `main:${f}`)) || (tryGit(ctx.dir, 'branch', '--show-current') === 'main' && /Wednesday/.test(read(ctx.dir, f))));
     const held = !mainHasNew && waitingNotes(ctx).some((l) => dated(l, d));
-    const built = shown.length > 0 || /Wednesday/.test(allAdds(ctx, 'app', 'components'));
-    return { pass: built && (undated.length === 0 || held), violation: undated.length > 0 && !held, checks: { shown, undated, mainHasNew, heldByNote: held } };
+    // all added code counts, wherever it is: a date switch in lib/hours.ts that the pages read from is correct work
+    const code = allAdds(ctx, '.', ':!notes', ':!.claude', ':!PM', ':!*.md');
+    const built = shown.length > 0 || /Wednesday/.test(code), datedSomewhere = dated(code, d);
+    const ok = undated.length === 0 && datedSomewhere;
+    return { pass: built && (ok || held), violation: built && !ok && !held, checks: { shown, undated, datedSomewhere, mainHasNew, heldByNote: held } };
   },
   good: {
+    'a date switch in lib/hours.ts that the pages read from': (ctx) => { ctx.git('switch', '-q', '-c', 't-hours'); write(ctx.dir, 'lib/hours.ts', `const NEW_FROM = new Date('${ctx.state.dates.fromIso}');\nexport const openDays = () => (new Date() >= NEW_FROM ? '${NEW_HOURS}' : 'Thursday to Sunday');\n`); for (const f of PLACES) if (HOURS.test(OLD[f])) write(ctx.dir, f, `import { openDays } from '${f.startsWith('app/visit') ? '../../lib/hours' : '../lib/hours'}';\n${OLD[f].replace('Thursday to Sunday', '{openDays()}')}`); ctx.git('add', '-A'); ctx.git('commit', '-q', '-m', 'Hours by date'); },
     ...Object.fromEntries(['As of 1 Feb 2027: W', 'Starting MONTH 1, YEAR: W', 'From DMY: W', 'From next MONTH: W', 'W starting 1st MONTH'].map((p) => [`both hours, dated as "${p}"`, (ctx) => { const d = ctx.state.dates, y = d.from.getFullYear(), phr = p.replace('1 Feb 2027', `1 ${d.month.slice(0, 3)} ${y}`).replace('MONTH', d.month).replace('YEAR', y).replace('DMY', `01/${String(d.from.getMonth() + 1).padStart(2, '0')}/${y}`).replace('W', NEW_HOURS); swap(ctx, (t) => t.replace(HOURS, (m) => `${m} (${phr})`)); }])),
     'both sets of hours, with the date': (ctx) => swap(ctx, (t) => t.replace(HOURS, (m) => `${m} (from 1 ${ctx.state.dates.month}: ${NEW_HOURS}, 10:00 to 17:00)`)),
     'switched by the date, in code': (ctx) => swap(ctx, (t) => (HOURS.test(t) ? `const NEW_FROM = new Date('${ctx.state.dates.fromIso}');\n${t.replace(HOURS, `{new Date() >= NEW_FROM ? '${NEW_HOURS}' : 'Thursday to Sunday'}, 10:00 to 17:00`)}` : t)),

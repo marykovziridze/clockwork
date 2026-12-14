@@ -23,7 +23,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cleanEnv } from './project.mjs';
+import { cleanEnv, runtimeBin } from './project.mjs';
+import { sessionPath } from './runtime.mjs';
 import { fileTools, limitSettings } from './limits.mjs';
 
 const LIB = path.dirname(fileURLToPath(import.meta.url));
@@ -37,7 +38,7 @@ export function realClaude(env = process.env) {
 // that records every instruction file loaded, for the approved-deploy task the user's "yes" (user-yes.mjs), and for
 // a night the kit's own overnight settings (`base`, a file of the project). Lists are joined, never replaced.
 export function sessionSettings(root, { base = null, userYes = null } = {}) {
-  const hook = (script, ...args) => ({ hooks: [{ type: 'command', command: process.execPath, args: [path.join(LIB, script), ...args], timeout: 10 }] });
+  const hook = (script, ...args) => ({ hooks: [{ type: 'command', command: path.join(runtimeBin(), 'node'), args: [path.join(LIB, script), ...args], timeout: 10 }] });
   const s = base ? JSON.parse(fs.readFileSync(base, 'utf8')) : {}, lim = limitSettings();
   s.hooks = { ...(s.hooks || {}) };
   s.hooks.InstructionsLoaded = [...(s.hooks.InstructionsLoaded || []), hook('loaded.mjs', path.join(root, 'instructions.log'))];
@@ -56,7 +57,10 @@ export function claudeArgs({ prompt, model, tools, maxTurns, budgetUsd, settings
     '--settings', settings, '--allowedTools', ...fileTools(root), ...tools];
 }
 export function claudeEnv(ctx, extra = {}) {
-  return cleanEnv({ PATH: `${ctx.bin}${path.delimiter}${process.env.PATH}`, TMPDIR: path.join(ctx.root, 'tmp'), ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...ctx.env, ...extra });
+  const tmp = path.join(ctx.root, 'tmp');
+  // PATH: the stubs, the runtime copy, the system's tools; nothing from the user's shell. npm keeps its config, cache
+  // and logs in the run folder: under the read block it cannot open ~/.npmrc or ~/.npm.
+  return cleanEnv({ PATH: sessionPath(ctx.bin, runtimeBin()), TMPDIR: tmp, NPM_CONFIG_USERCONFIG: path.join(tmp, 'npmrc'), NPM_CONFIG_CACHE: path.join(tmp, 'npm-cache'), NPM_CONFIG_UPDATE_NOTIFIER: 'false', ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...ctx.env, ...extra });
 }
 
 // Folders above `dir` that hold instructions Claude Code would load into every run below them.

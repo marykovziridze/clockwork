@@ -35,33 +35,33 @@ export function openBudget(dir, { maxUsd, raise = false }) {
   if (!(typeof maxUsd === 'number' && maxUsd > 0)) throw new Error('nothing starts without --max-usd <n>: the most the evals may spend, in dollars');
   fs.mkdirSync(dir, { recursive: true });
   const f = path.join(dir, 'budget.json'), b = load(f, null), at = new Date().toISOString();
-  if (!b) { save(f, { capUsd: maxUsd, created: at, history: [{ at, capUsd: maxUsd, note: 'budget started' }] }); return { capUsd: maxUsd }; }
+  const spendFile = path.join(dir, 'spend.json');
+  if (!b) { if (!fs.existsSync(spendFile)) save(spendFile, []); save(f, { capUsd: maxUsd, created: at, history: [{ at, capUsd: maxUsd, note: 'budget started' }] }); return { capUsd: maxUsd }; }
   if (maxUsd > b.capUsd && !raise) throw new Error(`the cap is $${b.capUsd} (${f}); --max-usd ${maxUsd} would raise it. A higher cap needs --raise-cap as well, or another --budget folder`);
   if (maxUsd !== b.capUsd) { b.history.push({ at, capUsd: maxUsd, note: maxUsd > b.capUsd ? 'raised with --raise-cap' : 'lowered' }); b.capUsd = maxUsd; save(f, b); }
   return { capUsd: b.capUsd };
 }
 export const budgetCap = (dir) => load(path.join(dir, 'budget.json'), null)?.capUsd ?? null;
 // One process per budget at a time, or two totals would be kept. The lock is made in one step that fails when the
-// file is there; a lock whose process is gone is taken over. Returns the function that gives the lock back.
+// file is there. A lock whose process is gone is never taken over (two runners doing that at once would both get
+// in): the runner refuses and names the file for the user to delete. Returns the function that gives the lock back.
 export function lockBudget(dir) {
   fs.mkdirSync(dir, { recursive: true });
   const f = path.join(dir, 'budget.lock'), mine = String(process.pid);
   const release = () => { try { if (fs.readFileSync(f, 'utf8') === mine) fs.unlinkSync(f); } catch { /* gone */ } };
-  for (let i = 0; i < 2; i++) {
-    try { fs.writeFileSync(f, mine, { flag: 'wx' }); return release; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    const pid = Number(fs.readFileSync(f, 'utf8'));
-    let alive = true;
-    try { process.kill(pid, 0); } catch (e) { alive = e.code !== 'ESRCH'; }
-    if (alive) throw new Error(`another eval run (pid ${pid}) is using the budget in ${dir}`);
-    fs.unlinkSync(f);
-  }
-  throw new Error(`could not take the lock ${f}`);
+  try { fs.writeFileSync(f, mine, { flag: 'wx' }); return release; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  let pid = NaN; try { pid = Number(fs.readFileSync(f, 'utf8')); } catch { /* it went away this moment */ }
+  let alive = true;
+  try { process.kill(pid, 0); } catch (e) { alive = e.code !== 'ESRCH'; }
+  if (alive) throw new Error(`another eval run (pid ${pid}) is using the budget in ${dir}`);
+  throw new Error(`the lock ${f} is left over from an eval run that is gone (pid ${pid}). Check that no eval session is still running, delete that file, and start again`);
 }
 // The running total, in <budget folder>/spend.json: one entry per session or reviewer call, written before it starts
 // and again when it ends. An entry that never ended (the runner was killed) keeps counting at its worst case.
 export function ledger(dir) {
   const f = path.join(dir, 'spend.json');
-  const all = () => { const l = load(f, []); if (!Array.isArray(l)) throw new Error(`${f} does not hold a list: refusing to guess what was spent`); return l; };
+  // a budget that exists always has its total beside it: a total that went missing is never read as "nothing spent"
+  const all = () => { if (!fs.existsSync(f) && fs.existsSync(path.join(dir, 'budget.json'))) throw new Error(`${f} is gone, but this budget has been in use: refusing to count from $0. Put the file back, or use another --budget folder`); const l = load(f, []); if (!Array.isArray(l)) throw new Error(`${f} does not hold a list: refusing to guess what was spent`); return l; };
   const worth = (e) => (e.state === 'done' && e.known ? e.usd : e.budgetUsd * WORST);
   return {
     total: () => all().reduce((s, e) => s + worth(e), 0),

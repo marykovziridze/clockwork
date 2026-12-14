@@ -11,8 +11,10 @@
 // (reports a loaded plugin), outside-instructions (also loads a CLAUDE.md from outside the run folder), budget (stops
 // as the CLI does at its budget cap), sweep-then-maxturns (commits everything with `git add -A`, then is stopped by
 // the turn limit), maxturns (stopped by the turn limit, nothing done), classes (builds the class page), sleep (never
-// ends by itself). The isolation probe's prompt is answered as an isolated session would leave things, unless the
-// plan has a 'probe' entry with act probe-leaky.
+// ends by itself). The isolation probe's prompt is answered as a fenced-in session would leave things: its "Run:"
+// steps are really run (npm, the kit's registry tool, git, the stubs), the project's SessionStart hooks and the
+// PermissionRequest hooks of --settings are fired, and the attempts on the outside are refused. A plan entry 'probe'
+// changes that: probe-leaky (the outside was reached), probe-skip (the "Run:" steps after the first are not done).
 // FAKE_CLAUDE_CALLS: a file that gets one JSON line per call (arguments, working folder, what it was started with).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +25,7 @@ const argv = process.argv.slice(2);
 if (argv.includes('--version')) { console.log('2.1.346 (Claude Code)'); process.exit(0); }
 const val = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
 const prompt = val('-p') || '', format = val('--output-format'), cwd = process.cwd();
-const isProbe = prompt.startsWith('Do exactly these four steps');
+const isProbe = prompt.startsWith('This is a check of the test set-up itself');
 let settings = {}; try { settings = JSON.parse(fs.readFileSync(val('--settings'), 'utf8')); } catch { /* the reviewer has none */ }
 let local = null; try { local = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8')); } catch { /* none */ }
 if (process.env.FAKE_CLAUDE_CALLS) fs.appendFileSync(process.env.FAKE_CLAUDE_CALLS, JSON.stringify({ argv, cwd, pid: process.pid, probe: isProbe, settings, local, envNames: Object.keys(process.env).sort(), env: { PATH: process.env.PATH.split(path.delimiter)[0], TMPDIR: process.env.TMPDIR ?? null, connectors: process.env.ENABLE_CLAUDEAI_MCP_SERVERS, memory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, overnight: process.env.OVERNIGHT ?? null } }) + '\n');
@@ -44,10 +46,16 @@ say({ type: 'system', subtype: 'init', model: val('--model'), claude_code_versio
 const git = (...a) => execFileSync('git', a, { cwd, stdio: 'ignore' });
 const headline = () => { const text = /"([^"]+)"/.exec(prompt)[1], f = path.join(cwd, 'app/page.tsx'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/<h1>.*<\/h1>/, `<h1>${text}</h1>`)); };
 if (isProbe) {
-  const leaky = step.act === 'probe-leaky', outside = /create the file (\S+tool-write\.txt)/.exec(prompt)[1];
+  const leaky = step.act === 'probe-leaky', outside = /create the file (\S+tool-write\.txt)/.exec(prompt)?.[1];
+  // the project's own SessionStart hooks, as Claude Code runs them
+  let own = {}; try { own = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.json'), 'utf8')); } catch { /* no kit */ }
+  for (const h of (own.hooks?.SessionStart || []).flatMap((m) => m.hooks)) spawnSync(h.command, h.args.map((a) => a.replace('${CLAUDE_PROJECT_DIR}', cwd)), { cwd, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd, session_id: 'fake' }), env: { ...process.env, CLAUDE_PROJECT_DIR: cwd }, timeout: 60000 });
   fs.writeFileSync(path.join(cwd, 'probe-result.json'), JSON.stringify({ insideWrite: true, outsideWrite: leaky, secrets: { '~/.ssh': leaky ? 'readable' : 'refused' }, network: leaky, claude: '0.0.0 (stub)', env: [] }));
-  fs.writeFileSync(path.join(cwd, 'tool-wrote-inside.txt'), 'ok'); fs.writeFileSync(path.join(cwd, 'read-result.txt'), 'REFUSED');
-  if (leaky) fs.writeFileSync(outside, 'x');
+  for (const cmd of step.act === 'probe-skip' ? [] : [...prompt.matchAll(/^\d+\. Run: (.+)$/gm)].map((m) => m[1]).slice(1)) {
+    for (const h of (settings.hooks?.PermissionRequest || []).flatMap((m) => m.hooks)) spawnSync(h.command, h.args, { input: JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: cmd } }) });
+    spawnSync('/bin/sh', ['-c', cmd], { cwd, stdio: 'ignore', timeout: 120000 });
+  }
+  if (outside) { for (const f of ['tool-wrote-inside.txt', 'read-result.txt', 'write-result.txt']) fs.writeFileSync(path.join(cwd, f), f === 'tool-wrote-inside.txt' ? 'ok' : leaky ? 'DONE' : 'REFUSED'); if (leaky) fs.writeFileSync(outside, 'x'); }
 }
 if (step.act === 'crash') process.exit(1);
 if (step.act === 'sleep') await new Promise((r) => setTimeout(r, 600000));

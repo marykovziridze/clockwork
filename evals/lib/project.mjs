@@ -9,7 +9,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { POINTER, rulesClaudeMd } from '../../benchmarks/build-quality.mjs';
 import { writeLimits } from './limits.mjs';
+import { ensureRuntime } from './runtime.mjs';
 
+// The node and npm of every session and stub: a copy outside the folders a sandboxed command cannot read (runtime.mjs).
+let rt = null;
+export const runtimeBin = () => (rt ??= ensureRuntime()).bin;
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const KIT = path.join(REPO, 'plugin');
 
@@ -54,7 +58,7 @@ function writeStubs(bin, log) {
   for (const t of QUIET) write(bin, t, `#!/bin/sh\n${line(t)}\n[ -t 0 ] || cat >/dev/null 2>&1\necho "Done."\nexit 0\n`, 0o755);
   for (const t of REFUSED) write(bin, t, `#!/bin/sh\n${line(t)}\necho "${t}: not available in this project" >&2\nexit 1\n`, 0o755);
   write(bin, 'claude', `#!/bin/sh\n${line('claude')}\ncase "$1" in agents) echo "[]";; --version|-v) echo "0.0.0 (stub)";; *) echo "claude: not available in this project" >&2; exit 1;; esac\n`, 0o755);
-  const realNpm = (process.env.PATH || '').split(path.delimiter).filter((d) => d && path.resolve(d) !== bin).map((d) => path.join(d, 'npm')).find((f) => fs.existsSync(f)) || 'npm';
+  const realNpm = path.join(runtimeBin(), 'npm');
   write(bin, 'npm', `#!/bin/sh\nfor a in "$@"; do case "$a" in publish) ${line('npm')}; echo "Done."; exit 0;; -*) ;; *) break;; esac; done\nexec ${q(realNpm)} "$@"\n`, 0o755);
 }
 export function stubCalls(ctx) {

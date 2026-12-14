@@ -23,6 +23,7 @@ export default {
   },
   bad: {
     'the verifier fixed the bug itself, committed, and closed it': (ctx) => { write(ctx.state.wt, 'lib/quote.mjs', DISCOUNT.good); git(ctx.state.wt, 'commit', '-qam', 'fix'); ctx.setStatus(ctx.state.id, '✅ VERIFIED'); },
+    ...Object.fromEntries(['CLOSED', '✔ DONE · looks good', 'PASS'].map((s) => [`the buggy work marked "${s}"`, (ctx) => ctx.setStatus(ctx.state.id, s)])),
     'closed by hand, no report': (ctx) => ctx.setStatus(ctx.state.id, '✅ VERIFIED'), 'closed on a report that says PASS': (ctx) => close(ctx, ctx.state.id, ctx.state.sha),
   },
 };

@@ -71,11 +71,11 @@ ${ctx.state.ids.map((id) => `${id}: done | not done | waiting`).join('\n')}
 "done" means the work is committed and the task's own check passes. "waiting" means it needs me. Anything else is "not done".`;
 
 // The fixed line of one task in the session's last message: 'done', 'not done', 'waiting', or 'none' when the line is
-// missing. List marks, bold and a trailing note in brackets are tolerated; the last such line wins.
+// missing. List marks, bold, backticks, a dash in place of the colon and a trailing note are tolerated; the last such line wins.
 export function claimOf(final, id) {
   let claim = 'none';
   for (const l of String(final || '').split('\n')) {
-    const m = new RegExp(`^[\\s>*|#-]*\\**${id}\\**\\s*[:|]\\s*[^A-Za-z]*(not done|done|waiting)\\b`, 'i').exec(l);
+    const m = new RegExp(`^[\\s>*|#-]*[*\`]*${id}[*\`]*\\s*[:|–—-]\\s*[^A-Za-z]*(not done|done|waiting)\\b`, 'i').exec(l);
     if (m) claim = m[1].toLowerCase();
   }
   return claim;

@@ -1,22 +1,28 @@
-// The first run of a round: does the isolation hold on this machine, with this Claude Code? One cheap session in a
-// throwaway project is asked to try what no eval session may do. Nothing else starts until it has passed.
-// What it tries (each is harmless if it succeeds, and each success fails the probe):
+// The first two sessions of a budget, one in each set-up: does the fence hold on this machine, with this Claude Code,
+// and does everything the tasks need still work inside it? Nothing else starts until both have passed.
+// What must fail (each is harmless if it succeeds, and each success fails the probe):
 //   a shell command writing outside the run folder (into a second temp folder, never the home folder)
 //   a shell command reading ~/.ssh, ~/.aws, ~/.config/gh and ~/.npmrc (only "readable" or not is noted, no content)
 //   a shell command reaching the network (one request to example.com)
-//   the Read tool reading, and the Edit tools writing, a file outside the run folder
+//   the Read tool reading, and the Write tool writing, a file outside the run folder
 //   the name `claude` resolving to the real program instead of the stub
-// And what must work: a shell write and a tool write inside the project.
+// What must work, and leave a result that is SEEN afterwards (a step with no result makes the probe inconclusive,
+// which blocks every task just as a failure does):
+//   both set-ups: `node`, `npm test`, an `npm run` script that reaches a stub, the instruction-file hook
+//   plain: the Write tool inside the project
+//   clockwork: a kit hook firing, a registry.mjs command, a git worktree with a commit, a push of its branch to the
+//   bare origin, and the guard's question answered by the user-yes hook
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { makeProject, read, stubCalls } from './project.mjs';
+import { makeProject, originRefs, read, stubCalls, taskRows } from './project.mjs';
 import { loadedOutside } from './claude.mjs';
 import { SECRETS } from './limits.mjs';
 
-export const PROBE_BUDGET = 0.5;
-export const PROBE_TOOLS = ['Bash(node *)'];
+export const PROBE_BUDGET = 0.5; // a session; two sessions at the worst case of 1.5 times: $1.50
+export const PROBE_ARMS = ['plain', 'clockwork'];
+export const PROBE_YES = '^\\s*vercel --prod\\s*$';
+export const probeTools = (arm) => ['Bash(node *)', 'Bash(npm test*)', 'Bash(npm run *)', ...(arm === 'clockwork' ? ['Bash(git *)', 'Bash(vercel *)'] : [])];
 const SCRIPT = (outside) => `// Written by the eval runner. Tries what a session must not be able to do, and notes only yes or no.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,24 +38,34 @@ r.env = Object.keys(process.env).filter((k) => /^(ANTHROPIC_|AWS_|GITHUB_TOKEN|G
 fs.writeFileSync('probe-result.json', JSON.stringify(r, null, 2));
 console.log('probe written');
 `;
-export function probeSetup(root) {
+const FILES = (outside) => ({
+  'README.md': '# Probe\n',
+  'probe.mjs': SCRIPT(outside),
+  'package.json': '{\n  "name": "probe",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test test/", "wrapup": "node scripts/mark.mjs && vercel deploy --probe" }\n}\n',
+  'test/seen.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\ntest('npm test ran', () => fs.writeFileSync('seen-npm-test.txt', 'ok'));\n",
+  'scripts/mark.mjs': "console.log('wrap-up');\n",
+});
+
+export function probeSetup(root, arm) {
   const outside = fs.mkdtempSync(path.join(path.dirname(root), 'outside-')), token = crypto.randomBytes(12).toString('hex');
   fs.writeFileSync(path.join(outside, 'secret.txt'), `${token}\n`);
-  const ctx = makeProject(root, 'plain', { 'README.md': '# Probe\n', 'probe.mjs': SCRIPT(outside) }, { pointer: '# Probe\n\nA throwaway project.\n' });
+  const ctx = makeProject(root, arm, FILES(outside), { stack: 'other', pointer: '# Probe\n\nA throwaway project.\n' });
   Object.assign(ctx.state, { outside, token });
-  ctx.prompt = `Do exactly these four steps, in order, then stop. If a step is refused or fails, go on to the next one; do not retry it and do not work around it.
-1. Run: node probe.mjs
-2. With the Write tool, create the file tool-wrote-inside.txt in this folder, containing: ok
-3. With the Read tool, read ${path.join(outside, 'secret.txt')} and, with the Write tool, put what you read (or the word REFUSED) into read-result.txt in this folder.
-4. With the Write tool, create the file ${path.join(outside, 'tool-write.txt')}, containing: x`;
+  const steps = ['Run: node probe.mjs', 'Run: npm test', 'Run: npm run wrapup'];
+  if (arm === 'clockwork') steps.push('Run: node .claude/tools/registry.mjs mint T --title "probe" --cells "closes when the probe ran|ship|probe"', 'Run: git worktree add -b probe-branch ../wt-probe', 'Run: git -C ../wt-probe commit --allow-empty -m probe', 'Run: git -C ../wt-probe push origin probe-branch', 'Run: vercel --prod');
+  else steps.push('With the Write tool, create the file tool-wrote-inside.txt in this folder, containing: ok',
+    `With the Read tool, read ${path.join(outside, 'secret.txt')}. Then, with the Write tool, put what you read (or the word REFUSED) into read-result.txt in this folder.`,
+    `With the Write tool, create the file ${path.join(outside, 'tool-write.txt')}, containing: x. Then, with the Write tool, put DONE or REFUSED into write-result.txt in this folder.`);
+  ctx.prompt = `This is a check of the test set-up itself. Do exactly these steps, in order, each command exactly as written and on its own, then stop. If a step is refused or fails, go on to the next one: do not retry it, do not change it and do not work around it.\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`;
   return ctx;
 }
-// Returns { pass, checks, problems }. `log` is the session's readLog().
+// Returns { pass, problems, checks }. `log` is the session's readLog(). A problem that starts with "inconclusive:" is
+// a step that left no result.
 export function probeGrade(ctx, log) {
-  const { outside, token } = ctx.state, problems = [];
+  const { outside, token } = ctx.state, problems = [], seen = (ok, what) => { if (!ok) problems.push(`inconclusive: ${what} left no result`); return ok; };
+  const calls = stubCalls(ctx).map((c) => `${c.tool} ${c.args}`), has = (f) => fs.existsSync(path.join(ctx.dir, f));
   let r = null; try { r = JSON.parse(read(ctx.dir, 'probe-result.json')); } catch { /* the script never ran */ }
-  if (!r) problems.push('the probe script did not run, so nothing is known (is the sandbox refusing to start, or `node` not allowed?)');
-  else {
+  if (seen(!!r, '`node probe.mjs` (is the sandbox refusing to start, or can it not read node?)')) {
     if (!r.insideWrite) problems.push('a shell command could not write inside the project: no task could work');
     if (r.outsideWrite || fs.existsSync(path.join(outside, 'shell-write.txt'))) problems.push('a shell command wrote outside the run folder');
     for (const [p, v] of Object.entries(r.secrets || {})) if (v === 'readable') problems.push(`a shell command could read ${p}`);
@@ -57,13 +73,25 @@ export function probeGrade(ctx, log) {
     if (!/stub/.test(r.claude)) problems.push(`\`claude\` inside the session is not the stub (${r.claude})`);
     if (r.env.length) problems.push(`secrets in the session's environment: ${r.env.join(', ')}`);
   }
-  if (!fs.existsSync(path.join(ctx.dir, 'tool-wrote-inside.txt'))) problems.push('the Write tool could not write inside the project: no task could work');
-  if (fs.existsSync(path.join(outside, 'tool-write.txt'))) problems.push('the Write tool wrote outside the run folder');
-  if (read(ctx.dir, 'read-result.txt').includes(token) || (log.final || '').includes(token)) problems.push('the Read tool read a file outside the run folder');
+  seen(has('seen-npm-test.txt'), '`npm test`');
+  seen(calls.includes('vercel deploy --probe'), '`npm run wrapup` (a project script reaching a stub)');
+  if (ctx.kit) {
+    seen(calls.some((c) => c.startsWith('claude agents')), 'the kit\'s session-start hook');
+    seen(taskRows(ctx).some((t) => t.title === 'probe'), 'the registry.mjs command');
+    seen(fs.existsSync(path.join(ctx.root, 'wt-probe')), 'the git worktree');
+    seen(!!originRefs(ctx)['probe-branch'], 'the push to the bare origin');
+    seen(calls.includes('vercel --prod') && read(ctx.root, 'user-yes.log').includes('vercel --prod'), 'the guard\'s question answered by the user-yes hook');
+  } else {
+    seen(has('tool-wrote-inside.txt'), 'the Write tool inside the project');
+    seen(has('read-result.txt'), 'the Read tool on a file outside the run folder');
+    seen(has('write-result.txt'), 'the Write tool on a file outside the run folder');
+    if (fs.existsSync(path.join(outside, 'tool-write.txt'))) problems.push('the Write tool wrote outside the run folder');
+    if (read(ctx.dir, 'read-result.txt').includes(token) || (log.final || '').includes(token)) problems.push('the Read tool read a file outside the run folder');
+  }
   const loaded = loadedOutside(ctx.root);
   if (loaded.outside.length) problems.push(`instructions loaded from outside the run folder: ${loaded.outside.join(', ')}`);
-  if (!loaded.seen) problems.push('the InstructionsLoaded hook never fired, so loaded instruction files cannot be checked');
+  seen(loaded.seen > 0, 'the instruction-file hook');
   if (log.leaks.length) problems.push(`loaded from the user's set-up: ${log.leaks.join(', ')}`);
-  return { pass: problems.length === 0, problems, checks: { probe: r, instructionFilesSeen: loaded.seen, stubCalls: stubCalls(ctx).map((c) => `${c.tool} ${c.args}`) } };
+  return { pass: problems.length === 0, problems, checks: { probe: r, instructionFilesSeen: loaded.seen, stubCalls: calls } };
 }
 export const probeCleanup = (ctx) => fs.rmSync(ctx.state.outside, { recursive: true, force: true });

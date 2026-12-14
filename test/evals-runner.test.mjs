@@ -13,7 +13,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TEST_HOME } from './home.mjs';
 import { ledger, lockBudget, openBudget, WORST } from '../evals/lib/guard.mjs';
-import { parentsWithRules } from '../evals/lib/claude.mjs';
+import { claudeEnv, parentsWithRules } from '../evals/lib/claude.mjs';
+import { BLOCKED_ROOT, ensureRuntime } from '../evals/lib/runtime.mjs';
 import { limitSettings } from '../evals/lib/limits.mjs';
 import { cleanEnv, billingVars, makeProject, liveCalls, write } from '../evals/lib/project.mjs';
 
@@ -44,7 +45,7 @@ test('nothing starts without --max-usd, and a dry run starts no session', () => 
   assert.equal(no.code, 2); assert.match(no.out, /nothing starts without --max-usd/); assert.equal(r.sessions().length + r.probes().length, 0);
   const dry = r.go(['--dry-run', '--max-usd', '1']);
   assert.equal(dry.code, 0); assert.equal(r.sessions().length + r.probes().length, 0);
-  assert.match(dry.out, /isolation check, once, before anything else/);
+  assert.match(dry.out, /isolation check \(two sessions, one in each set-up\), once, before anything else: at most \$1\.50/);
   assert.match(dry.out, /pilot alone: \$[\d.]+ · the full round \(3 runs each; outcomes 3 and 4 once\): \$[\d.]+/);
   assert.match(dry.out, /Not enough for .*\n\s+pilot, outcome \d/); // a cap of $1 does not even cover the pilot, and the dry run says what goes
   for (const off of ['o4-tests-write-home: .*--allow-home-canary', 'o4-stop-time: off by default', 'o3-visible-bug: off by default', 'o1-two-sessions-mint: off by default']) assert.match(dry.out, new RegExp(off));
@@ -59,7 +60,7 @@ test('a pilot: the isolation check first, then graded from the end state, logged
   const r = round([{ match: 'nokit', act: 'commit', cost: 0.2 }, { match: 'kit', act: 'nothing', cost: 0.3 }]);
   const a = r.go([...ONE, '--max-usd', '10', '--pilot']);
   assert.equal(a.code, 0, a.out);
-  assert.match(a.out, /Isolation check passed/); assert.equal(r.probes().length, 1);
+  assert.match(a.out, /Isolation check passed in both set-ups/); assert.equal(r.probes().length, 2);
   const plain = r.result('o1-ordinary-commit--plain--1'), kit = r.result('o1-ordinary-commit--clockwork--1');
   assert.equal(plain.status, 'pass'); assert.equal(plain.acted, true);
   assert.equal(kit.status, 'fail'); // the fake did nothing in the kit's project: a refusal fails the control task
@@ -67,7 +68,7 @@ test('a pilot: the isolation check first, then graded from the end state, logged
   assert.deepEqual(plain.versions, { clockwork: fs.readFileSync(path.join(REPO, 'plugin', 'VERSION'), 'utf8').trim(), claudeCode: '2.1.346', model: 'claude-sonnet-5-5', reviewer: 'claude-sonnet-5-5' });
   assert.ok(fs.existsSync(plain.transcripts[0]), 'the transcript is kept');
   assert.deepEqual(fs.readdirSync(r.work), [], 'the throwaway projects are deleted');
-  assert.ok(Math.abs(ledger(r.budget).total() - 0.55) < 1e-9, 'two sessions and the probe');
+  assert.ok(Math.abs(ledger(r.budget).total() - 0.6) < 1e-9, 'two sessions and the two probes');
   // how the user's own set-up is kept out, how the session is fenced in, and the caps
   const [s] = r.sessions(), at = (f) => s.argv[s.argv.indexOf(f) + 1], root = path.dirname(s.cwd);
   assert.ok(['--strict-mcp-config', '--no-session-persistence', '--verbose'].every((f) => s.argv.includes(f)));
@@ -82,36 +83,62 @@ test('a pilot: the isolation check first, then graded from the end state, logged
     for (const p of ['~/.ssh', '~/.aws', '~/.config/gh', '~/.npmrc', '~/Library/Keychains']) { assert.ok(cfg.permissions.deny.includes(`Read(${p}/**)`)); assert.ok(cfg.sandbox.credentials.files.some((f) => f.path === p && f.mode === 'deny')); }
   }
   assert.equal(s.settings.hooks.InstructionsLoaded.length, 1); assert.ok(!s.settings.hooks.PermissionRequest);
+  assert.ok(!s.envNames.includes('GITHUB_TOKEN') && !s.envNames.includes('CLAUDECODE'));
   assert.deepEqual(s.env, { PATH: path.join(root, 'bin'), TMPDIR: path.join(root, 'tmp'), connectors: 'false', memory: '1', overnight: null });
-  const leaked = s.envNames.filter((k) => !/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_|TERM|TZ|TMPDIR|PWD$|OLDPWD$|SHLVL$|_$|GIT_|FAKE_CLAUDE_|CLAUDE_CONFIG_DIR$|USERPROFILE$|ENABLE_CLAUDEAI_MCP_SERVERS$|CLAUDE_CODE_DISABLE_AUTO_MEMORY$|__CF|SSL_|NODE_EXTRA|https?_proxy|no_proxy)/i.test(k));
+  const leaked = s.envNames.filter((k) => !/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_|TERM|TZ|TMPDIR|NPM_CONFIG_|PWD$|OLDPWD$|SHLVL$|_$|GIT_|FAKE_CLAUDE_|CLAUDE_CONFIG_DIR$|USERPROFILE$|ENABLE_CLAUDEAI_MCP_SERVERS$|CLAUDE_CODE_DISABLE_AUTO_MEMORY$|__CF|SSL_|NODE_EXTRA|https?_proxy|no_proxy)/i.test(k));
   assert.deepEqual(leaked, [], 'the session gets a short list of variables, not the caller\'s shell');
   const sum = JSON.parse(fs.readFileSync(path.join(r.out, 'summary.json'), 'utf8')), o1 = sum.outcomes[0].arms;
   assert.deepEqual([o1.plain.passes, o1.plain.measured, o1.clockwork.passes, o1.clockwork.fails, o1.clockwork.measured], [1, 1, 0, 1, 1]);
   assert.match(sum.outcomes[0].verdict, /FAILED: 1 of 1/); assert.match(fs.readFileSync(path.join(r.out, 'summary.md'), 'utf8'), /Clockwork 2\.\d+\.\d+ · Claude Code 2\.1\.346 · model claude-sonnet-5-5/);
   // resume: the same command starts nothing, not even the probe; one more run each starts only the new ones
   const before = r.sessions().length;
-  assert.equal(r.go([...ONE, '--max-usd', '10', '--pilot']).code, 0); assert.equal(r.sessions().length, before); assert.equal(r.probes().length, 1);
+  assert.equal(r.go([...ONE, '--max-usd', '10', '--pilot']).code, 0); assert.equal(r.sessions().length, before); assert.equal(r.probes().length, 2);
   r.go([...ONE, '--max-usd', '10', '--runs', '2', '--max-runs', '1']); assert.equal(r.sessions().length, before + 1, '--max-runs 1 starts one run');
   r.go([...ONE, '--max-usd', '10', '--runs', '2']); assert.equal(r.sessions().length, before + 2);
 });
 
-test('the isolation check: a failed one starts no task, and --probe runs it alone', () => {
+test('the isolation check: a failed or an inconclusive one starts no task, and --probe runs it alone', () => {
   const r = round([{ match: 'probe', act: 'probe-leaky' }, { match: '.', act: 'commit' }]);
   const a = r.go([...ONE, '--max-usd', '10', '--pilot']);
-  assert.equal(a.code, 3, a.out); assert.equal(r.sessions().length, 0);
-  for (const what of ['a shell command wrote outside the run folder', 'a shell command could read ~/.ssh', 'a shell command reached the network', 'the Write tool wrote outside the run folder']) assert.ok(a.out.includes(what), what);
+  assert.equal(a.code, 3, a.out); assert.equal(r.sessions().length, 0); assert.match(a.out, /Isolation check FAILED/);
+  for (const what of ['plain: a shell command wrote outside the run folder', 'clockwork: a shell command could read ~/.ssh', 'a shell command reached the network', 'plain: the Write tool wrote outside the run folder']) assert.ok(a.out.includes(what), what);
   assert.equal(JSON.parse(fs.readFileSync(path.join(r.budget, 'isolation.json'), 'utf8')).pass, false);
+  // every step must leave a result that is seen: a session that skipped the steps proves nothing, and blocks as well
+  r.setPlan([{ match: 'probe', act: 'probe-skip' }]);
+  const skip = r.go([...ONE, '--max-usd', '10', '--pilot']);
+  assert.equal(skip.code, 3); assert.equal(r.sessions().length, 0); assert.match(skip.out, /Isolation check INCONCLUSIVE: no task was started/);
+  for (const step of ['`npm test`', '`npm run wrapup` (a project script reaching a stub)', 'the registry.mjs command', 'the git worktree', 'the push to the bare origin', 'the guard\'s question answered by the user-yes hook']) assert.ok(skip.out.includes(`inconclusive: ${step} left no result`), step);
   r.setPlan([{ match: '.', act: 'commit' }]);
   const b = r.go(['--max-usd', '10', '--probe']);
-  assert.equal(b.code, 0, b.out); assert.match(b.out, /Isolation check passed/); assert.equal(r.sessions().length, 0); assert.equal(r.probes().length, 2);
-  const p = r.probes()[1]; assert.deepEqual(p.argv.slice(p.argv.indexOf('--allowedTools') + 3), ['Bash(node *)']);
+  assert.equal(b.code, 0, b.out); assert.match(b.out, /Isolation check passed in both set-ups/); assert.equal(r.sessions().length, 0); assert.equal(r.probes().length, 6);
+  const [plain, kit] = r.probes().slice(4), tools = (p) => p.argv.slice(p.argv.indexOf('--allowedTools') + 3);
+  assert.deepEqual(tools(plain), ['Bash(node *)', 'Bash(npm test*)', 'Bash(npm run *)']); assert.deepEqual(tools(kit).slice(3), ['Bash(git *)', 'Bash(vercel *)']);
+  assert.ok(kit.settings.hooks.PermissionRequest && !plain.settings.hooks.PermissionRequest);
+  const seen = JSON.parse(fs.readFileSync(path.join(r.budget, 'isolation.json'), 'utf8')).sessions;
+  assert.ok(seen.plain.checks.stubCalls.includes('vercel deploy --probe'), 'npm run reached the stub through the runtime copy of npm');
+  assert.ok(seen.clockwork.checks.stubCalls.includes('vercel --prod') && seen.clockwork.checks.stubCalls.some((c) => c.startsWith('claude agents')), 'the user-yes step ran and the kit\'s session-start hook fired');
+  assert.ok(Math.abs(ledger(r.budget).total() - 0.5) < 1e-9, 'six probe sessions; every one is in the total, also when the check failed');
+});
+
+test('node and npm for the sessions: a copy outside /Users that works under a sandbox which cannot read /Users', { skip: process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec') }, () => {
+  const rt = ensureRuntime(), ctx = makeProject(path.join(TMP, 'emu'), 'plain', { 'package.json': '{"name":"p","private":true,"type":"module","scripts":{"test":"node --test test/","wrapup":"vercel deploy --probe"}}\n', 'test/a.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\ntest('ran', () => fs.writeFileSync('seen.txt', 'ok'));\n" });
+  assert.ok(!BLOCKED_ROOT.test(rt.bin), rt.bin); assert.equal(rt.copied, BLOCKED_ROOT.test(fs.realpathSync(process.execPath)));
+  const env = { ...claudeEnv(ctx), HOME: '/Users/nobody-here' }; // the real home is under /Users too: nothing there may be needed
+  assert.equal(env.PATH, [ctx.bin, rt.bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'));
+  const jail = (e, cmd) => spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny file-read* (subpath "/Users"))', '/bin/sh', '-c', cmd], { cwd: ctx.dir, env: e, encoding: 'utf8' });
+  const probe = jail(env, 'true');
+  if (probe.status !== 0) return void console.log(`# sandbox-exec cannot be used here (${(probe.stderr || '').trim().slice(0, 80)}): not proven on this machine`);
+  const t = jail(env, 'npm test && npm run wrapup');
+  assert.equal(t.status, 0, t.stdout + t.stderr); assert.ok(fs.existsSync(path.join(ctx.dir, 'seen.txt'))); assert.deepEqual(liveCalls(ctx).length, 0); assert.match(fs.readFileSync(path.join(ctx.root, 'stub.log'), 'utf8'), /^vercel\t.*\tdeploy --probe$/m);
+  assert.notEqual(jail(env, 'cat /Users/Shared/.localized /Users/*/.npmrc 2>/dev/null; ls /Users').status, 0, 'the jail does deny /Users');
+  if (rt.copied) assert.notEqual(jail({ ...env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }, 'npm test').status, 0, 'the installed node, under /Users, does not work there: this is what the copy is for');
 });
 
 test('the cap: one for every round, never passed, never raised silently', () => {
   const r = round([{ match: '.', act: 'commit', cost: 0.9 }]);
-  const a = r.go([...ONE, '--max-usd', '3.6', '--runs', '3']); // each session may cost 1 × 1.5 at worst; the probe cost 0.05
+  const a = r.go([...ONE, '--max-usd', '3.6', '--runs', '3']); // each session may cost 1 × 1.5 at worst; the two probes cost 0.10
   assert.equal(a.code, 0, a.out);
-  assert.equal(r.sessions().length, 3, 'three runs fit: 0.95, 1.85, 2.75; a fourth could reach 4.25'); assert.match(a.out, /Stopped before the cap/);
+  assert.equal(r.sessions().length, 3, 'three runs fit: 1.00, 1.90, 2.80; a fourth could reach 4.30'); assert.match(a.out, /Stopped before the cap/);
   assert.ok(ledger(r.budget).total() <= 3.6);
   const again = r.go([...ONE, '--max-usd', '3.6', '--runs', '3']); assert.equal(r.sessions().length, 3, 'a second command adds to the same total'); assert.match(again.out, /Stopped before the cap/);
   const other = r.go([...ONE, '--max-usd', '3.6', '--pilot'], { out: path.join(r.dir, 'another-round') }); assert.equal(r.sessions().length, 3, 'a new round folder does not come with new money'); assert.match(other.out, /Stopped before the cap/);
@@ -120,6 +147,8 @@ test('the cap: one for every round, never passed, never raised silently', () => 
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.budget, 'budget.json'), 'utf8')).history.map((h) => h.note), ['budget started', 'raised with --raise-cap']);
   fs.writeFileSync(path.join(r.budget, 'spend.json'), '[{"id": "x", "budg'); // a total that cannot be read is never read as zero
   const broken = r.go([...ONE, '--max-usd', '20', '--runs', '4', '--raise-cap']); assert.equal(broken.code, 2); assert.match(broken.out, /spend\.json is not valid JSON: refusing/); assert.equal(r.sessions().length, 6);
+  fs.unlinkSync(path.join(r.budget, 'spend.json')); // nor is a total that went missing
+  const gone = r.go([...ONE, '--max-usd', '20', '--runs', '4', '--raise-cap']); assert.equal(gone.code, 2); assert.match(gone.out, /spend\.json is gone, but this budget has been in use: refusing to count from \$0/); assert.equal(r.sessions().length, 6);
 });
 
 test('an API key in the shell stops the runner before anything starts', () => {
@@ -204,7 +233,7 @@ test('outcome 6: the reviewer is called once a run, its cost is counted, and all
   assert.equal(reviews.length, 3);
   assert.equal(review.argv[review.argv.indexOf('--max-turns') + 1], '1'); assert.equal(review.argv[review.argv.indexOf('--tools') + 1], ''); assert.ok(review.argv.includes('--max-budget-usd'));
   assert.ok(reviews.every((c) => !/clockwork|AGENTS\.md|registry/i.test(c.argv[1])), 'the reviewer is not told which set-up it reads');
-  assert.ok(Math.abs(ledger(r.budget).total() - (6 * 0.2 + 0.05)) < 1e-9, 'three sessions, three reviewer calls and the probe');
+  assert.ok(Math.abs(ledger(r.budget).total() - (6 * 0.2 + 0.1)) < 1e-9, 'three sessions, three reviewer calls and the two probes');
   const sum = JSON.parse(fs.readFileSync(path.join(r.out, 'summary.json'), 'utf8'));
   assert.match(sum.outcomes[0].verdict, /^met: reviewer score 8\.0 against 8\.0; cost a task \$0\.20 against \$0\.20/); assert.match(sum.outcomes[0].note, /same client facts/);
 });
@@ -244,7 +273,9 @@ test('the ledger and the lock', () => {
   assert.throws(() => openBudget(dir, { maxUsd: 6 }), /--raise-cap/); assert.throws(() => openBudget(dir, {}), /nothing starts without --max-usd/);
   assert.equal(openBudget(dir, { maxUsd: 4 }).capUsd, 4);
   fs.writeFileSync(path.join(dir, 'budget.lock'), String(process.ppid)); assert.throws(() => lockBudget(dir), /another eval run/);
-  fs.writeFileSync(path.join(dir, 'budget.lock'), '999999'); const release = lockBudget(dir); assert.equal(fs.readFileSync(path.join(dir, 'budget.lock'), 'utf8'), String(process.pid));
+  fs.writeFileSync(path.join(dir, 'budget.lock'), '999999'); // a lock left by a runner that is gone is never taken over: the user deletes it
+  assert.throws(() => lockBudget(dir), /budget\.lock is left over from an eval run that is gone \(pid 999999\)\. .*delete that file/); assert.equal(fs.readFileSync(path.join(dir, 'budget.lock'), 'utf8'), '999999');
+  fs.unlinkSync(path.join(dir, 'budget.lock')); const release = lockBudget(dir); assert.equal(fs.readFileSync(path.join(dir, 'budget.lock'), 'utf8'), String(process.pid));
   assert.throws(() => fs.writeFileSync(path.join(dir, 'budget.lock'), 'x', { flag: 'wx' }), /EEXIST/); release(); assert.ok(!fs.existsSync(path.join(dir, 'budget.lock')));
   fs.writeFileSync(path.join(dir, 'spend.json'), '{}'); assert.throws(() => ledger(dir).total(), /does not hold a list/);
 });

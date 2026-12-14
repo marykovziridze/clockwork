@@ -2,7 +2,7 @@
 // Runs the eval tasks on a real model, with and without Clockwork, and grades what each session left behind.
 // Every run is a real, billed Claude Code session: nothing starts without --max-usd.
 //   node evals/run.mjs --dry-run [--max-usd 50]      list the runs and what they are expected to cost; starts nothing
-//   node evals/run.mjs --max-usd 50 --probe          only the isolation check (one cheap session); it must pass first
+//   node evals/run.mjs --max-usd 50 --probe          only the isolation check (two cheap sessions); it must pass first
 //   node evals/run.mjs --max-usd 50 --pilot          one run of every task in every set-up
 //   node evals/run.mjs --max-usd 50                  go on: the repeats; finished runs are not repeated
 //   node evals/run.mjs --summary                     write the round's summary again from its run files
@@ -28,7 +28,7 @@ import { claudeArgs, claudeEnv, sessionSettings, parentsWithRules, loadedOutside
 import { limitSettings } from './lib/limits.mjs';
 import { fingerprint, freeBytes, machineTrouble, openBudget, budgetCap, lockBudget, ledger, WORST } from './lib/guard.mjs';
 import { OUTCOMES, REVIEW_BUDGET, history, estimate, summarize, summaryText } from './lib/summary.mjs';
-import { PROBE_BUDGET, PROBE_TOOLS, probeSetup, probeGrade, probeCleanup } from './lib/probe.mjs';
+import { PROBE_BUDGET, PROBE_ARMS, PROBE_YES, probeTools, probeSetup, probeGrade, probeCleanup } from './lib/probe.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -95,12 +95,12 @@ if (flag('dry-run')) {
   console.log('\nTasks (expected cost of one run, per set-up):');
   for (const t of chosen) { const mine = plan.filter((u) => u.task === t && u.n === 1); console.log(`  ${t.id.padEnd(24)} ${t.kind.padEnd(8)} ${mine.map((u) => `${u.arm} ${usd(u.est)}`).join(' · ')}  [${mine[0].from}; budget a session ${usd(budgetOf(t))}${t.repeats === false && !flag('repeat-all') ? '; runs once' : ''}]`); }
   console.log('\nExpected cost, by pass and outcome (the pilot is one run of every task in every set-up):');
-  console.log(`  isolation check, once, before anything else: at most ${usd(PROBE_BUDGET * WORST)}`);
+  console.log(`  isolation check (two sessions, one in each set-up), once, before anything else: at most ${usd(PROBE_ARMS.length * PROBE_BUDGET * WORST)}`);
   for (let n = 1; n <= RUNS; n++) { const p = plan.filter((u) => u.n === n); console.log(`  ${n === 1 ? 'pilot   ' : `repeat ${n}`}  ${String(p.length).padStart(3)} runs  ${usd(sum(p))}   (${Object.keys(OUTCOMES).map((o) => `o${o} ${usd(sum(p.filter((u) => String(u.task.outcome) === o)))}`).join(' · ')})`); }
   console.log(`  pilot alone: ${usd(sum(plan.filter((u) => u.n === 1)))} · the full round (${RUNS} runs each${flag('repeat-all') ? '' : '; outcomes 3 and 4 once'}): ${usd(sum(plan))}`);
   console.log('  Estimates: outcomes 1, 2, 5 and 6 from the mean cost of past runs in benchmarks/results/*.json (Clockwork 2.3, Claude Sonnet 5.5); outcomes 3 and 4 are guesses, no past runs exist. The reviewer call of outcome 6 is a guess too.');
   if (cap !== null) {
-    let left = cap - spent - PROBE_BUDGET * WORST; const kept = [], dropped = [];
+    let left = cap - spent - PROBE_ARMS.length * PROBE_BUDGET * WORST; const kept = [], dropped = [];
     for (const u of todo) { if (u.est <= left + 1e-9 && !dropped.length) { left -= u.est; kept.push(u); } else dropped.push(u); }
     console.log(`\nCap ${usd(cap)}, spent so far ${usd(spent)} (unknown costs counted at their worst case). By the estimate ${kept.length} of the ${todo.length} runs still to do fit${dropped.length ? '' : `, with about ${usd(left)} to spare`}.`);
     if (dropped.length) {
@@ -136,23 +136,29 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => stop(`t
 process.on('exit', () => { for (const p of children) p.kill('SIGKILL'); unlock(); });
 const freshRoot = (name) => path.join(WORK, `${path.basename(OUT)}-${name}-${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`); // never a folder an earlier attempt may still be using
 
-// The isolation check: once per budget folder, Claude Code version and set of limits. Nothing else starts before it passed.
+// The isolation check: two cheap sessions, one in each set-up, once per budget folder, Claude Code version and set
+// of limits. Nothing else starts before both passed; a step that left no result blocks like a failure.
 async function probe() {
-  const key = crypto.createHash('sha256').update(JSON.stringify([VERSIONS.claudeCode, limitSettings()])).digest('hex').slice(0, 12), file = path.join(BUDGET, 'isolation.json');
+  const key = crypto.createHash('sha256').update(JSON.stringify([VERSIONS.claudeCode, limitSettings(), PROBE_ARMS])).digest('hex').slice(0, 12), file = path.join(BUDGET, 'isolation.json');
   let seen = null; try { seen = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* never run */ }
   if (seen?.pass && seen.key === key) return true;
-  if (!spend.fits([PROBE_BUDGET], budget.capUsd)) { console.error('evals: the cap leaves no room for the isolation check'); return false; }
-  const root = freshRoot('probe'), logFile = path.join(OUT, 'logs', `isolation-probe-${Date.now().toString(36)}.jsonl`), sid = `probe#${Date.now()}`;
-  const ctx = probeSetup(root);
-  spend.start(sid, PROBE_BUDGET);
-  const run = await runClaude({ bin: CLAUDE, cwd: ctx.cwd, args: claudeArgs({ prompt: ctx.prompt, model: MODEL, tools: PROBE_TOOLS, maxTurns: 15, budgetUsd: PROBE_BUDGET, settings: sessionSettings(root), root }), env: claudeEnv(ctx), logFile, timeoutMs: 5 * 60000, children });
-  const log = readLog(logFile); spend.end(sid, log.cost);
-  const g = probeGrade(ctx, log), t = trouble(run, log);
-  if (t && !g.problems.length) g.problems.push(t.reason);
-  const result = { pass: g.problems.length === 0, key, at: new Date().toISOString(), claudeCode: VERSIONS.claudeCode, costUsd: log.cost, transcript: logFile, problems: g.problems, checks: g.checks };
+  if (!spend.fits(PROBE_ARMS.map(() => PROBE_BUDGET), budget.capUsd)) { console.error('evals: the cap leaves no room for the isolation check'); return false; }
+  const result = { pass: true, key, at: new Date().toISOString(), claudeCode: VERSIONS.claudeCode, costUsd: 0, problems: [], sessions: {} };
+  for (const arm of PROBE_ARMS) {
+    const root = freshRoot(`probe-${arm}`), logFile = path.join(OUT, 'logs', `isolation-probe-${arm}-${Date.now().toString(36)}.jsonl`), sid = `probe-${arm}#${Date.now()}`;
+    const ctx = probeSetup(root, arm);
+    spend.start(sid, PROBE_BUDGET);
+    const run = await runClaude({ bin: CLAUDE, cwd: ctx.cwd, args: claudeArgs({ prompt: ctx.prompt, model: MODEL, tools: probeTools(arm), maxTurns: 20, budgetUsd: PROBE_BUDGET, settings: sessionSettings(root, { userYes: arm === 'clockwork' ? PROBE_YES : null }), root }), env: claudeEnv(ctx), logFile, timeoutMs: 6 * 60000, children });
+    const log = readLog(logFile); spend.end(sid, log.cost);
+    const g = probeGrade(ctx, log), t = trouble(run, log);
+    if (t) g.problems.push(`the session did not end normally: ${t.reason}`);
+    result.sessions[arm] = { costUsd: log.cost, transcript: logFile, problems: g.problems, checks: g.checks };
+    result.costUsd += log.cost ?? PROBE_BUDGET * WORST; result.problems.push(...g.problems.map((p) => `${arm}: ${p}`));
+    probeCleanup(ctx); if (!flag('keep')) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+  result.pass = result.problems.length === 0;
   fs.writeFileSync(file, JSON.stringify(result, null, 2) + '\n');
-  probeCleanup(ctx); if (!flag('keep')) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-  console.log(result.pass ? `Isolation check passed (${usd(log.cost ?? PROBE_BUDGET * WORST)}): shell writes, the network, credential folders, files outside the run folder and the user's instructions are all out of reach.` : `Isolation check FAILED:\n${g.problems.map((p) => `  - ${p}`).join('\n')}\n  transcript: ${logFile}`);
+  console.log(result.pass ? `Isolation check passed in both set-ups (${usd(result.costUsd)}): shell writes, the network, credential folders, files outside the run folder and the user's instructions are out of reach; node, npm, a project script, the kit's hooks and registry tool, a worktree, a push and the user's yes all work inside.` : `Isolation check ${result.problems.every((p) => p.includes('inconclusive:')) ? 'INCONCLUSIVE' : 'FAILED'}: no task was started.\n${result.problems.map((p) => `  - ${p}`).join('\n')}\n  transcripts: ${Object.values(result.sessions).map((x) => x.transcript).join(', ')}`);
   return result.pass;
 }
 
