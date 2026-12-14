@@ -7,6 +7,10 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 - `node dev/build.mjs --check`: `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
 - `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,305 inputs, by day and overnight.
 
+## The evals
+
+`evals/` holds test tasks that run on a real model, with and without the kit, and a runner that bills real sessions (`evals/README.md`). The offline tests cover it without a model: `test/evals-graders.test.mjs` feeds every task's grader known-good and known-bad end states (about two minutes), and `test/evals-runner.test.mjs` runs the runner against a fake `claude` (`test/evals/fake-claude.mjs`). A new task needs both kinds of end state, or the first test fails.
+
 ## The whole-night test
 
 `test/night-b.test.mjs` to `test/night-e.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
