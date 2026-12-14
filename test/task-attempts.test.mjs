@@ -570,3 +570,22 @@ test('🔧 BUILT refused in a check\'s throwaway checkout (isolate.mjs) does not
   const b = reg(other, ['status', 'T-1', '🔧 BUILT again']);
   assert.equal(b.tag, '1 not-holder'); assert.match(b.j.next, /then registry\.mjs start T-1 from this worktree/, 'a builder\'s worktree keeps its next step');
 });
+
+test('start after the builder switched branch in its own folder: no takeover is spent on its own attempt; it is told the branch to return to', () => {
+  for (const night of [false, true]) {
+    for (const how of ['switch', 'rename']) {
+      const p = project(); if (night) p.night();
+      const a = p.wt('agent-1');
+      assert.equal(reg(a, ['start', 'T-1'], { night }).code, 0);
+      sh(a, 'git', how === 'switch' ? ['switch', '-q', '-c', 't1-slug'] : ['branch', '-m', 't1-slug']);
+      p.commit(a, 'app.txt', 'built\n');
+      const s = reg(a, ['start', 'T-1'], { night });
+      assert.equal(s.tag, '1 wrong-branch', `${night} ${how}: ${s.out}`);
+      assert.match(s.j.error.message, /attempt 1 is this folder's own, started on branch agent-1; the folder is on t1-slug now/);
+      assert.equal(s.j.next, 'git switch -C agent-1   (this folder, back on the attempt\'s branch with the commits made here; then registry.mjs status T-1 "🔧 BUILT")');
+      assert.deepEqual(p.rec('T-1').attempts.map((x) => [x.n, x.end, x.takeover]), [[1, null, false]], 'nothing taken over');
+      sh(a, 'git', ['switch', '-q', '-C', 'agent-1']);
+      assert.equal(reg(a, ['status', 'T-1', '🔧 BUILT'], { night }).code, 0, 'the next step works');
+    }
+  }
+});

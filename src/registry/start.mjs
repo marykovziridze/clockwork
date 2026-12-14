@@ -124,6 +124,17 @@ export function cmdStart(ctx, a) {
     // was removed and made again for another branch is not it: that attempt's worktree is gone.
     const open = openAttempt(st), reused = !!open && samePlace(ctx, here, open) && !holds(ctx, here, open);
     if (open && !reused && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    // The same folder on another branch whose HEAD still holds what the attempt had (its branch's tip, or its base
+    // when that branch is gone): the builder switched or renamed its branch. Its own attempt is not taken over (that
+    // would spend the night's one retry); it goes back to the attempt's branch, taking the commits made here along.
+    // By day with --reason the user's word decides, as for any takeover.
+    if (reused && open.branch && open.branch !== 'HEAD' && here.head && !(!N.on && a.reason !== undefined && String(a.reason).trim())) {
+      const had = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${open.branch}^{commit}`]) || open.base;
+      if (had === here.head || isAncestor(ctx.root, had, here.head)) {
+        ctx.next = `git switch -C ${open.branch}   (this folder, back on the attempt's branch with the commits made here; then registry.mjs status ${key} "🔧 BUILT")`;
+        stop('wrong-branch', `${key} attempt ${open.n} is this folder's own, started on branch ${open.branch}; the folder is on ${here.branch} now, and 🔧 BUILT is taken only from the attempt's branch. Nothing is taken over`);
+      }
+    }
     if (cls !== 'OPEN') {
       const built = ['BUILT', 'VERIFYING'].includes(cls);
       if (built) ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is reworked>"   (only for a rework, after a verifier's PARTIAL or BLOCK; then start again)`;
