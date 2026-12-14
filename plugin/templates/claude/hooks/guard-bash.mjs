@@ -2613,10 +2613,31 @@ function overnightLaunch(input) {
 // time is not seen (AGENTS.md rule 8).
 const VERDICT_NAME = /(?<![\w-])[A-Z]+-\d+-verify-[0-9a-f]{7,40}\b/i;
 const WRITE_HINT = /[^2&]>|^>|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bdd\b|\bln\b|registry\.mjs|\bsed\s+-i|\bperl\b|\bpython3?\b|\bnode\b|\bruby\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bCopy-Item\b|\bMove-Item\b|\bNew-Item\b/i;
-export function verdictCommand(command, agentType) {
-  if (!agentType || /^(?:clockwork-sessions:)?verifier$/.test(agentType)) return null;
+// The same subagents are refused `registry.mjs verdict` by name (it records a check and can close or park the task),
+// and every subagent, the verifier too, is refused `registry.mjs reopen` (un-parking is the user's answer, carried by
+// the main session). By day and overnight. The command is the first word after registry.mjs that is not an option, as
+// registry.mjs reads it, in every nesting the guard reads; one held in a variable the line does not set is not seen.
+const REG_BOOLS = new Set(['--dry-run', '--replace-claim', '--json', '--write', '--look-owed']);
+function registryCommands(command, powershell) {
+  const res = [], out = [];
+  try { flatten(parseShell(command), { cwd: process.cwd(), powershell }, res, { vdir: null }, 0); } catch { return out; }
+  for (const e of res) {
+    const all = [e.raw || e.prog || '', ...(e.args || [])];
+    const i = all.findIndex((a) => /(^|[\\/])registry\.mjs$/.test(a));
+    if (i < 0) continue;
+    for (let k = i + 1; k < all.length; k++) { if (!all[k].startsWith('--')) { out.push(all[k]); break; } if (!REG_BOOLS.has(all[k])) k++; }
+  }
+  return out;
+}
+export function verdictCommand(command, agentType, powershell = false) {
+  if (!agentType) return null;
+  const verifier = /^(?:clockwork-sessions:)?verifier$/.test(agentType);
+  const words = registryCommands(command, powershell);
+  if (words.includes('reopen')) return `Blocked: registry.mjs reopen un-parks a task, which is the user's answer; the main session runs it on the user's word, never a subagent. This is the ${agentType} agent. Report what you found and leave the task parked.`;
+  if (verifier) return null;
   if (/registry\.mjs\b[\s\S]*\bstatus\b[\s\S]*✅/.test(command)) return `Blocked: only the main session closes a task, after the verifier's PASS; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
   if (VERDICT_NAME.test(command) && WRITE_HINT.test(command)) return `Blocked: this command names a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task, next to something that can write it. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Read it with the Read tool if you need its findings.`;
+  if (words.includes('verdict')) return `Blocked: registry.mjs verdict records a check of a task, which can close or park it. Only the verifier agent or the main session runs it; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
   return null;
 }
 
@@ -2658,7 +2679,7 @@ async function main() {
   const off = configOffloaded(cfg);
   if (broken) result.warnings.unshift(`${broken.file} ${broken.shape ? 'holds a wrong value' : 'is not valid JSON'} (${broken.why}): checked with the built-in rules only (registry folder .claude, the built-in production table); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
-  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '');
+  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '', powershell);
   if (v) result.findings.unshift({ deny: v });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);

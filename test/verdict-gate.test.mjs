@@ -77,8 +77,8 @@ test('Fix 13: the verdict file must be this task\'s, in the reports folder, say 
   assert.equal(reg(root, ['status', 'T-9', `✅ VERIFIED reports/T-9-verify-${head}.md`, '--file', './.claude/TASKS.md']).last, 'OK T-9');
 });
 
-function hook(file, input, root) {
-  const r = spawnSync(process.execPath, [path.join(HOOKS, file)], { input: JSON.stringify(input), encoding: 'utf8', cwd: root, env: Object.assign({}, ENV, { CLAUDE_PROJECT_DIR: root }) });
+function hook(file, input, root, env = {}) {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, file)], { input: JSON.stringify(input), encoding: 'utf8', cwd: root, env: Object.assign({}, ENV, { CLAUDE_PROJECT_DIR: root }, env) });
   return { code: r.status, err: r.stderr, out: r.stdout };
 }
 
@@ -151,4 +151,28 @@ test('Fix 13 follow-up (N-9, N-10): only an exact PASS line closes; a verdict ou
   fs.writeFileSync(path.join(root, 'reports', `T-5-verify-${head}.md`), `VERDICT: PASS · u · ${head} · d\n`);
   const r = reg(root, ['status', 'T-5', `✅ VERIFIED reports/T-5-verify-${head}.md`]);
   assert.equal(r.code, 1); assert.match(r.last, /found at .*reports\/T-5-verify-.*a verdict lives in \.claude\/reports\/: copy it with registry\.mjs report T-5-verify-/);
+});
+
+test('registry.mjs verdict is refused in a subagent other than the verifier, and reopen in every subagent, by day and overnight', () => {
+  const { root } = project();
+  const sh = (command, agentType, env = {}) => hook('guard-bash.mjs', Object.assign({ session_id: 's', cwd: root, tool_name: 'Bash', tool_input: { command } }, agentType ? { agent_type: agentType, agent_id: 'a1' } : {}), root, env);
+  const REG = 'node .claude/tools/registry.mjs';
+  for (const env of [{}, { OVERNIGHT: '1' }]) {
+    // a report under another name, or held in a variable, is not caught by the verdict file's name: the command is
+    for (const c of [`${REG} verdict T-2 .claude/reports/check.md`, `${REG} verdict T-2 "$REPORT"`, `${REG} --json verdict T-2 r.md`, `${REG} --file .claude/TASKS.md verdict T-2 r.md`,
+      `cd .claude && node tools/registry.mjs verdict T-2 r.md`, `bash -c '${REG} verdict T-2 r.md'`, `env X=1 node "$CLOCKWORK_TOOLS/registry.mjs" verdict T-2 r.md`, `.claude/tools/registry.mjs verdict T-2 r.md`,
+      `git status && ${REG} verdict T-2 r.md --look-owed`]) {
+      for (const agent of ['builder', 'clockwork-sessions:builder', 'general-purpose']) { const r = sh(c, agent, env); assert.equal(r.code, 2, `${agent}: ${c}: ${r.out}`); assert.match(r.err, /registry\.mjs verdict records a check/); assert.match(r.err, new RegExp(`the ${agent} agent`)); }
+      for (const agent of ['verifier', 'clockwork-sessions:verifier', '']) assert.doesNotMatch(sh(c, agent, env).err, /records a check|hard rule 8/, `${agent || 'main session'}: ${c}`);
+    }
+    for (const c of [`${REG} reopen T-2 --reason "the user said go on"`, `${REG} --json reopen T-2 --reason x`, `sh -c '${REG} reopen T-2 --reason x'`, `cd .claude; node tools/registry.mjs reopen T-2 --reason x`]) {
+      for (const agent of ['builder', 'verifier', 'clockwork-sessions:verifier', 'Explore']) { const r = sh(c, agent, env); assert.equal(r.code, 2, `${agent}: ${c}: ${r.out}`); assert.match(r.err, /reopen un-parks a task/); }
+      assert.doesNotMatch(sh(c, '', env).err, /un-parks a task/, `main session: ${c}`);
+    }
+    // the words as text, or as another command's argument, are not the command
+    for (const c of [`${REG} append T-2 "the verdict is owed; reopen needs the user"`, `${REG} show T-2 | grep -i verdict`, `${REG} status T-2 "🔧 BUILT" --reason "after the verdict"`, 'echo "registry.mjs reopen T-2"',
+      'grep -n "verdict\\|reopen" .claude/tools/registry.mjs', `${REG} mint A --title "reopen T-2 after the verdict"`]) {
+      for (const agent of ['builder', 'verifier']) assert.notEqual(sh(c, agent, env).code, 2, `${agent}: ${c}`);
+    }
+  }
 });
