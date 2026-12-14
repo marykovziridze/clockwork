@@ -2903,8 +2903,9 @@ async function main() {
   let result;
   try { result = evaluate(command, ctx); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
   // A `git worktree remove` that is not refused: before it runs, the worktree-* branch of a folder it names gets a
-  // copy if it holds commits not on the default branch (registry.mjs saveWork). It changes no answer and prints nothing.
-  if (/\bworktree\b[\s\S]*\bremove\b/.test(command) && !result.findings.some((f) => f.deny)) { try { REG?.saveWork?.(cwd, { removing: command }); } catch { /* best effort */ } }
+  // copy if it holds commits not on the default branch (registry.mjs saveWork). The answer is already worked out
+  // (result) and does not depend on it; the save prints nothing and gives up after 2 s in all, however git behaves.
+  if (/\bworktree\b[\s\S]*\bremove\b/.test(command) && !result.findings.some((f) => f.deny)) { try { REG?.saveWork?.(cwd, { removing: command, deadline: 2000 }); } catch { /* best effort */ } }
   const off = configOffloaded(cfg);
   if (broken) result.warnings.unshift(`${broken.file} ${broken.shape ? 'holds a wrong value' : 'is not valid JSON'} (${broken.why}): checked with the built-in rules only (registry folder .claude, the built-in production table); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);

@@ -41,7 +41,7 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 
 ## Saved work
 
-`src/registry/saved.mjs` holds `saveWork`: a copy under `refs/clockwork/saved/` of a `worktree-*` branch that has no folder (or is about to lose it) and holds commits not on the default branch, and the one or two lines that say so. `session-start.mjs`, `cleanup.mjs` and `guard-bash.mjs` (before a `git worktree remove` it does not refuse) call it through the built `registry.mjs`. It never throws, changes no guard answer, and never moves or deletes a copy. `test/saved-work.test.mjs` plays a reused name with plain git, both as a reset and as a delete, and names the case that stays uncovered.
+`src/registry/saved.mjs` holds `saveWork`: a copy under `refs/clockwork/saved/` of a `worktree-*` branch that has no folder (or is about to lose it) and holds commits not on the default branch, and the one or two lines that say so. `session-start.mjs`, `cleanup.mjs` and `guard-bash.mjs` (before a `git worktree remove` it does not refuse) call it through the built `registry.mjs`. It never throws, changes no guard answer, and never moves or deletes a copy. Its cost must not grow with the number of branches: one `for-each-ref --no-merged`, reflogs read as files, one `rev-list` for all copies, and everything inside one deadline (the tests count git calls). What was told how often, and what was judged merged, is in `<git common dir>/clockwork-saved.json`. `test/saved-work.test.mjs` plays a reused name with plain git, both as a reset and as a delete, and names the case that stays uncovered.
 
 ## Checks: `verdict`
 

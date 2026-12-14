@@ -291,7 +291,7 @@ function nightFacts(root, lines, warnings) {
 // makes the copy; the new session's own start comes after the overwrite and can then only read the branch's reflog.
 function savedFacts(gitDir, lines, warnings) {
   if (gitHung || !REG?.saveWork) return;
-  try { lines.push(...REG.saveWork(gitDir).lines); } catch (e) { warnings.push(`branches without a worktree folder were not checked for unmerged work (${e && e.message})`); }
+  try { lines.push(...REG.saveWork(gitDir, { tell: true, deadline: 3000 }).lines); } catch (e) { warnings.push(`branches without a worktree folder were not checked for unmerged work (${e && e.message})`); }
 }
 
 function cleanOldBaselines(root) {

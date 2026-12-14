@@ -57,7 +57,7 @@ describe('saveWork: a copy of work a reused worktree name would lose', () => {
     assert.deepEqual(r.saved.map((s) => [s.ref, s.sha, s.n, s.why]), [[`refs/clockwork/saved/worktree-fix-${tip.slice(0, 7)}`, tip, 1, 'no-folder']]);
     assert.deepEqual(saved(main), [`refs/clockwork/saved/worktree-fix-${tip.slice(0, 7)} ${tip}`]);
     assert.equal(r.lines.length, 1);
-    assert.match(r.lines[0], /^Safety copy: worktree-fix \(1 commit\(s\) not on main, no worktree folder\) kept as refs\/clockwork\/saved\/worktree-fix-/);
+    assert.match(r.lines[0], /^Safety copy: worktree-fix \(1 commit\(s\) not on main, checked out in no worktree\) kept as refs\/clockwork\/saved\/worktree-fix-/);
     assert.equal(r.lost.length, 0, 'the branch still holds the work: nothing is lost yet');
     const again = saveWork(main);
     assert.deepEqual([again.saved, again.lines], [[], []], 'said once, saved once');
@@ -138,14 +138,109 @@ describe('saveWork: a copy of work a reused worktree name would lose', () => {
     assert.deepEqual([r.saved, r.lines], [[], []]);
   });
 
-  test('a repository with no main or master branch: nothing is judged, nothing is written', () => {
+  test('no origin/HEAD, no main, no master: the main checkout\'s branch is the default branch; with none at all it says "not checked"', () => {
     const main = repo();
     g(main, 'branch', '-q', '-m', 'trunk');
     g(main, 'worktree', 'add', '-q', '-b', 'worktree-x', folder(main, 'x'), 'trunk');
-    commit(folder(main, 'x'), 'x.txt');
+    const tip = commit(folder(main, 'x'), 'x.txt');
     g(main, 'worktree', 'remove', folder(main, 'x'));
-    assert.deepEqual(saveWork(main), { saved: [], lost: [], lines: [] });
+    const r = saveWork(main);
+    assert.deepEqual(r.saved.map((x) => x.sha), [tip]);
+    assert.match(r.lines[0], /1 commit\(s\) not on trunk/);
+    g(main, 'checkout', '-q', '--detach');
+    g(main, 'branch', '-q', 'worktree-y', tip);
+    const none = saveWork(main);
+    assert.deepEqual(none.saved, []);
+    assert.match(none.lines[0], /^Saved work: not checked\. No default branch was found/);
     assert.deepEqual(saveWork(path.join(TMP, 'not-a-repo-at-all')), { saved: [], lost: [], lines: [] });
+  });
+
+  // git through a wrapper that writes one line per call
+  const counted = (fn) => {
+    const bin = fs.mkdtempSync(path.join(TMP, 'count-')), log = path.join(bin, 'calls'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), was = process.env.PATH;
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${was}`;
+    try { const r = fn(); return { r, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').length / 2 : 0 }; } finally { process.env.PATH = was; }
+  };
+  const many = (main, count, from = 0) => { // branches worktree-n<i>, each one commit past main, checked out nowhere
+    const tree = g(main, 'rev-parse', 'main^{tree}');
+    const lines = []; for (let i = from; i < from + count; i++) lines.push(`create refs/heads/worktree-n${i} ${execFileSync('git', ['commit-tree', '-p', 'main', '-m', `w${i}`, tree], { cwd: main, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: `${1800000000 + i} +0000` } }).trim()}`);
+    execFileSync('git', ['update-ref', '--stdin'], { cwd: main, input: lines.join('\n') + '\n' });
+  };
+
+  test('the cost does not grow with the branches: 70 of them are all copied, and a later pass is a handful of git calls', { skip: process.platform === 'win32' }, () => {
+    const main = repo();
+    many(main, 70);
+    const first = saveWork(main);
+    assert.equal(first.saved.length, 70, 'no silent cut at 60');
+    assert.match(first.lines[0], /^Safety copy: worktree-n69 .*; worktree-n68 .*; worktree-n67 .* and 67 more\./, 'the newest are the ones named');
+    const again = counted(() => saveWork(main));
+    assert.deepEqual([again.r.saved, again.r.lines], [[], []]);
+    assert.ok(again.calls <= 8, `${again.calls} git calls for a pass with nothing to do`);
+    for (let i = 0; i < 20; i++) g(main, 'branch', '-q', '-D', `worktree-n${i}`); // 20 copies on no branch
+    const told = counted(() => saveWork(main));
+    assert.match(told.r.lines[0], /^Saved work: 1 commit\(s\) of worktree-n19 .*\(19 more: git for-each-ref refs\/clockwork\/saved\/\)/);
+    assert.ok(told.calls <= 35, `${told.calls} git calls the first time 20 copies are on no branch`);
+    const next = counted(() => saveWork(main));
+    assert.equal(next.r.lines[0], told.r.lines[0]); assert.ok(next.calls <= 10, `${next.calls} git calls after that`);
+  });
+
+  test('more branches than it reads reflogs for: it says how many it left out, the oldest', { skip: process.platform === 'win32' }, () => {
+    const main = repo();
+    many(main, 205);
+    const r = saveWork(main);
+    assert.equal(r.saved.length, 205, 'every one is copied');
+    assert.equal(r.lines.at(-1), 'Saved work: 5 worktree-* branch(es), the oldest, were not checked for a name used again (the newest 200 were).');
+  });
+
+  test('a git that does not answer: the pass ends at its deadline with what it has', { skip: process.platform === 'win32' }, () => {
+    const main = repo();
+    const bin = fs.mkdtempSync(path.join(TMP, 'hang-')), was = process.env.PATH;
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec sleep 20\n', { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${was}`;
+    const t = Date.now();
+    try { assert.deepEqual(saveWork(main, { deadline: 500 }), { saved: [], lost: [], lines: [] }); } finally { process.env.PATH = was; }
+    assert.ok(Date.now() - t < 2500, `${Date.now() - t} ms`);
+  });
+
+  test('work that reached the default branch as a squash, a cherry-pick or a rebase is not named as lost', () => {
+    const land = { squash: (m) => { g(m, 'merge', '-q', '--squash', 'worktree-w'); g(m, 'commit', '-qm', 'squashed'); }, pick: (m) => { g(m, 'cherry-pick', 'main..worktree-w'); },
+      none: () => {} };
+    for (const how of Object.keys(land)) {
+      const main = repo();
+      session(main, 'w'); commit(folder(main, 'w'), 'second.txt');
+      commit(main, 'main-moved.txt');
+      land[how](main);
+      g(main, 'worktree', 'remove', folder(main, 'w'));
+      saveWork(main);
+      g(main, 'branch', '-q', '-D', 'worktree-w');
+      const r = saveWork(main, { tell: true });
+      if (how === 'none') assert.match(r.lines[0], /^Saved work: 2 commit\(s\) of worktree-w/, how);
+      else { assert.deepEqual([r.lost, r.lines], [[], []], how); assert.equal(counted(() => saveWork(main, { tell: true })).calls <= 8, true, 'the answer is remembered'); }
+    }
+  });
+
+  test('told at three session starts, then no more; the line gives the exact command that drops the copy', () => {
+    const main = repo();
+    const tip = session(main, 'pay$roll'), ref = `refs/clockwork/saved/worktree-pay$roll-${tip.slice(0, 7)}`;
+    g(main, 'worktree', 'remove', folder(main, 'pay$roll'));
+    saveWork(main);
+    g(main, 'branch', '-q', '-D', 'worktree-pay$roll');
+    const lines = [0, 1, 2, 3].map(() => saveWork(main, { tell: true }).lines[0] || '');
+    assert.ok(lines[0].includes(`Bring it back: git branch 'restored-pay$roll-${tip.slice(0, 7)}' '${ref}'   Not needed: git update-ref -d '${ref}'`), lines[0]);
+    assert.match(lines[0], /Named at 2 more session start\(s\), then no longer\./); assert.match(lines[2], /Named here for the last time; the copy stays\./);
+    assert.equal(lines[3], '', 'the fourth start is silent');
+    assert.match(saveWork(main).lines[0], /^Saved work: 1 commit/, 'cleanup.mjs still lists it');
+    execFileSync('sh', ['-c', /Not needed: (git update-ref -d '[^']+')/.exec(lines[0])[1]], { cwd: main });
+    assert.deepEqual([saved(main), saveWork(main).lines], [[], []], 'dropped: gone, and not made again');
+  });
+
+  test('a branch whose folder is on a detached HEAD is not said to have "no worktree folder"', () => {
+    const main = repo();
+    session(main, 'dh');
+    g(folder(main, 'dh'), 'checkout', '-q', '--detach');
+    const r = saveWork(main);
+    assert.match(r.lines[0], /worktree-dh \(1 commit\(s\) not on main, checked out in no worktree\)/);
   });
 });
 
@@ -167,12 +262,25 @@ describe('where it runs', () => {
     const r = ask(`git worktree remove ${folder(main, 'fix')}`);
     assert.deepEqual([r.status, r.stdout, r.stderr], [quiet.status, quiet.stdout, quiet.stderr], 'the answer is the plain allow, with nothing printed');
     assert.deepEqual(saved(main), [`refs/clockwork/saved/worktree-fix-${tip.slice(0, 7)} ${tip}`], 'the named folder\'s branch, not the other worktree\'s');
+    const inside = hook(GUARD, { tool_name: 'Bash', tool_input: { command: 'git worktree remove .' }, cwd: folder(main, 'other') }, folder(main, 'other'));
+    assert.equal(inside.status, 0); assert.equal(saved(main).length, 2, 'named as "." from inside it');
     g(main, 'worktree', 'remove', folder(main, 'fix'));
     reuseByDelete(main, 'fix'); // the case nothing else covers, now with a copy
     assert.equal(saveWork(main).lost[0].sha, tip);
   });
 
-  test('session-start: the safety copy is named once; overwritten work is named with its command at every start', () => {
+  test('guard-bash: with a git that does not answer, the removal is answered as before and about 2 s later at most', { skip: process.platform === 'win32' }, () => {
+    const main = repo();
+    session(main, 'fix');
+    const bin = fs.mkdtempSync(path.join(TMP, 'hang-'));
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec sleep 20\n', { mode: 0o755 });
+    const run = (command) => { const t = Date.now(); const r = spawnSync(process.execPath, [GUARD], { cwd: main, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: main }), encoding: 'utf8', timeout: 60000, env: { ...process.env, CLAUDE_PROJECT_DIR: main, OVERNIGHT: '', PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter) } }); return { ms: Date.now() - t, out: [r.status, r.stdout, r.stderr] }; };
+    const plain = run('git worktree list'), remove = run(`git worktree remove ${folder(main, 'fix')}`);
+    assert.deepEqual(remove.out, plain.out);
+    assert.ok(remove.ms - plain.ms < 3000, `the save added ${remove.ms - plain.ms} ms`);
+  });
+
+  test('session-start: the safety copy is named once; overwritten work is named with its command at three starts', () => {
     const main = repo();
     for (const d of ['hooks', 'tools']) fs.mkdirSync(path.join(main, '.claude', d), { recursive: true });
     fs.writeFileSync(path.join(main, '.claude', 'clockwork.json'), JSON.stringify({ project: 'Acme', siteDir: '.' }));
@@ -182,10 +290,11 @@ describe('where it runs', () => {
     const tip = session(main, 'fix');
     g(main, 'worktree', 'remove', folder(main, 'fix'));
     const start = () => JSON.parse(hook(path.join(main, '.claude', 'hooks', 'session-start.mjs'), { session_id: 's1', cwd: main, hook_event_name: 'SessionStart', source: 'startup' }, main).stdout).hookSpecificOutput.additionalContext;
-    assert.match(start(), /\nSafety copy: worktree-fix \(1 commit\(s\) not on main, no worktree folder\) kept as refs\/clockwork\/saved\/worktree-fix-/);
+    assert.match(start(), /\nSafety copy: worktree-fix \(1 commit\(s\) not on main, checked out in no worktree\) kept as refs\/clockwork\/saved\/worktree-fix-/);
     assert.doesNotMatch(start(), /Safety copy|Saved work/);
     reuseByDelete(main, 'fix');
-    for (let k = 0; k < 2; k++) assert.match(start(), new RegExp(`\\nSaved work: 1 commit\\(s\\) of worktree-fix are on no branch any more .*git branch restored-fix-${tip.slice(0, 7)} refs/clockwork/saved/worktree-fix-${tip.slice(0, 7)}`));
+    for (let k = 0; k < 3; k++) assert.match(start(), new RegExp(`\\nSaved work: 1 commit\\(s\\) of worktree-fix are on no branch any more .*git branch restored-fix-${tip.slice(0, 7)} refs/clockwork/saved/worktree-fix-${tip.slice(0, 7)}`));
+    assert.doesNotMatch(start(), /Saved work/, 'named at three starts, then no more');
   });
 
   const cleanup = (cwd, ...args) => spawnSync(process.execPath, [CLEANUP, '--unused-hours', '0', '--idle-minutes', '0', ...args], { cwd, encoding: 'utf8', timeout: 120000 });
