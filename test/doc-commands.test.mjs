@@ -98,6 +98,20 @@ test('the kit tells builders the one check command, not three, and no longer tel
   assert.ok(Buffer.byteLength(read('templates/claude/skills/overnight/SKILL.md')) <= 10240 && Buffer.byteLength(read('templates/AGENTS.md')) < 7000 && Buffer.byteLength(read('templates/solo/AGENTS.md')) < 7000);
 });
 
+test('a healthy start is told where it is acted on: builders run the check when start names it and hand in a check that was red on their base, the night and build-slices never count that as green, the verifier judges it, and the config has a place for setup', () => {
+  const read = (f) => fs.readFileSync(path.join(KIT, f), 'utf8');
+  for (const f of ['templates/claude/agents/builder.md', 'templates/claude/workflows/build-slices.js']) {
+    assert.match(read(f), /`?NEXT:?`? names `?isolate\.mjs check`?[^.]*before your first change/, f);
+    assert.match(read(f), /already (red|failing) on your base[^.]*never green/, f);
+    assert.doesNotMatch(read(f), /cannot be made green/, `${f}: a check that was red before the work is not the builder's to make green`);
+  }
+  assert.match(read('templates/claude/workflows/build-slices.js'), /red_before/);
+  assert.match(read('templates/claude/skills/overnight/SKILL.md'), /red on the base[^.;]*never green/);
+  assert.match(read('templates/claude/agents/verifier.md'), /already failing before this task[^.]*worse[^.]*BLOCK/);
+  assert.equal(JSON.parse(read('templates/clockwork.json')).commands.setup, '');
+  assert.ok(Buffer.byteLength(read('templates/claude/skills/overnight/SKILL.md')) <= 10240 && Buffer.byteLength(read('templates/claude/agents/builder.md')) <= 5120 && Buffer.byteLength(read('templates/claude/agents/verifier.md')) <= 6144);
+});
+
 test('in a git project every documented status/append command is accepted from the place the kit names: 🔧 BUILT from the builder\'s worktree after start, the rest from the main checkout', () => {
   const all = commands();
   assert.ok(all.some((c) => c.kind === 'status' && c.text.startsWith('🔧 BUILT')), 'a BUILT hand-in is documented');

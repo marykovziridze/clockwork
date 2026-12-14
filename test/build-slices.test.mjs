@@ -55,6 +55,13 @@ test('a slice that edited outside its list, failed a check, or died is a problem
   assert.match(out.problems.find((p) => p.id === 'T-3').why, /died/);
 });
 
+test('a check the tool handed in as already failing on the base is ready, named as not green; one that only claims to be old, with BUILT refused, stays a problem', async () => {
+  const { out } = await run({ base: 'abc', slices: slices(2) }, { result: (id) => ({ id, branch: 'b', sha: 's', files_changed: [`app/p${id.slice(2)}/page.tsx`], checks: [{ command: 'build', passed: true, output_tail: 'ok' }, { command: 'test', passed: false, red_before: true, output_tail: 'was already failing before this task (base abc1234)' }], not_checked: [], blocked: id === 'T-2' ? 'ERR T-2: checks: test failed (exit 1), fails differently than on the base abc1234' : '' }) });
+  assert.deepEqual(out.ready.map((x) => [x.id, x.not_green]), [['T-1', ['test']]]);
+  assert.match(out.problems.find((p) => p.id === 'T-2').why, /^blocked: ERR T-2/);
+  assert.match(out.next, /not_green/);
+});
+
 test('a token budget builds what fits and names the rest', async () => {
   const { out, calls, logs } = await run({ base: 'abc', slices: slices(3) }, { budget: { total: 500000, remaining: () => 450000, spent: () => 0 } });
   assert.equal(calls.length, 2);

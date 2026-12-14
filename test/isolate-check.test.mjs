@@ -30,7 +30,7 @@ const SCRIPTS = {
   'big.mjs': "const line = 'x'.repeat(1023) + '\\n'; console.log('first line'); for (let i = 0; i < 3072; i++) process.stdout.write(line); console.log('last line');\n",
   // a healthy start: a setup command that counts its runs per checkout, and a suite with one old failure, one more
   // while broken.txt is there, none once fixed.txt is; the lines are as test runners print them
-  'setup.mjs': "import fs from 'node:fs'; fs.appendFileSync('.claude/.state/setup.log', 'ran\\n'); console.log('installed');\n",
+  'setup.mjs': "import fs from 'node:fs'; fs.mkdirSync('.claude/.state', { recursive: true }); fs.appendFileSync('.claude/.state/setup.log', 'ran\\n'); console.log('installed');\n",
   'suite.mjs': "import fs from 'node:fs'; const bad = []; if (!fs.existsSync('fixed.txt')) bad.push('not ok 1 - the old one'); if (fs.existsSync('broken.txt')) bad.push('not ok 2 - the page'); console.log('ok 3 - fine'); for (const l of bad) console.log(l); process.exit(bad.length ? 1 : 0);\n",
   'runners.mjs': "for (const l of ['\\x1b[31m✖ adds numbers (1.234ms)\\x1b[39m', 'not ok 3 - legacy date parser', ' FAIL  src/a.test.ts > suite > name 12ms', '--- FAIL: TestX (0.00s)', 'test foo::bar ... FAILED', '● Suite › renders', 'ok 1 - fine', 'Error: expected 2', '✖ adds numbers (7.5ms)']) console.log(l); process.exit(1);\n",
   'mark.mjs': "import fs from 'node:fs'; fs.writeFileSync('deployed.txt', 'x');\n",
@@ -372,6 +372,7 @@ test('a failed check\'s record holds the lines of its output that name what fail
 test('end to end, one old red test: the launch check\'s run is the base, start says so, an unrelated change is handed in labelled and never green, a new failure on top is refused, and the fix is green', () => {
   const pr = project({ test: 'node scripts/suite.mjs' });
   assert.match(reg(pr, pr.p, ['mint', 'T', '--title', 'a task']).last, /^OK T-1$/);
+  pr.git('commit', '-q', '-am', 'the task'); // a run with uncommitted changes says nothing about the commit
   assert.equal(check(pr).code, 1, 'red before any work'); // as the night's launch runs it
   const base = pr.head().slice(0, 7), w = worktree(pr, 't1-old');
   assert.equal(reg(pr, w.wt, ['start', 'T-1']).last, `OK T-1 attempt 1 started (${path.basename(w.wt)}, branch t1-old) · on the base ${base} test was already failing: not held against this task, never called green`);
@@ -398,4 +399,18 @@ test('no run on the base: the builder\'s own run before its first change is the 
   w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
   assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
   assert.match(reg(pr, pr.p, ['show', 'T-1']).out, /was already failing before this task \(base [0-9a-f]{7}\), the same failing lines/);
+  reg(pr, pr.p, ['mint', 'T', '--title', 'another task']);
+  assert.match(reg(pr, worktree(pr, 't2-next').wt, ['start', 'T-2']).last, /^OK T-2 attempt 1 started \(.*\) · on the base [0-9a-f]{7} test was already failing: /);
+});
+
+test('the base\'s run can be made afterwards: a builder that skipped it runs the check in a checkout of the base, as the refusal says, and hands in', () => {
+  const pr = project({ test: 'node scripts/suite.mjs' });
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
+  const w = worktree(pr, 't1-late'), iso = (cwd, ...args) => spawnSync(process.execPath, [path.join(cwd, '.claude', 'tools', 'isolate.mjs'), ...args], { cwd, encoding: 'utf8', env: ENV }).stdout.trim().split('\n').pop();
+  reg(pr, w.wt, ['start', 'T-1']); w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
+  const refused = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']), base = pr.head().slice(0, 7);
+  assert.equal(refused.code, 1); assert.ok(refused.last.includes(`Whether it failed before this task is not on record (no run of the checks on the base ${base}): node .claude/tools/isolate.mjs checkout ${base} prints a checkout of it, and isolate.mjs check run from that folder records it`), refused.last);
+  const co = /^OK (.+)$/.exec(iso(w.wt, 'checkout', base))[1];
+  try { assert.equal(check(pr, { cwd: co }).code, 1); } finally { iso(w.wt, 'clean', co); }
+  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
 });

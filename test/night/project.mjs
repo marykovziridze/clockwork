@@ -29,13 +29,13 @@ export function cleanup() {
   fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
 }
 
-const PLAN = (tasks) => `# Overnight plan
+const PLAN = (tasks, lines = '') => `# Overnight plan
 
 Goal: every task in Bucket 1 is built and verified
 Verification command: node scripts/check.mjs
 Stop time: 06:00
 Launch cap: 20
-Ledger: PM/overnight/OVERNIGHT-LEDGER.md
+${lines}Ledger: PM/overnight/OVERNIGHT-LEDGER.md
 
 ## Authority scope
 - Allowed: edit code in worktrees; build, lint, test; preview deploys; commits on task branches.
@@ -52,8 +52,9 @@ ${tasks.map((t, i) => `- T-${i + 1}: ${t.title}, check: node scripts/check.mjs $
 `;
 
 let counter = 0;
-// tasks: [{ title, file }] become T-1, T-2, … in order.
-export function makeProject({ tasks = [], config = {} } = {}) {
+// tasks: [{ title, file }] become T-1, T-2, … in order. files: more files of the first commit, by path. planLines: more
+// lines of the plan's head ("Red checks at launch: allowed\n").
+export function makeProject({ tasks = [], config = {}, files = {}, planLines = '' } = {}) {
   const dir = path.join(tmpRoot, `night${++counter}`);
   const project = path.join(dir, 'project'), origin = path.join(dir, 'origin.git'), bin = path.join(dir, 'bin'), home = path.join(dir, 'home'), out = path.join(dir, 'out');
   for (const d of [project, bin, path.join(home, '.claude'), out, path.join(dir, 'power', 'AC')]) fs.mkdirSync(d, { recursive: true });
@@ -84,6 +85,7 @@ export function makeProject({ tasks = [], config = {} } = {}) {
   fs.writeFileSync(path.join(project, 'vercel.json'), '{}\n'); // the deploy route the preflight asks for: `vercel --prod`
   // the task's check: the named file exists and holds the word "done"
   fs.writeFileSync(path.join(project, 'scripts', 'check.mjs'), "import fs from 'node:fs';\nconst ok = process.argv.slice(2).every((f) => { try { return /done/.test(fs.readFileSync(f, 'utf8')); } catch { return false; } });\nconsole.log(ok ? 'PASS' : 'FAIL');\nprocess.exit(ok ? 0 : 1);\n");
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(project, f), text);
   fx.git('add', '-A'); fx.git('commit', '-q', '-m', 'Start');
   sh(project, process.execPath, [path.join(KIT, 'install.mjs'), project, '--stack', 'nextjs', '--apply']);
   const cfgFile = path.join(project, '.claude', 'clockwork.json');
@@ -91,7 +93,7 @@ export function makeProject({ tasks = [], config = {} } = {}) {
   cfg.overnight = { ...cfg.overnight, mcpServers: [], sessionName: 'night-fixture-overnight' };
   fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, ...config }, null, 2) + '\n');
   fs.mkdirSync(path.dirname(fx.plan), { recursive: true });
-  fs.writeFileSync(fx.plan, PLAN(tasks));
+  fs.writeFileSync(fx.plan, PLAN(tasks, planLines));
   fx.git('add', '-A'); fx.git('commit', '-q', '-m', 'Install Clockwork and the plan');
   fx.git('remote', 'add', 'origin', origin); fx.git('push', '-q', '-u', 'origin', 'main');
   fx.base = fx.git('rev-parse', 'HEAD'); // what main is before the night
