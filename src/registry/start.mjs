@@ -252,6 +252,7 @@ export function taskLines(ctx, key, cls) {
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   const proof = proofFacts(ctx, st);
   if (proof) out.push(`${proof[0] ? 'built' : 'not handed in'}: ${proof[1]}`);
+  if (proof?.[2]) out.push(`ran: ${proof[2]}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
   if (N.stopped) { out.push('retry: no, the night is over'); return out; }

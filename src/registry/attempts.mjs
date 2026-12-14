@@ -315,8 +315,10 @@ export function prepTask(ctx, key, file, to = '') {
 //      a week); 🔎, 🚀, the verifier's 🔧, a legacy record, a row with no attempt and a project that is not in git
 //      ask nothing. A hand-in recorded before this field existed has none, and `show` says that.
 //   6. It is the builder's side only: `verdict` never reads it, and a verifier runs its own checks.
-//   proof: { sha, state, runs: [{ name, state: 'ok' | 'failed' | 'timeout' | 'not-run', exit, secs }], ranAt, dirty,
-//            waived: { reason, at }, before }
+//   proof: { sha, state, runs: [{ name, state: 'ok' | 'failed' | 'stopped' | 'timeout' | 'not-run', exit, secs, cmd }],
+//            ranAt, dirty, env, left, waived: { reason, at }, before }
+//   env: the variables checks.env of clockwork.json set for the run; left: what the checks themselves left
+//   uncommitted (not counted as dirty). Both are named in the row: what set a run apart is never silent.
 //   before: null. The place of the next feature: the same record for the commit the attempt started from (a run at
 //   `start`), so that a check that was red before the work began can be told from one the work broke.
 const CHECK_NAMES = ['build', 'lint', 'test'];
@@ -327,16 +329,18 @@ function proofOf(ctx, head, dir) {
   const file = path.join(taskDir(ctx), 'checks', `${head}.json`);
   let r = null; try { if (offloadState(file) === 'local') r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no run on this commit */ }
   if (!r || r.v !== 1 || r.head !== head || !Array.isArray(r.runs) || placeKey(real(String(r.worktree))) !== placeKey(dir)) r = null;
-  proof.runs = want.map(([name, cmd]) => { const x = r?.runs.find((y) => y.name === name && y.cmd === cmd); return !x ? { name, state: 'not-run' } : { name, state: x.exit === 0 ? 'ok' : x.timedOut ? 'timeout' : 'failed', exit: x.exit, secs: x.secs }; });
-  if (r) Object.assign(proof, { ranAt: r.at || nowIso(), dirty: r.clean ? [] : ['uncommitted changes', ...(Array.isArray(r.dirty) ? r.dirty : [])].slice(0, 4).map((l) => cellText(String(l))) });
+  proof.runs = want.map(([name, cmd]) => { const x = r?.runs.find((y) => y.name === name && y.cmd === cmd); return !x ? { name, state: 'not-run' } : { name, state: x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'timeout' : 'failed', exit: x.exit, secs: x.secs, cmd: cellText(cmd) }; });
+  const names = (list) => (Array.isArray(list) ? list.slice(0, 20).map((l) => cellText(String(l)).trim()) : []);
+  if (r) Object.assign(proof, { ranAt: r.at || nowIso(), env: names(r.env), left: names(r.left), dirty: r.clean ? [] : ['uncommitted changes', ...(Array.isArray(r.dirty) ? r.dirty : [])].slice(0, 4).map((l) => cellText(String(l))) });
   proof.state = proof.runs.some((x) => x.state === 'not-run') ? 'not-run' : proof.runs.some((x) => x.state !== 'ok') ? 'failed' : proof.dirty.length ? 'dirty' : 'green';
   return proof;
 }
 // The one wording, for the row, `show`, the morning report and a refusal: "checks: build ok, test ok (tool ran them on abc1234)".
 function proofWords(p) {
   if (p.state === 'none') return 'checks: none set up';
-  const word = { ok: () => 'ok', failed: (x) => `failed (exit ${x.exit})`, timeout: () => 'did not end', 'not-run': () => 'not run' };
-  return `checks: ${p.runs.map((x) => `${x.name} ${word[x.state](x)}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)})${p.waived ? ' · handed in on the user\'s word' : ''}`;
+  const word = { ok: () => 'ok', failed: (x) => `failed (exit ${x.exit})`, stopped: () => 'stopped', timeout: () => 'did not end', 'not-run': () => 'not run' };
+  const left = p.left?.length ? ` · left behind by the checks: ${p.left.slice(0, 3).join(', ')}${p.left.length > 3 ? ` and ${p.left.length - 3} more` : ''}` : '';
+  return `checks: ${p.runs.map((x) => `${x.name} ${word[x.state](x)}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)}${p.env?.length ? `, checks.env ${p.env.join(', ')}` : ''})${left}${p.waived ? ' · handed in on the user\'s word' : ''}`;
 }
 // What `show` and the morning report add about the builder's checks, as [handed in?, words]: what a hand-in went on
 // record with; with nothing handed in, the tool's run on the commit the attempt's worktree is at (or was left at),
@@ -344,9 +348,10 @@ function proofWords(p) {
 export function proofFacts(ctx, st) {
   const att = openAttempt(st) || st.attempts.at(-1);
   if (!att) return null;
-  if (att.sha) return [true, att.proof ? proofWords(att.proof) : 'checks not on record (handed in before the tool ran them)'];
+  const ran = (p) => p.runs.filter((x) => x.cmd).map((x) => `${x.name} = ${x.cmd}`).join(' · ');
+  if (att.sha) return [true, att.proof ? proofWords(att.proof) : 'checks not on record (handed in before the tool ran them)', att.proof ? ran(att.proof) : ''];
   const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree) : null;
-  return p?.ranAt ? [false, proofWords(p)] : null;
+  return p?.ranAt ? [false, proofWords(p), ran(p)] : null;
 }
 
 // The holder of an attempt: the command runs in the attempt's worktree (same folder, common dir and machine) and that
@@ -431,7 +436,9 @@ export function holderRule(ctx, a, t, id, from, to) {
       const proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir);
       if (proof !== open.proof && !['none', 'green'].includes(proof.state)) {
         if (!byReason) {
-          ctx.next = `node .claude/tools/isolate.mjs check   (from ${whereOf(ctx, open).split(',')[0]}, with everything committed; when it is green: registry.mjs status ${id} "🔧 BUILT")`;
+          // a worktree made before the upgrade holds an isolate.mjs without `check`: the main checkout's copy checks the worktree it is run from
+          const own = path.join(dir, path.relative(projectPlace(ctx).worktree, ctx.root), '.claude', 'tools', 'isolate.mjs'), old = exists(own) && !/verb === 'check'/.test(fs.readFileSync(own, 'utf8'));
+          ctx.next = `node ${old ? `"${path.join(ctx.root, '.claude', 'tools', 'isolate.mjs')}"` : '.claude/tools/isolate.mjs'} check   (from ${whereOf(ctx, open).split(',')[0]}${old ? ': this worktree\'s own isolate.mjs is older and has no check;' : ','} with everything committed; when it is green: registry.mjs status ${id} "🔧 BUILT")`;
           const tail = isNightRun() ? 'Overnight no exception is made: if they cannot be made green, leave the row as it is and report this line' : 'By day --reason "<what the user said>" hands it in as it is, on record as handed in on the user\'s word';
           stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof)}${proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : ''}. ${proof.state === 'failed' ? 'It is not handed in as built: fix it, commit, and run the checks again' : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
         }
