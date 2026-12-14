@@ -5,7 +5,7 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 - `node --test --test-timeout=180000 "test/*.test.mjs"`: every offline test (CI gives each file 6 minutes, `--test-timeout=360000`, as its machines are slower).
 - `node dev/check-size.mjs`: no code file over 600 lines (tests 800). Larger files are listed in `dev/size-baseline.txt` and may only shrink.
 - `node dev/build.mjs --check`: `guard-bash.mjs`, `registry.mjs` and `onboard.mjs` match their source modules, each module imports exactly the names it uses from the other modules (imports from outside, such as Node built-ins or `registry.mjs`, are not checked), and the built file is valid JavaScript.
-- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,118 inputs, by day and overnight.
+- `node dev/guard-corpus.mjs`: the guard gives its recorded answer to 3,277 inputs, by day and overnight.
 
 ## The whole-night test
 
@@ -47,7 +47,7 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **A report counts once, by its path**: the same content again is "already recorded", other content under the same path is `report-changed`. A hand-in with no commit of its own has no `change` id (`printOf`); a check recorded before `change` existed is matched by the attempt's own fingerprint.
 - **Every git question is asked before the first write**, the slow ones (the fence, the rebase check) before the lock as well (`memo`), so a refusal and an exit 4 leave the row and the record as they were.
 - **Rows the tool has no attempt for** (a legacy record; a built row whose record is gone) take a verdict as before the records: judged on the report's own commit, with no "which commit" question. Not a git project: no record, the row moves by what the report says.
-- Not built yet: the guards refusing `verdict` and `reopen` from a subagent by name (a builder's `verdict` is already refused as a command that names a verdict file), and the protected state paths.
+- The guards on top (`verdictCommand` in `src/guard-bash/main.mjs`, by day and overnight): a subagent other than the verifier is refused `registry.mjs verdict` by name, and every subagent is refused `reopen`. The command is read as `registry.mjs` reads it (the first word after the script that is not an option), in every nesting the guard reads. Overnight both guards also refuse a write to `.claude/.state/tasks/` and `.claude/.state/night/` (`GUARD_PATH` in `guard-paths.mjs`, `GUARD_FILE` in `guard-edit.mjs`): only `registry.mjs` and the hooks write there, as code and not as a tool call, so their own writes pass.
 
 A refusal with a reason word carries it in `--json` as `error.reason`, and overnight in the journal line's `why`.
 
@@ -56,6 +56,16 @@ A refusal with a reason word carries it in `--json` as `error.reason`, and overn
 `plugin/templates/claude/hooks/guard-bash.mjs`, `plugin/templates/claude/tools/registry.mjs` and `plugin/onboard/onboard.mjs` are generated. Edit the modules in `src/guard-bash/`, `src/registry/` or `src/onboard/`, then run `node dev/build.mjs`. Each still ships as one file: every project gets one `guard-bash.mjs` (a hook that loaded several files could hang on one that iCloud has moved off the disk), and the kit keeps one `onboard.mjs` in `plugin/onboard/`, next to `platform.mjs`.
 
 After an import changes, `node dev/build.mjs --fix-imports` rewrites each module's imports and exports to match what it uses.
+
+## What a command is handed besides its words
+
+`src/guard-bash/inputs.mjs` holds the three routes by which a program is told what to run without it standing after the program's name; `flatten.mjs` applies them.
+
+- **Standard input.** `xargs` takes arguments there, and a shell with no script (`sh`, `bash -s`, `bash /dev/stdin`) takes its commands there. Text the command line itself holds (`echo … |`, `printf`, `cat <<EOF |`, a here-document, also one on an enclosing `sh -c`) is filled in and the real command is judged. Any other input (a file through `cat`, `curl … | sh`, `<&3`) cannot be read: asked by day, refused overnight (`R.hidden`), when it picks the program, the script, or a deploy tool's or git's sub-command. `sh < file` is judged as `sh file`. Unchanged: overnight a deploy tool that takes arguments from an unread pipe is refused, and by day it runs when its sub-command is written out.
+- **Variables for an inner shell.** A value written on the line (`V=x sh -c '…$V'`, `env V=x`, `export V=x;`, `V=x;`) is filled into the text an inner shell or `eval` runs. Words on the outer line are left as they were (`V=--prod; vercel $V` is not filled in). `BASH_ENV=<file>` (and `ENV=<file>` for `sh -i`) is judged as `bash <file>`.
+- **Wrappers.** `script` is unwrapped in both forms (`unwrap` in `normalize.mjs`). A deploy tool's production command, or a shell with `-c`, behind a program the guard has no rule for (`flock f vercel --prod`, `op run -- terraform apply`) is judged as itself (`carried` in `flatten.mjs`); programs that read or handle files, run code or have their own rules are left alone.
+
+Not read, by design: what a script does by day (`node dep.js`, `python x.py`, `bash up.sh`), a variable the line does not set, input through `bash <(…)` or `source`, and other interpreters fed on standard input (`echo … | node`). `test/guard-inputs.test.mjs` holds the cases and the everyday commands that must keep their answer.
 
 ## Changing what the guard does
 
