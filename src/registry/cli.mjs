@@ -18,7 +18,7 @@
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … night [--write] [--json]  the morning report of the latest overnight launch: every planned or touched task by the
-//        status its row has now, never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
+//        status its row has now, planned tasks with no registry command, what the night flagged, what the guard and Claude Code refused. --write also saves it as
 //        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … start T-12 [--reason "<why>"]   a builder takes the task, from the worktree it builds in; 🔧 BUILT is then set

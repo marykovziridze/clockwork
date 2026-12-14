@@ -58,7 +58,7 @@ The window's first prompt is one `/goal` line (at most 4,000 characters, checked
 6. Commit by explicit path, then append one ledger line: `| <date HH:MM> | <ID> | <result> | retries <n> |`. A command that exits 3 or answers `parked`: FLAGGED, next item.
 7. At the stop time: start nothing new, set the registry rows, run the `handover` skill. The final message carries only the decisions for the user.
 
-A dead builder: `registry.mjs show T-<n>` says when a retry may start; take another item meanwhile, then rerun its slice. A dead verifier: run it again. Never resume a finished agent.
+A dead builder: `registry.mjs show T-<n>` says when a retry may start; take another item, then rerun it. A dead verifier: rerun it under a new report label (`-r2`). Never resume a finished agent.
 
 If the usage limit hits, the window waits and continues on its own. It re-arms at most twice in a row; a reset more than 24 h away or more than 30 min of sleep needs the user (press Enter). At the stop time `overnight.sh` writes `.claude/.state/overnight-stop`: from then on the guard refuses new commands and launches (reading, git add/commit, registry.mjs and the doctor still run), and 30 min later it ends the keep-awake helper. The window stays open.
 

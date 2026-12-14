@@ -387,6 +387,8 @@ test('skill files: frontmatter, size budgets, verified facts named', () => {
   assert.match(skill, /\ndisable-model-invocation: true\n/);
   assert.match(skill, /\ndescription: .{40,}/);
   assert.ok(Buffer.byteLength(skill) <= 10240, `SKILL.md ${Buffer.byteLength(skill)} B > 10 KB`);
+  // a second run of a verifier on one commit: the same report name again would be refused (report-changed) or count as already recorded
+  assert.match(skill, /A dead verifier: [^.]*new report label \(`-r2`\)/);
   assert.ok(Buffer.byteLength(plan) <= 3072, `plan-template.md ${Buffer.byteLength(plan)} B > 3 KB`);
   for (const needle of ['overnight.sh', '--dry-run', 'date', 'OPEN-ASKS', '/schedule', 'handover', 'sitemap/IA', 'never override a design sign-off', '3 blocked actions in a row', 'Remote Control', 'every Bucket 1 item', '06:00']) {
     assert.ok(skill.includes(needle), `SKILL.md mentions ${needle}`);
