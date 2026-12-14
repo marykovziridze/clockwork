@@ -1,6 +1,6 @@
 # Working on the kit
 
-Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable in the kit folder:
+Checks CI runs on every push (`.github/workflows/test.yml`): branches on Linux, main also on macOS and Windows. Before a merge to main, run them on a Mac too. Each is runnable in the kit folder:
 
 - `node --test --test-timeout=180000 "test/*.test.mjs"`: every offline test (CI gives each file 6 minutes, `--test-timeout=360000`, as its machines are slower).
 - `node dev/check-size.mjs`: no code file over 600 lines (tests 800). Larger files are listed in `dev/size-baseline.txt` and may only shrink.
