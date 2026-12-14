@@ -156,12 +156,12 @@ test('run: caches, data and the global git config point into the temp home too',
 
 test('run --in <a file>: an ERR line and exit 1, no stack trace, no temp home left behind', () => {
   const pr = project('run-file');
-  const homes = () => fs.readdirSync(OS_TMP).filter((n) => n.startsWith('clockwork-home-')).sort().join();
-  const before = homes();
-  const r = iso(pr, ['run', '--in', path.join(pr.p, 'a.txt'), ...print('1')]);
+  // a temp folder of its own: other test files make and remove temp homes in the shared one at the same time
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(OS_TMP, 'cw-run-file-')));
+  const r = iso(pr, ['run', '--in', path.join(pr.p, 'a.txt'), ...print('1')], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   assert.equal(r.code, 1, r.out + r.err); assert.match(r.last, /^ERR --in .*a\.txt: not a folder/);
   assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
-  assert.equal(homes(), before);
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('clockwork-home-')), []); fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 // ── the tool shows the command to the project's guard before running it ──
