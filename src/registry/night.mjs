@@ -6,7 +6,7 @@ import { DEFAULTS, ID_TOKEN_RE, TASK_LIMITS, say } from './defs.mjs';
 import { exists, keyOf, offloadState, offloadedWords, real, sha } from './helpers.mjs';
 import { archiveOf, loadConfig } from './config.mjs';
 import { cellsOf, classify, readReg, statusOf } from './parse.mjs';
-import { openAttempt, placeKey, readTask } from './attempts.mjs';
+import { openAttempt, placeKey, proofFacts, readTask } from './attempts.mjs';
 import { tool } from './verdict.mjs';
 
 // ---------- the night: journal, marks, report ----------
@@ -222,6 +222,8 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   checks tonight: 1 BLOCK, 1 PARTIAL                                       the reports `verdict` read that did not pass
 //   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
+//   checks: build ok, test failed (exit 1) (tool ran them on <sha7>)         the project's checks as the tool ran them: for
+//                                                                            the hand-in, else on the commit not handed in
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -237,6 +239,7 @@ function recordFacts(root, cfg, id, l) {
   if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
   const open = openAttempt(st);
   if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}`);
+  if (st.attempts.some(tonight)) { try { const proof = proofFacts({ root, cfg }, st); if (proof) out.facts.push(proof[1]); } catch { /* git did not answer: no fact */ } }
   return out;
 }
 const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');

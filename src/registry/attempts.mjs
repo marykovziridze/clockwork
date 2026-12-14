@@ -35,6 +35,7 @@ import { isTaskFile } from './status.mjs';
 //                   file, night, at }. sha: the builder's own commit; checked: the commit the report names.
 //   floor           how many checks the user's `reopen` has set aside: only later ones are counted.
 //   pass            { attempt, sha, checked, report, file, at, night, lookOwed }: the PASS that closes, or closed, the task.
+//   attempt.proof   what the tool's own run of the project's checks said about the commit handed in (proofOf).
 // A project that is not a git checkout keeps no records: there a builder has no place of its own to be known by.
 const taskDir = (ctx) => path.join(ctx.root, '.claude', '.state', 'tasks');
 export const taskFile = (ctx, key) => path.join(taskDir(ctx), `${key}.json`);
@@ -296,6 +297,58 @@ export function prepTask(ctx, key, file, to = '') {
   if (open && holds(ctx, here, open)) { const fp = fingerprint(here.worktree, open.base, here.head); ctx.pre = { base: open.base, head: here.head, fp, change: changeOf(ctx, here.worktree, open.base, here.head, fp) }; }
 }
 
+// ---------- proof at hand-in ----------
+// A builder's "build ok · test ok" is its own word. What the tool knows is what its own run says: `isolate.mjs check`
+// runs commands.build, lint and test of clockwork.json (never the deploy commands) and writes, per commit,
+// <main checkout>/.claude/.state/tasks/checks/<commit>.json. What holds after every command (test/task-routes-walk.mjs
+// checks it on every route, point 7; test/task-proof.test.mjs one by one):
+//   1. A commit goes on record as handed in (attempt.sha) only together with attempt.proof for exactly that commit.
+//   2. proof.state is what the tool found, never what the caller typed: 'none' (no build, lint or test command is
+//      configured), 'green' (its own run of every configured command, as it is configured now, on that commit, in
+//      that worktree, with nothing uncommitted, each exit 0), else 'failed', 'not-run' or 'dirty'.
+//   3. Not green is handed in only by day on the user's word (--reason): proof.waived, and the row says so. Else the
+//      hand-in is refused, exit 1 (checks-failed, checks-not-run), row and record unchanged, NEXT the one command.
+//   4. Overnight there is no waiver, so a task whose checks cannot be made green is never 🔧 BUILT. It stays ⬜ OPEN
+//      with its attempt; `show` and the morning report print the tool's run (proofFacts); and the limits that were
+//      there end it: the next builder's `start` waits, takes over once per night, then parks the task for the user.
+//   5. Only a hand-in asks. A note on the commit already on record keeps its proof (the run's files are deleted after
+//      a week); 🔎, 🚀, the verifier's 🔧, a legacy record, a row with no attempt and a project that is not in git
+//      ask nothing. A hand-in recorded before this field existed has none, and `show` says that.
+//   6. It is the builder's side only: `verdict` never reads it, and a verifier runs its own checks.
+//   proof: { sha, state, runs: [{ name, state: 'ok' | 'failed' | 'timeout' | 'not-run', exit, secs }], ranAt, dirty,
+//            waived: { reason, at }, before }
+//   before: null. The place of the next feature: the same record for the commit the attempt started from (a run at
+//   `start`), so that a check that was red before the work began can be told from one the work broke.
+const CHECK_NAMES = ['build', 'lint', 'test'];
+function proofOf(ctx, head, dir) {
+  const want = CHECK_NAMES.map((name) => [name, typeof ctx.cfg.commands?.[name] === 'string' ? ctx.cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
+  const proof = { sha: head, state: 'none', runs: [], ranAt: null, dirty: [], before: null };
+  if (!want.length) return proof;
+  const file = path.join(taskDir(ctx), 'checks', `${head}.json`);
+  let r = null; try { if (offloadState(file) === 'local') r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no run on this commit */ }
+  if (!r || r.v !== 1 || r.head !== head || !Array.isArray(r.runs) || placeKey(real(String(r.worktree))) !== placeKey(dir)) r = null;
+  proof.runs = want.map(([name, cmd]) => { const x = r?.runs.find((y) => y.name === name && y.cmd === cmd); return !x ? { name, state: 'not-run' } : { name, state: x.exit === 0 ? 'ok' : x.timedOut ? 'timeout' : 'failed', exit: x.exit, secs: x.secs }; });
+  if (r) Object.assign(proof, { ranAt: r.at || nowIso(), dirty: r.clean ? [] : ['uncommitted changes', ...(Array.isArray(r.dirty) ? r.dirty : [])].slice(0, 4).map((l) => cellText(String(l))) });
+  proof.state = proof.runs.some((x) => x.state === 'not-run') ? 'not-run' : proof.runs.some((x) => x.state !== 'ok') ? 'failed' : proof.dirty.length ? 'dirty' : 'green';
+  return proof;
+}
+// The one wording, for the row, `show`, the morning report and a refusal: "checks: build ok, test ok (tool ran them on abc1234)".
+function proofWords(p) {
+  if (p.state === 'none') return 'checks: none set up';
+  const word = { ok: () => 'ok', failed: (x) => `failed (exit ${x.exit})`, timeout: () => 'did not end', 'not-run': () => 'not run' };
+  return `checks: ${p.runs.map((x) => `${x.name} ${word[x.state](x)}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)})${p.waived ? ' · handed in on the user\'s word' : ''}`;
+}
+// What `show` and the morning report add about the builder's checks, as [handed in?, words]: what a hand-in went on
+// record with; with nothing handed in, the tool's run on the commit the attempt's worktree is at (or was left at),
+// when there is one. null: nothing to say.
+export function proofFacts(ctx, st) {
+  const att = openAttempt(st) || st.attempts.at(-1);
+  if (!att) return null;
+  if (att.sha) return [true, att.proof ? proofWords(att.proof) : 'checks not on record (handed in before the tool ran them)'];
+  const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree) : null;
+  return p?.ranAt ? [false, proofWords(p)] : null;
+}
+
 // The holder of an attempt: the command runs in the attempt's worktree (same folder, common dir and machine) and that
 // folder is still on the attempt's branch; for an attempt with no branch (a detached HEAD), its HEAD still holds the
 // commit the attempt started from. A folder that was removed and made again for another branch holds nothing.
@@ -316,6 +369,9 @@ export function holds(ctx, here, att) {
 //     🔧
 //       no attempt open                   exit 1 no-attempt, with the command to run
 //       from the holder (`holds`)         a hand-in: the tool records the commit itself, HEAD of that worktree
+//       …every hand-in                    with the project's checks as the tool ran them on that commit (proofOf):
+//                                         not green is exit 1 checks-failed or checks-not-run, by day and overnight;
+//                                         by day --reason hands it in as it is, on record as the user's word
 //       handed in, from the main checkout, or anywhere by day with --reason
 //                                         a plain write, the commit on record kept (the verifier's PARTIAL). From
 //                                         another builder's worktree it is refused: its work would not be recorded
@@ -371,8 +427,19 @@ export function holderRule(ctx, a, t, id, from, to) {
       const pre = ctx.pre && ctx.pre.base === open.base && ctx.pre.head === head ? ctx.pre : null, fp = pre ? pre.fp : fingerprint(dir, open.base, head);
       const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], [change, printOf(fp)]);
       if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
+      // Proof at hand-in (the list at proofOf): the tool's own run on exactly this commit, or by day the user's word.
+      const proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir);
+      if (proof !== open.proof && !['none', 'green'].includes(proof.state)) {
+        if (!byReason) {
+          ctx.next = `node .claude/tools/isolate.mjs check   (from ${whereOf(ctx, open).split(',')[0]}, with everything committed; when it is green: registry.mjs status ${id} "🔧 BUILT")`;
+          const tail = isNightRun() ? 'Overnight no exception is made: if they cannot be made green, leave the row as it is and report this line' : 'By day --reason "<what the user said>" hands it in as it is, on record as handed in on the user\'s word';
+          stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof)}${proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : ''}. ${proof.state === 'failed' ? 'It is not handed in as built: fix it, commit, and run the checks again' : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
+        }
+        proof.waived = { reason, at: nowIso() };
+      }
+      if (proof !== open.proof) ctx.rowAdd = proofWords(proof);
       if (st.pass && st.pass.sha !== head) st.pass = null; // a PASS is for the commit it checked
-      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change }, fp || {}, by ? { handedInBy: by } : {});
+      Object.assign(open, { sha: head, built: nowIso(), patches: null, print: null, change, proof }, fp || {}, by ? { handedInBy: by } : {});
       return true;
     }
     const who = `${id} is held by attempt ${open.n} (${whereOf(ctx, open)})${head ? ': 🔧 BUILT is set from that worktree, after its last commit' : ', and that worktree is gone'}`;

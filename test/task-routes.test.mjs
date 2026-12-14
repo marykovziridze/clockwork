@@ -7,7 +7,6 @@ import './home.mjs';
 // must hold on any route (the walk itself: test/task-routes-walk.mjs; with the project's checks configured:
 // test/task-routes-checks.test.mjs). Offline.
 import { test, after } from 'node:test';
-import assert from 'node:assert/strict';
 import path from 'node:path';
 import { attempt, cleanup, common, craft, iso, record } from './task-kit.mjs';
 import { walk } from './task-routes-walk.mjs';

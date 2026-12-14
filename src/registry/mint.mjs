@@ -132,7 +132,9 @@ export function editStatus(ctx, a, change, kind = 'status') {
     const t = openTask(ctx, a, live, found.row), row = t ? t.row : found.row;
     const from = classify(statusOf(row.text)?.text || '');
     const newLine = planStatus(ctx, live, row, id, change);
-    if (t && kind === 'status' && holderRule(ctx, a, t, id, from, classify(statusOf(newLine).text))) commitTask(ctx, t.st, live, row, newLine);
+    ctx.rowAdd = '';
+    // a hand-in adds what the tool itself knows about the commit to the status text (attempts.mjs, proofOf)
+    if (t && kind === 'status' && holderRule(ctx, a, t, id, from, classify(statusOf(newLine).text))) commitTask(ctx, t.st, live, row, ctx.rowAdd ? planStatus(ctx, live, row, id, (s) => `${change(s)} · ${ctx.rowAdd}`) : newLine);
     else putRow(live, row, newLine);
     return id;
   });

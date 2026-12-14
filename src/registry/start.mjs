@@ -8,7 +8,7 @@ import { classify, statusOf } from './parse.mjs';
 import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus } from './mint.mjs';
-import { checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
+import { checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, proofFacts, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
 import { activityFile, nightWake, planText, wakeFile } from './night.mjs';
 
 // ---------- a builder that stops halfway ----------
@@ -234,7 +234,8 @@ export function taskJson(ctx, st, cls) {
     failedChecks: n.failed, failLimit: ctx.cfg.tasks.failLimit, notMeasured: n.notMeasured, partialLimit: ctx.cfg.tasks.partialLimit,
     parked: !!st.needsUser, question: st.needsUser?.question ?? null, retryFrom: null, legacy: !!st.legacy };
 }
-// The lines `show T-12` adds under the row: the open attempt and who holds it, a replaced attempt, the parked
+// The lines `show T-12` adds under the row: the open attempt and who holds it, the checks the tool ran for its hand-in
+// (`built:`) or on a commit not handed in (`not handed in:`), a replaced attempt, the parked
 // question, and `retry:`, the answer a fresh builder's `start` would get now, so the night's main session can ask
 // without spending an agent launch on finding out.
 export function taskLines(ctx, key, cls) {
@@ -249,6 +250,8 @@ export function taskLines(ctx, key, cls) {
   if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
   if (st.pass) out.push(`state: ${st.pass.by === 'user' ? `passed on the user's word ("${st.pass.reason}"), no verifier's PASS,` : 'verifier PASS'} on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
+  const proof = proofFacts(ctx, st);
+  if (proof) out.push(`${proof[0] ? 'built' : 'not handed in'}: ${proof[1]}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
   if (N.stopped) { out.push('retry: no, the night is over'); return out; }
