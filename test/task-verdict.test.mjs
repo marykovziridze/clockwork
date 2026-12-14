@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ENV, attempt, cleanup, common, craft, iso, project, record, reg, sh } from './task-kit.mjs';
+import { ENV, attempt, cleanup, common, craft, iso, project, record, reg, sh, verifierWrote } from './task-kit.mjs';
 
 after(cleanup);
 const REPORTS = '.claude/reports';
@@ -20,6 +20,7 @@ function report(p, sha, verdict, { id = 'T-1', label = '', detail = '' } = {}) {
   const rel = `${REPORTS}/${id}-verify-${s7(sha)}${label ? `-${label}` : ''}.md`;
   fs.mkdirSync(path.join(p.root, REPORTS), { recursive: true });
   fs.writeFileSync(path.join(p.root, rel), verdict.includes('\n') ? verdict : `VERDICT: ${verdict} · checks · ${s7(sha)} · 2026-12-11\n${detail || (verdict === 'PARTIAL' ? 'NOT MEASURED: no preview for the branch.' : 'findings')}\n`);
+  verifierWrote(p.root, rel); // a verifier agent wrote it: the hook's record (the session's own reports: report-written.test.mjs)
   return rel;
 }
 // A task a builder took and handed in from its own worktree: T-1 is 🔧 BUILT with p.sha on record.
@@ -430,7 +431,7 @@ test('not a git project: no record and no counting; the row moves by what the re
     const r = reg(p.root, ['verdict', id, report(p, 'abc1234', v, { id })]);
     assert.equal(r.tag, '0', r.out); assert.match(p.row(id), want);
   }
-  assert.ok(!fs.existsSync(path.join(p.state, 'tasks')));
+  assert.deepEqual(fs.readdirSync(path.join(p.state, 'tasks')), ['.written.jsonl'], 'no task record: only the line that says who wrote the report');
 });
 
 // ---------------------------------------------------------------- crashes, and the night's journal

@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { verifierWrote } from './verifier-wrote.mjs'; // a verifier agent wrote this report (the hook's record)
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
@@ -37,7 +38,7 @@ function fixture(i) {
   fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ project: 'x', registryDir: '.claude', siteDir: '.' }));
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), '# TASKS\nx\n**Last updated:** 2026-09-01\n> **ID counter — next free: `T-2`**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n| T-1 | a | 🔧 BUILT · sha abc1234 |\n');
   fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); // the verifier's report exists: ✅ VERIFIED checks it
-  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), '# verify T-1\nVERDICT: PASS · https://preview.example · abc1234 · 2026-09-01\n');
+  fs.writeFileSync(path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'), '# verify T-1\nVERDICT: PASS · https://preview.example · abc1234 · 2026-09-01\n'); verifierWrote(root, path.join(root, '.claude', 'reports', 'T-1-verify-abc1234.md'));
   return root;
 }
 
@@ -77,7 +78,7 @@ function gitFixture() {
   sh(root, 'git', ['worktree', 'add', '-q', '-b', 't1-builder', wt]);
   fs.writeFileSync(path.join(wt, 'page.txt'), 'done\n'); sh(wt, 'git', ['add', '--', 'page.txt']); sh(wt, 'git', ['commit', '-q', '-m', 'T-1: the page']);
   const sha7 = sh(wt, 'git', ['rev-parse', '--short=7', 'HEAD']);
-  fs.writeFileSync(path.join(root, '.claude', 'reports', `T-1-verify-${sha7}.md`), `# verify T-1\nVERDICT: PASS · https://preview.example · ${sha7} · 2026-09-01\n`);
+  fs.writeFileSync(path.join(root, '.claude', 'reports', `T-1-verify-${sha7}.md`), `# verify T-1\nVERDICT: PASS · https://preview.example · ${sha7} · 2026-09-01\n`); verifierWrote(root, path.join(root, '.claude', 'reports', `T-1-verify-${sha7}.md`));
   return { root, wt, sha7, row: () => fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').split('\n').find((l) => l.startsWith('| T-1 |')) };
 }
 const srcFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? srcFiles(path.join(d, e.name)) : /\.(md|js|mjs)$/.test(e.name) && e.name !== 'registry.mjs' ? [path.join(d, e.name)] : []));

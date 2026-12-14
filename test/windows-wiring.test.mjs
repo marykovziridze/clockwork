@@ -32,7 +32,7 @@ test('A-3, B-17, D-20: every hook uses exec form (command "node", the script in 
     assert.match(h.args[0], /^\$\{CLAUDE_PROJECT_DIR\}\/\.claude\/hooks\/[\w-]+\.mjs$/);
     assert.doesNotMatch(JSON.stringify(h), /"\$CLAUDE_PROJECT_DIR|\\"/, 'no bare $CLAUDE_PROJECT_DIR, no shell quoting');
   }
-  assert.deepEqual(handlers(settings).map((h) => path.posix.basename(h.args[0])).sort(), SCRIPTS);
+  assert.deepEqual(handlers(settings).map((h) => path.posix.basename(h.args[0])).sort(), [...SCRIPTS, 'report-written.mjs'].sort()); // the sixth: Claude Code only (PostToolUse inside a verifier agent)
 });
 
 test('A-1, A-12: the shell guard matches Bash, PowerShell and Monitor; the edit guard matches Edit, Write and NotebookEdit', () => {

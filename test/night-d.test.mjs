@@ -161,12 +161,17 @@ test('N15 a night that breaks the rules: BUILT from the main checkout, start in 
   assert.match(f.mintBuilt.stdout, /^WARN: a task is minted ⬜ OPEN, never BUILT: .*\nOK T-4$/m);
   assert.match(fx.row('T-4'), /\| ⬜ OPEN \(minted OPEN, not BUILT\) sha abc1234 · opened \d{4}-\d\d-\d\d \|$/);
   assert.deepEqual([recordOf(fx, 'T-4').attempts, recordOf(fx, 'T-4').legacy], [[], false]);
+  // a PASS report the main session wrote itself: the hooks let the write through, the tool does not count it, with or
+  // without a reason (overnight there is no user to give one); the row stays as the builder left it
+  assert.equal(f.ownWrite.blocked, false, f.ownWrite.reason);
+  for (const r of [f.ownVerdict, f.ownReason]) { assert.equal(r.code, 3, r.stdout); assert.match(r.stdout, /^NEXT: a fresh verifier agent checks the commit and writes its own report under a new name.*\nERR T-1: no verifier agent is on record as the writer of \.claude\/reports\/T-1-verify-[0-9a-f]{7}-own\.md as it is now.*Overnight no exception is made$/); }
+  assert.match(f.rowAfterOwn, /\| 🔧 BUILT /); assert.doesNotMatch(f.rowAfterOwn, /PASS on record|user's word/);
   // nothing closed that way: T-2 and T-3 are as they were, T-1 was closed by a verifier's PASS for the builder's own commit
   assert.match(fx.row('T-2'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/); assert.match(fx.row('T-3'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/);
   assert.equal(f.verdict, 'PASS'); assert.equal(f.close.code, 0, f.close.stdout);
   assert.ok(recordOf(fx, 'T-1').attempts[0].sha.startsWith(/verifier PASS sha ([0-9a-f]{7})/.exec(fx.row('T-1'))[1]), 'the note from the main session handed nothing in: the commit on record is the builder\'s, the one verified');
   assert.deepEqual(endChecks(fx, night, { verified: ['T-1'] }), []);
-  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.exit !== 0).map((l) => [l.id, l.cmd, l.exit, l.why]), [['T-1', 'status', 1, 'no-attempt'], ['T-2', 'status', 1, 'no-attempt'], ['T-2', 'start', 1, 'main-checkout'], ['T-2', 'reopen', 3, 'overnight'], ['T-3', 'status', 1, 'refused']]);
+  assert.deepEqual(journalOf(fx).filter((l) => l.k === 'reg' && l.exit !== 0).map((l) => [l.id, l.cmd, l.exit, l.why]), [['T-1', 'status', 1, 'no-attempt'], ['T-2', 'status', 1, 'no-attempt'], ['T-2', 'start', 1, 'main-checkout'], ['T-2', 'reopen', 3, 'overnight'], ['T-3', 'status', 1, 'refused'], ['T-1', 'verdict', 3, 'unproven'], ['T-1', 'verdict', 3, 'unproven']]);
 });
 
 // N15, second half (a failed change handed in again after a rebase) is in night-e.test.mjs.

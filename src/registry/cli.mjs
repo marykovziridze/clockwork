@@ -25,10 +25,12 @@
 //        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
 //        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
 //        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
-//   … verdict T-12 <report> [<report> …] [--look-owed]   reads the verifier's report(s) on one commit and moves the row:
+//   … verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"]   reads the verifier's report(s) on one commit and moves the row:
 //        PASS closes it (✅; --look-owed: stays 🔎 until the user's look), BLOCK sends it back to ⬜ and counts a failed
 //        check, PARTIAL sets 🔧 and counts "not measured"; the worst of several wins. At tasks.failLimit failed commits
-//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked").
+//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked"). A PASS counts
+//        only for a report a verifier agent is on record as having written (the report-written hook), as it is now; else
+//        by day with --reason ("passed on the user's word"), overnight not at all (exit 3, `unproven`).
 //   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
@@ -66,6 +68,7 @@ export { cellsOf, classify, countsAsRow, isPointer, isVoidDuplicate, parse, rowI
 export { VERDICT_LINE_RE, VERDICT_PATH_RE, verdictFound } from './status.mjs';
 export { claimDir, claimPath, claimsHolding, liveClaims, overlaps, worktreeRoots } from './claims.mjs';
 export { nightJournal, nightMark, nightReport } from './night.mjs';
+export { reportWritten } from './written.mjs';
 
 // ---------- main ----------
 // ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
@@ -131,7 +134,7 @@ function denied(ctx, e) {
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, wrong-branch, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
-// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built, unproven.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
 // unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
 // (the registry lock is held): run it again in a moment.

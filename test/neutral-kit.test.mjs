@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { verifierWrote } from './verifier-wrote.mjs'; // a verifier agent wrote this report (the hook's record)
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TPL = path.join(KIT, 'templates');
@@ -113,7 +114,7 @@ test('Fix 25 (C-7): a project with no web surface reaches ✅ VERIFIED through t
   const sha = execFileSync('git', ['-C', root, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
   fs.writeFileSync(path.join(root, '.claude', 'clockwork.json'), JSON.stringify({ project: 'x', stack: 'python', registryDir: '.claude' }));
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), `# TASKS\nx\n**Last updated:** 2026-09-01\n> **ID counter — next free: \`T-2\`**\n\n## Open\n| ID | Task | Status |\n|---|---|---|\n| T-1 | a | 🔧 BUILT · sha ${sha} |\n`);
-  fs.writeFileSync(path.join(root, '.claude', 'reports', `T-1-verify-${sha}.md`), `# verify T-1\nVERDICT: PASS · checks · ${sha} · 2026-09-01\n`);
+  fs.writeFileSync(path.join(root, '.claude', 'reports', `T-1-verify-${sha}.md`), `# verify T-1\nVERDICT: PASS · checks · ${sha} · 2026-09-01\n`); verifierWrote(root, path.join(root, '.claude', 'reports', `T-1-verify-${sha}.md`));
   const r = spawnSync(process.execPath, [path.join(TPL, 'claude', 'tools', 'registry.mjs'), 'status', 'T-1', `✅ VERIFIED verifier PASS reports/T-1-verify-${sha}.md`], { cwd: root, encoding: 'utf8', env: { ...process.env, CLOCKWORK_ROOT: '' } });
   assert.equal(r.status, 0, r.stdout);
 });

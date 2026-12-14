@@ -247,7 +247,7 @@ export function taskLines(ctx, key, cls) {
   if (st.legacy) out.push('state: built before the tool kept records (legacy): no attempt on record');
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
   if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
-  if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
+  if (st.pass) out.push(`state: ${st.pass.by === 'user' ? `passed on the user's word ("${st.pass.reason}"), no verifier's PASS,` : 'verifier PASS'} on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }

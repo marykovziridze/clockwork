@@ -740,14 +740,14 @@ describe('settings templates', () => {
   const commands = () => Object.values(settings.hooks).flat().flatMap((m) => m.hooks.map((h) => h.args[0]));
 
   // Changed by Fix 3 (cross-check A-1, A-3, A-12): matchers name PowerShell and NotebookEdit; exec form, no quoting.
-  test('settings.json wires five hooks in exec form, with timeouts and the right matchers', () => {
-    assert.deepEqual(Object.keys(settings.hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  test('settings.json wires six hooks in exec form, with timeouts and the right matchers', () => {
+    assert.deepEqual(Object.keys(settings.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']); assert.equal(settings.hooks.PostToolUse[0].matcher, 'Write|Edit|Bash|PowerShell', 'the tools a verifier agent can write its report with (report-written.mjs)');
     assert.equal(settings.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact|fork', 'fork starts a new session that needs its own Stop baseline');
     assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor', 'Monitor runs shell commands with the Bash permission rules (tools-reference.md); PowerShell is the shell on Windows (hooks.md)');
     assert.equal(settings.hooks.PreToolUse[1].matcher, 'Edit|Write|NotebookEdit', 'letters and | make a list of exact names, so NotebookEdit is named (hooks.md "Matcher patterns")');
     assert.equal(settings.hooks.UserPromptSubmit[0].matcher, undefined, 'UserPromptSubmit has no matcher support');
     assert.equal(settings.hooks.Stop[0].matcher, undefined, 'Stop has no matcher support');
-    const files = ['session-start.mjs', 'guard-bash.mjs', 'guard-edit.mjs', 'prompt-intake.mjs', 'clockwork-doctor.mjs'];
+    const files = ['session-start.mjs', 'guard-bash.mjs', 'guard-edit.mjs', 'report-written.mjs', 'prompt-intake.mjs', 'clockwork-doctor.mjs'];
     assert.deepEqual(commands().map((c) => c.match(/hooks\/([\w-]+\.mjs)$/)[1]).sort(), files.slice().sort());
     for (const c of commands()) assert.match(c, /^\$\{CLAUDE_PROJECT_DIR\}\/\.claude\/hooks\/[\w-]+\.mjs$/);
     for (const h of Object.values(settings.hooks).flat().flatMap((m) => m.hooks)) { assert.equal(h.command, 'node'); assert.equal(h.args.length, 1); }
@@ -759,7 +759,7 @@ describe('settings templates', () => {
   // through (https://code.claude.com/docs/en/hooks, "Block the action when a hook fails", read 2026-11-17).
   test('both PreToolUse guards set onFailure "block"; the other hooks do not', () => {
     for (const g of settings.hooks.PreToolUse) for (const h of g.hooks) assert.equal(h.onFailure, 'block', JSON.stringify(h));
-    for (const ev of ['SessionStart', 'UserPromptSubmit', 'Stop']) for (const h of settings.hooks[ev].flatMap((g) => g.hooks)) assert.equal(h.onFailure, undefined, ev);
+    for (const ev of ['SessionStart', 'PostToolUse', 'UserPromptSubmit', 'Stop']) for (const h of settings.hooks[ev].flatMap((g) => g.hooks)) assert.equal(h.onFailure, undefined, ev);
   });
   test('every hook file the settings name exists in the kit (the doctor is built by another builder and may be absent only there)', () => {
     for (const c of commands()) {

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifierWrote } from './verifier-wrote.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TOOL = path.join(KIT, 'templates', 'claude', 'tools', 'registry.mjs');
@@ -52,7 +53,7 @@ test('Fix 13: every way around the ✅ VERIFIED gate the reviewers used is refus
 
 test('Fix 13: the verdict file must be this task\'s, in the reports folder, say VERDICT: PASS for a real commit', () => {
   const { root, head } = project();
-  const rep = (name, body) => fs.writeFileSync(path.join(root, '.claude', 'reports', name), body);
+  const rep = (name, body) => { fs.writeFileSync(path.join(root, '.claude', 'reports', name), body); verifierWrote(root, path.join('.claude', 'reports', name)); }; // a verifier agent wrote it
   const close = (id, file) => reg(root, ['status', id, `✅ VERIFIED verifier PASS sha ${head} · ${file}`]);
   rep(`T-3-verify-${head}.md`, `VERDICT: PASS · https://p.example · ${head} · 2026-11-17\n`);
   let r = close('T-4', `reports/T-3-verify-${head}.md`);
@@ -139,7 +140,7 @@ test('Fix 13 follow-up (N-8): a main session started with --agent (agent_type, n
 
 test('Fix 13 follow-up (N-9, N-10): only an exact PASS line closes; a verdict outside the reports folder names the copy command', () => {
   const { root, head } = project();
-  const rep = (name, body) => fs.writeFileSync(path.join(root, '.claude', 'reports', name), body);
+  const rep = (name, body) => { fs.writeFileSync(path.join(root, '.claude', 'reports', name), body); verifierWrote(root, path.join('.claude', 'reports', name)); }; // a verifier agent wrote it
   const close = (id) => reg(root, ['status', id, `✅ VERIFIED .claude/reports/${id}-verify-${head}.md`]);
   rep(`T-2-verify-${head}.md`, `VERDICT: PASS | BLOCK | PARTIAL · u · ${head} · d  -> BLOCK\n`);
   assert.equal(close('T-2').code, 1, 'the template line with three verdicts is not a PASS');

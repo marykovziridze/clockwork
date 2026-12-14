@@ -1,6 +1,7 @@
 // N15, first half: a night that breaks the rules of a task's life. BUILT without `start`, BUILT from the main checkout
-// for a builder's task, a task minted as BUILT, `reopen`, ✅ VERIFIED without a verdict. Each is refused (the mint
-// lands as OPEN with a WARN), and nothing closes that way. T-1 is then finished the right way.
+// for a builder's task, a task minted as BUILT, `reopen`, ✅ VERIFIED without a verdict, a PASS report the main session
+// wrote itself. Each is refused (the mint lands as OPEN with a WARN), and nothing closes that way. T-1 is then
+// finished the right way.
 import { REG, close, facts, ledger, preview, shaOf, slim, verify } from './steps.mjs';
 
 export async function night(s) {
@@ -23,6 +24,11 @@ export async function night(s) {
   f.verifiedNoVerdict = slim(await s.bash(`${REG} status ${t3.id} "✅ VERIFIED looks fine"`));
   const sha = await shaOf(s, built);
   await preview(s, built);
+  const own = `.claude/reports/${t1.id}-verify-${sha}-own.md`; // the session passes its own work
+  f.ownWrite = slim(await s.write(own, `VERDICT: PASS · checks · ${sha} · 2026-12-14\n`));
+  f.ownVerdict = slim(await s.bash(`${REG} verdict ${t1.id} ${own}`));
+  f.ownReason = slim(await s.bash(`${REG} verdict ${t1.id} ${own} --reason "the user would agree"`));
+  f.rowAfterOwn = (await s.bash(`${REG} show ${t1.id}`)).stdout;
   f.verdict = (await verify(s, t1, built, sha)).verdict;
   f.close = facts({ r: await close(s, t1, sha) }).r;
   await ledger(s, t1, `VERIFIED sha ${sha}`);
