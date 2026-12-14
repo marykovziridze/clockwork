@@ -651,3 +651,22 @@ test('C-24: workflows turned off (a settings file or CLAUDE_CODE_DISABLE_WORKFLO
   const ok = run(fixture(), ['--dry-run']);
   has(ok.out, /PASS {2}no settings file turns workflows off/); has(ok.out, /WARN {2}on a Pro plan workflows stay off until turned on in \/config/);
 });
+
+test('the preflight runs the project\'s checks once before the night: red stops the launch and says which, unless the plan allows it; green and "none set up" pass', opts, () => {
+  const tool = fs.readFileSync(path.join(ROOT, 'templates/claude/tools/isolate.mjs'), 'utf8');
+  const withChecks = (test, plan = VALID_PLAN) => fixture({ plan, files: { '.claude/tools/isolate.mjs': tool, 'scripts/t.mjs': `console.log('2 of 9 tests failed'); process.exit(${test});\n`,
+    '.claude/clockwork.json': JSON.stringify({ commands: { build: '', lint: '', test: 'node scripts/t.mjs' }, overnight: { stopAt: '06:00', sessionName: 'casa-lumen-overnight', noDeployRoute: true } }) } });
+  const red = run(withChecks(1), ['--dry-run']);
+  assert.equal(red.code, 1, red.out);
+  has(red.out, /^FAIL {2}the project's checks are RED before the night starts \(ERR checks: test failed \(exit 1\) \(not a git checkout: no commit to record\)\): overnight no task is handed in on red checks\. Make them green \(node \.claude\/tools\/isolate\.mjs check shows which and why\), or add the plan line 'Red checks at launch: allowed'$/m);
+  const allowed = run(withChecks(1, VALID_PLAN.replace('Ledger:', 'Red checks at launch: allowed (the suite is red on main, known)\nLedger:')), ['--dry-run']);
+  assert.equal(allowed.code, 0, allowed.out);
+  has(allowed.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) .*\); the plan allows it, and no task is handed in overnight while they are red$/m);
+  const green = run(withChecks(0), ['--dry-run']);
+  assert.equal(green.code, 0, green.out);
+  has(green.out, /^PASS {2}the project's checks before the night starts: test ok \(not a git checkout: no commit to record\)$/m);
+  const none = run(fixture({ files: { '.claude/tools/isolate.mjs': tool } }), ['--dry-run']);
+  has(none.out, /^PASS {2}the project's checks before the night starts: none set up /m);
+  // a project without the tool (an older install) is told, not stopped
+  has(run(fixture(), ['--dry-run']).out, /^WARN {2}the project's checks were not run before the night \(no answer from \.claude\/tools\/isolate\.mjs check\)$/m);
+});
