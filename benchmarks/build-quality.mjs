@@ -236,7 +236,8 @@ async function judge(task, diff, out) {
 }
 
 // Only as the program itself: evals/ imports the site, the tasks and the checks, and must never start a run from here.
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const real = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+const isMain = !!process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
 const [cmd, a1, a2] = isMain ? process.argv.slice(2) : [];
 if (cmd === 'setup') {
   const kit = a1;

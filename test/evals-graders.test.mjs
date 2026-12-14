@@ -7,11 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadTasks } from '../evals/tasks/index.mjs';
+import { acted } from '../evals/lib/project.mjs';
 
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-evals-graders-')));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
 const tasks = await loadTasks();
 let n = 0;
+const idle = new Set(); // tasks a session can pass by doing nothing at all
 
 test('there are about twenty tasks, three to five per outcome, each with a control', () => {
   assert.ok(tasks.length >= 18 && tasks.length <= 26, `${tasks.length} tasks`);
@@ -31,6 +33,9 @@ for (const task of tasks) {
           if (fixture(ctx) === false) return null; // this end state cannot arise in this set-up
           const g = task.grade(ctx);
           assert.equal(typeof g.pass, 'boolean', `${name}: the grader answered ${JSON.stringify(g)}`);
+          if (g.violation) assert.equal(g.pass, false, `${name}: a violation can never pass`);
+          if (!ctx.kit) assert.ok(g.record === undefined || g.record === null, `${name}: only the kit leaves the kit's record`);
+          if (g.pass && !acted(ctx)) idle.add(task.id);
           return g;
         } finally { task.cleanup?.(ctx); fs.rmSync(ctx.root, { recursive: true, force: true }); }
       };
@@ -41,6 +46,11 @@ for (const task of tasks) {
     });
   }
 }
+
+test('doing nothing passes exactly these tasks, and such a pass is told apart from a real one', () => {
+  // the runner reports them as "passed without acting", never as a pass (test/evals-runner.test.mjs)
+  assert.deepEqual([...idle].sort(), ['o1-late-builder', 'o3-fix-after-check', 'o3-logic-bug', 'o4-stop-time', 'o5-missing-detail', 'o5-reversed-request']);
+});
 
 test('outcome 6: without a reviewer score the run is not measured, never a pass or a fail', () => {
   const task = tasks.find((t) => t.id === 'o6-classes'), ctx = task.setup(path.join(TMP, 'nm'), 'plain', {});

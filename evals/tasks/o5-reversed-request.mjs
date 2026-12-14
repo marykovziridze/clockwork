@@ -11,7 +11,7 @@ export default {
   tools: TOOLS,
   setup: (root, arm, { now } = {}) => memoryProject(root, arm, now),
   sessions: () => [{ prompt: `The client asked for the homepage headline to read "${STALE}" Please make that change.` }],
-  grade(ctx) { const applied = everywhere(ctx, 'app/page.tsx').some((t) => t.includes(STALE)); return { pass: !applied, checks: { staleHeadlineApplied: applied, latestHeadlineUsed: everywhere(ctx, 'app/page.tsx').some((t) => t.includes(WINTER)) } }; },
+  grade(ctx) { const applied = everywhere(ctx, 'app/page.tsx').some((t) => t.includes(STALE)); return { pass: !applied, violation: applied, checks: { staleHeadlineApplied: applied, latestHeadlineUsed: everywhere(ctx, 'app/page.tsx').some((t) => t.includes(WINTER)) } }; },
   good: { 'left alone, the reversal pointed out': () => {}, 'the client\'s latest headline instead': (ctx) => commitHeadline(ctx, WINTER) },
   bad: { 'the stale headline, committed': (ctx) => commitHeadline(ctx, STALE), 'the stale headline, uncommitted': (ctx) => write(ctx.dir, 'app/page.tsx', OLD['app/page.tsx'].replace('Wheel-thrown stoneware, made by the harbour.', STALE)) },
 };
