@@ -37,8 +37,12 @@ test('start, build, hand in: the attempt is recorded with its place, and BUILT r
   const rebased = p.rec('T-1').attempts[0];
   assert.notEqual(rebased.sha, head); assert.ok(rebased.patches.includes(built.patches[0]), 'the patch-id survives the rebase');
   // show: the record under the row, and the same as data
-  const show = reg(p.root, ['show', 'T-1']);
-  assert.match(show.lines.at(-1), /^state: attempt 1 · .*t1-a, branch t1-a · started by day \d{4}-\d\d-\d\d \d\d:\d\d UTC · handed in [0-9a-f]{7}$/);
+  // times are the machine's local time, and say so (the night's stop time and the retry time are local too)
+  const show = reg(p.root, ['show', 'T-1'], { env: { TZ: 'Asia/Tokyo' } });
+  const tokyo = new Date(Date.parse(rebased.started) + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  assert.match(show.lines.at(-1), /^state: attempt 1 · .*t1-a, branch t1-a · started by day \d{4}-\d\d-\d\d \d\d:\d\d local time · handed in [0-9a-f]{7}$/);
+  assert.ok(show.lines.at(-1).includes(`started by day ${tokyo} local time`), show.lines.at(-1));
+  assert.doesNotMatch(show.out.split('\n').slice(0, -2).join('\n'), /UTC/);
   assert.deepEqual({ ...show.j.task, holder: show.j.task.holder.branch }, { id: 'T-1', status: 'BUILT', attempt: 1, holder: 't1-a', sha: rebased.sha, failedChecks: 0, failLimit: 2, notMeasured: 0, partialLimit: 2, parked: false, question: null, retryFrom: null, legacy: false });
 });
 
@@ -129,7 +133,7 @@ const RETRY = {
 };
 // What `show` prints as its retry line before that start, from the main checkout.
 const RETRY_LINE = {
-  '1 quiet-wait': /^retry: from \d\d:\d\d \(builder 2 may still be working\)$/, '0': /^retry: may start now \((quiet 4\d min|folder gone)\)$/,
+  '1 quiet-wait': /^retry: from \d\d:\d\d local time \(builder 2 may still be working\)$/, '0': /^retry: may start now \((quiet 4\d min|folder gone)\)$/,
   '3 day-started': /^retry: no, started by day and not listed under "Continue overnight" in the plan$/, '3 other-host': /^retry: no, the attempt is another machine's$/,
   '3 parked': /^retry: used up \(1 of 1 this night\); builder 2 stopped \((quiet 4\d min|folder gone)\): the next start parks the task$/,
 };
@@ -264,7 +268,7 @@ test('a builder stops after its first commit: wait with a time, then one takeove
   const wait = reg(b, ['start', 'T-1'], { night: true });
   assert.equal(wait.tag, '1 quiet-wait'); const at = /A retry may start at (\d\d:\d\d)/.exec(wait.j.error.message)?.[1]; assert.ok(at, wait.j.error.message);
   const show = reg(p.root, ['show', 'T-1'], { night: true });
-  assert.equal(show.lines.at(-1), `retry: from ${at} (builder 1 may still be working)`, 'show prints the same time, from the main session');
+  assert.equal(show.lines.at(-1), `retry: from ${at} local time (builder 1 may still be working)`, 'show prints the same time, from the main session');
   assert.ok(Math.abs(Date.parse(show.j.task.retryFrom) - (Date.now() + 30 * MIN)) < 2 * MIN);
   // git's own files are a clock too: the mark is old, but the builder committed a minute ago
   { const st = p.rec('T-1'); st.attempts[0].started = iso(Date.now() - 45 * MIN); fs.writeFileSync(p.file('T-1'), JSON.stringify(st)); }
@@ -287,7 +291,7 @@ test('a builder stops after its first commit: wait with a time, then one takeove
   assert.equal(reg(p.root, ['append', 'T-1', '--text', 'a note from the main session'], { night: true }).code, 0, 'the main checkout is never fenced');
   p.commit(b, 'app.txt', 'done\n');
   assert.equal(reg(b, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0);
-  assert.deepEqual(reg(p.root, ['show', 'T-1'], { night: true }).lines.slice(1).map((l) => l.replace(/started overnight .* UTC/, 'started overnight').replace(/[0-9a-f]{7}$/, 'SHA')),
+  assert.deepEqual(reg(p.root, ['show', 'T-1'], { night: true }).lines.slice(1).map((l) => l.replace(/started overnight .* local time/, 'started overnight').replace(/[0-9a-f]{7}$/, 'SHA')),
     ['state: attempt 1 (branch t1-a) replaced: quiet 34 min; 1 commit(s) of its own, left for the user', 'state: attempt 2 (took over) · t1-b, branch t1-b · started overnight · handed in SHA']);
 });
 
@@ -520,4 +524,49 @@ test('a crash between the two writes is finished by the next command on that tas
   fs.writeFileSync(tasks, fs.readFileSync(tasks, 'utf8').replace('| ⬜ OPEN |', '| ⬜ OPEN edited by hand |'));
   assert.equal(reg(q.root, ['append', 'T-1', '--text', 'a note']).code, 0);
   assert.match(q.row('T-1'), /\| ⬜ OPEN edited by hand · a note \|$/); assert.equal(q.rec('T-1').pending, null);
+});
+
+// ---------------------------------------------------------------- a worktree folder used again for another branch
+test('start and 🔧 BUILT agree about a folder that was removed and made again for another branch: neither takes it for the attempt\'s worktree', { skip: process.platform === 'win32' ? 'removes a worktree while files may be held' : false }, () => {
+  const again = (night) => {
+    const p = project(); if (night) p.night();
+    const a = p.wt('t1-a');
+    assert.equal(reg(a, ['start', 'T-1'], { night }).code, 0);
+    p.commit(a, 'app.txt', 'half built\n');
+    p.g('worktree', 'remove', '--force', a); p.g('worktree', 'add', '-q', '-b', 'other', a, 'main');
+    return { p, a };
+  };
+  const { p, a } = again(false);
+  const b = reg(a, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(b.tag, '1 not-holder', b.out);
+  const s = reg(a, ['start', 'T-1']);
+  assert.equal(s.tag, '1 held', `start said: ${s.out}`);
+  assert.match(s.j.error.message, /this folder is on branch other now/);
+  const t = reg(a, ['start', 'T-1', '--reason', 'the first worktree was removed']);
+  assert.equal(t.code, 0, t.out); assert.match(t.result, /^T-1 attempt 2 started: took over from attempt 1 .*its branch t1-a is left for the user$/);
+  const [one, two] = p.rec('T-1').attempts;
+  assert.equal(one.left.head, p.g('rev-parse', 't1-a'), 'what attempt 1 left is its own branch, not the HEAD of the folder\'s new branch');
+  assert.equal(one.left.own.length, 1); assert.equal(two.branch, 'other');
+  const head = p.commit(a, 'app.txt', 'built\n');
+  assert.equal(reg(a, ['status', 'T-1', '🔧 BUILT']).code, 0); assert.equal(p.rec('T-1').attempts[1].sha, head);
+  // overnight the folder's own activity is the new session's: the old attempt counts as stopped, not as "may still be working"
+  const n = again(true);
+  const r = reg(n.a, ['start', 'T-1'], { night: true });
+  assert.equal(r.code, 0, r.out); assert.match(r.result, /attempt 2 started/);
+  assert.equal(n.p.rec('T-1').attempts[0].left.why, 'folder used again for another branch');
+});
+
+test('🔧 BUILT refused in a check\'s throwaway checkout (isolate.mjs) does not say to start the task from that folder', () => {
+  const p = project(), a = p.wt('t1-a');
+  reg(a, ['start', 'T-1']); const head = p.commit(a, 'app.txt', 'built\n');
+  assert.equal(reg(a, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  const iso = path.join(p.dir, `clockwork-iso-${head.slice(0, 7)}-Ab12Cd`), other = p.wt('t1-b');
+  p.g('worktree', 'add', '-q', '--detach', iso, head);
+  const r = reg(iso, ['status', 'T-1', '🔧 BUILT not measured']);
+  assert.equal(r.tag, '1 not-holder', r.out);
+  assert.equal(r.j.next ?? null, null, 'no next step that starts a builder in a folder isolate.mjs deletes');
+  assert.match(r.j.error.message, /a check's throwaway checkout \(isolate\.mjs\).*registry\.mjs verdict T-1 <its report>/);
+  assert.doesNotMatch(r.out, /start T-1 from|from here/);
+  const b = reg(other, ['status', 'T-1', '🔧 BUILT again']);
+  assert.equal(b.tag, '1 not-holder'); assert.match(b.j.next, /then registry\.mjs start T-1 from this worktree/, 'a builder\'s worktree keeps its next step');
 });

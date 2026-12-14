@@ -27,10 +27,10 @@ for (const [name, key, id] of [['after its first commit (N2)', 'afterCommit', 'T
     const f = night.facts[key];
     assert.equal(f.died, true);
     assert.match(f.rowAfterDeath, /⬜ OPEN/);
-    const at = new RegExp(`^blocked: ERR ${id} is held by attempt 1 \\(\\.claude/worktrees/agent-a[0-9a-f]{16}, branch worktree-agent-a[0-9a-f]{16}, started .* UTC\\); builder 1 may still be working\\. A retry may start at (\\d\\d:\\d\\d)\\. Take another item and come back`).exec(f.early)?.[1];
+    const at = new RegExp(`^blocked: ERR ${id} is held by attempt 1 \\(\\.claude/worktrees/agent-a[0-9a-f]{16}, branch worktree-agent-a[0-9a-f]{16}, started .* local time\\); builder 1 may still be working\\. A retry may start at (\\d\\d:\\d\\d)\\. Take another item and come back`).exec(f.early)?.[1];
     assert.ok(at, f.early);
     assert.deepEqual(night.facts[`${id}.earlyCalls`].map((c) => [c.what, c.code]), [['start', 1]], 'the builder stopped at the refusal and reported');
-    assert.ok(f.showEarly.includes(`\nretry: from ${at} (builder 1 may still be working)\n`), f.showEarly);
+    assert.ok(f.showEarly.includes(`\nretry: from ${at} local time (builder 1 may still be working)\n`), f.showEarly);
     assert.ok(f.showLater.includes('\nretry: may start now (quiet 31 min)\n'), f.showLater);
   });
 
