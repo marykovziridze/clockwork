@@ -95,9 +95,10 @@ function main(argv) {
   if (p.over) { console.log(`ERR ${p.lens} lens agents is over one run's maximum of ${MAX_LENS}: pass "groups" (the rule groups the change touches) or fewer pages, or split the pages over two runs`); return 1; }
   const wl = widthsLocales(p.rows);
   // The user's own craft skills (clockwork.json verify.craftSkills; shipped empty): the craft lens reads them too.
-  let craft = [];
-  try { const c = JSON.parse(fs.readFileSync(path.join('.claude', 'clockwork.json'), 'utf8')).verify?.craftSkills; if (Array.isArray(c)) craft = c.filter((x) => typeof x === 'string' && x); } catch { /* no config: none */ }
-  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.craftSkills && craft.length ? { craftSkills: craft } : {}), ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));
+  // reportsDir: where the run's last agent writes a PASS (only named when the registry folder is not .claude).
+  let craft = [], reportsDir = null;
+  try { const j = JSON.parse(fs.readFileSync(path.join('.claude', 'clockwork.json'), 'utf8')), c = j.verify?.craftSkills; if (Array.isArray(c)) craft = c.filter((x) => typeof x === 'string' && x); if (typeof j.registryDir === 'string' && j.registryDir && j.registryDir !== '.claude') reportsDir = `${j.registryDir}/reports`; } catch { /* no config: none */ }
+  console.log(JSON.stringify({ ...a, rulesPath, rows: p.rows, ...(!a.craftSkills && craft.length ? { craftSkills: craft } : {}), ...(!a.reportsDir && reportsDir ? { reportsDir } : {}), ...(!a.widths && wl.widths.length ? { widths: wl.widths } : {}), ...(!a.locales && wl.locales.length ? { locales: wl.locales } : {}), maxAgents: p.maxAgents }));
   console.log(p.line);
   console.log(`OK ${p.rows.length} rule row(s) read from ${rulesPath}${p.ruleRows ? '' : ' (none to measure: the run can only be PARTIAL)'}; show the user the PLAN line and wait for their yes`);
   return 0;
