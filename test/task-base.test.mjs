@@ -51,7 +51,7 @@ test('"cannot tell": neither output names a failing line and the exit code is th
 test('refused as today, with the reason: green on the base, no run on the base, a failing line the base did not have, another exit code, no failing line where the base named some, a check that did not end', () => {
   const cases = {
     'green on the base': [0, red(OLD), `test failed \\(exit 1\\), was ok on the base B7 \\(`],
-    'no run on the base': [undefined, red(OLD), `test failed \\(exit 1\\) \\(tool ran them on .*Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted, says so .* none is on record for B7 or a commit before it`],
+    'no run on the base': [undefined, red(OLD), `test failed \\(exit 1\\) \\(tool ran them on .*Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted but the kit's own records, says so .* none is on record for B7 or a commit before it`],
     'one failing line more': [red(OLD), red(OLD, NEW), `test failed \\(exit 1\\), fails differently than on the base B7 \\(new: not ok - a new one\\) \\(`],
     'another exit code': [red(OLD), { exit: 2, fails: [OLD] }, `test failed \\(exit 2\\), fails differently than on the base B7 \\(`],
     'the output names nothing now': [red(OLD), 1, `fails differently than on the base B7 \\(`],

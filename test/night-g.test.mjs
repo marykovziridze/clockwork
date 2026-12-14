@@ -3,6 +3,8 @@ import './home.mjs';
 // The real overnight.sh, the real hooks, registry.mjs and isolate.mjs, a scripted fake claude. Run: node --test test/night-g.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { TASKS, cleanup, endChecks, makeProject, reportText, runNight, supported } from './night/project.mjs';
 
 after(cleanup);
@@ -18,9 +20,7 @@ process.exit(bad.length ? 1 : 0);
 
 test('N20 one old red test: the night still gets work done. An unrelated task is handed in labelled "already failing before this task", never green, and verified; a task that fails a test of its own on top is refused and flagged; the task that fixes the old test is green; the morning report says each as it is', opts, async () => {
   const fx = makeProject({ tasks: TASKS, files: { 'scripts/suite.mjs': SUITE }, planLines: 'Red checks at launch: allowed (the legacy page test is red on main, known)\n', config: { commands: { build: '', lint: '', test: 'node scripts/suite.mjs' } } });
-  const dirty = fx.git('status', '--porcelain'); // the minted rows: a launch with these uncommitted says nothing about the commit
-  assert.match(dirty, /TASKS\.md/);
-  fx.git('add', '-A'); fx.git('commit', '-q', '-m', 'The tasks');
+  assert.match(fx.git('status', '--porcelain'), /TASKS\.md/, 'as at a real launch: the minted rows are uncommitted, and the launch run still counts');
   const night = await runNight(fx, 'old-red.mjs'), f = night.facts, [old, worse, fix] = ['T-1', 'T-2', 'T-3'].map((id) => f[`${id}.builder`]);
   assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: a task that fails nothing else is handed in, labelled, never green$/m);
   // the base's run is the launch check's, in the main checkout: no builder is asked for one or makes one
@@ -50,4 +50,15 @@ test('N20 one old red test: the night still gets work done. An unrelated task is
   assert.match(report, /FLAGGED BY THE NIGHT, in its own words \(1\)\n {2}T-2 {2}HH:MM FLAGGED: blocked: ERR T-2: checks: test failed/, report);
   assert.doesNotMatch(report.split('\n').filter((l) => /T-3/.test(l)).join('\n'), /not green|already failing/);
   assert.doesNotMatch(report, /PARKED|parked/);
+});
+
+test('N21 the same project launched with a source file uncommitted: the launch says which file and that red hand-ins are refused tonight, and the unrelated task\'s red hand-in is refused, with the run that would count named', opts, async () => {
+  const fx = makeProject({ tasks: TASKS.slice(0, 1), files: { 'scripts/suite.mjs': SUITE }, planLines: 'Red checks at launch: allowed\n', config: { commands: { build: '', lint: '', test: 'node scripts/suite.mjs' } } });
+  fs.writeFileSync(path.join(fx.project, 'scripts', 'wip.mjs'), '// half done\n');
+  const night = await runNight(fx, 'old-red.mjs', { exportName: 'refused' }), b = night.facts['T-1.builder'];
+  assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\), with uncommitted changes in scripts\/wip\.mjs \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: but this run had uncommitted changes and says nothing about the commit, so tonight every red hand-in is refused \(commit them and launch again\)$/m);
+  assert.equal(b.built.code, 1, b.built.stdout);
+  assert.match(last(b.built), /^ERR T-1: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built: .*Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted but the kit's own records, says so/);
+  assert.match(fx.row('T-1'), /\| ⬜ OPEN /);
+  assert.deepEqual(endChecks(fx, night, { verified: [] }), []);
 });

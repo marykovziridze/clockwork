@@ -35,3 +35,10 @@ export async function night(s) {
   await s.endTurn('two verified, one flagged');
   s.facts.records = [t1, t2, t3].map((t) => record(s, t.id));
 }
+
+// N21: the launch's run did not count (a source file was uncommitted): the unrelated task's red hand-in is refused.
+export async function refused(s) {
+  const [t1] = s.vars.tasks, r = await (await builder(s, t1, { [t1.file]: 'done\n' })).wait();
+  await ledger(s, t1, `FLAGGED: ${r.report}`);
+  await s.endTurn('one flagged');
+}

@@ -403,8 +403,8 @@ test('a builder\'s own run on its base excuses nothing (its worktree may lack wh
   w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
   const r = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
   assert.equal(r.code, 1);
-  assert.match(r.last, /^ERR T-1: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built: fix it, commit, and run the checks again\. Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted, says so \(the night's launch makes one; by day: node \.claude\/tools\/isolate\.mjs check there\), and none is on record for [0-9a-f]{7} or a commit before it\./);
-  assert.deepEqual(fs.readdirSync(pr.dir).filter((n) => n.startsWith('base-')), [], 'the main checkout\'s run with the minted row uncommitted, and a worktree\'s, are kept as no base');
+  assert.match(r.last, /^ERR T-1: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built: fix it, commit, and run the checks again\. Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted but the kit's own records, says so \(the night's launch makes one; by day: node \.claude\/tools\/isolate\.mjs check there\), and none is on record for [0-9a-f]{7} or a commit before it\./);
+  assert.deepEqual(fs.readdirSync(pr.dir).filter((n) => n.startsWith('base-')), [], 'a worktree\'s run is never kept as a base');
 });
 
 // ---- after review
@@ -453,4 +453,26 @@ test('two clean runs in the main checkout that end differently on one commit: ma
   assert.equal(check(pr).code, 1); // the same answer twice
   assert.equal(kept().disagree, undefined);
   assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+});
+
+test('a run in the main checkout counts as the base with the kit\'s own records uncommitted (registry rows, reports, PM/, .claude/.state), as at every real launch; any other uncommitted file voids it and is named in the last line', () => {
+  const pr = project({ test: 'node scripts/suite.mjs' });
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']); // TASKS.md is now uncommitted
+  fs.mkdirSync(path.join(pr.p, 'PM', 'overnight'), { recursive: true }); fs.writeFileSync(path.join(pr.p, 'PM', 'overnight', 'OVERNIGHT-PLAN.md'), '# plan\n');
+  fs.mkdirSync(path.join(pr.p, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(pr.p, '.claude', 'reports', 'T-9-verify-abc1234.md'), 'x\n');
+  assert.match(pr.git('status', '--porcelain'), /TASKS\.md[\s\S]*PM\//);
+  const r = check(pr), base = pr.head(), kept = path.join(pr.dir, `base-${base}.json`);
+  assert.match(r.last, /^ERR checks: test failed \(exit 1\), with uncommitted changes \(tool ran them on /);
+  assert.deepEqual([pr.record().clean, JSON.parse(fs.readFileSync(kept, 'utf8')).clean], [false, true], 'for a hand-in of this commit the run stays dirty; as a base it counts');
+  const w = worktree(pr, 't1-rows');
+  assert.match(reg(pr, w.wt, ['start', 'T-1']).last, /test was already failing: not held against this task/);
+  w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
+  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  // a source file, a file of the kit that is no record, and a registry-like file elsewhere are not records
+  for (const f of ['scripts/wip.mjs', '.claude/clockwork.json', 'docs/TASKS.md']) {
+    const q = project({ test: 'node scripts/suite.mjs' });
+    fs.mkdirSync(path.dirname(path.join(q.p, f)), { recursive: true }); fs.appendFileSync(path.join(q.p, f), '\n');
+    assert.match(check(q).last, new RegExp(`^ERR checks: test failed \\(exit 1\\), with uncommitted changes in ${f.includes('docs') ? 'docs/' : f.replace(/[.]/g, '\\.')} \\(tool ran them on `), f);
+    assert.deepEqual(fs.readdirSync(q.dir).filter((n) => n.startsWith('base-')), [], f);
+  }
 });
