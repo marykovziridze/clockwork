@@ -80,6 +80,6 @@ export function ran(p, wt, sha, exits = { build: 0, test: 0 }, more = {}) {
   const dir = path.join(p.state, 'tasks', 'checks');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${sha}.json`), JSON.stringify({ v: 1, head: sha, worktree: wt, clean: true, dirty: [], at: iso(Date.now()),
-    runs: Object.entries(exits).map(([name, e]) => ({ name, cmd: CMDS[name], ...(typeof e === 'object' ? e : { exit: e }), secs: 1, timedOut: false, log: path.join(dir, `${sha.slice(0, 12)}-${name}.log`) })), ...more }) + '\n');
+    runs: Object.entries(exits).map(([name, e]) => ({ name, cmd: CMDS[name], secs: 1, timedOut: false, ...(typeof e === 'object' ? e : { exit: e }), log: path.join(dir, `${sha.slice(0, 12)}-${name}.log`) })), ...more }) + '\n');
 }
 export const common = (p) => fs.realpathSync(path.join(p.root, '.git'));

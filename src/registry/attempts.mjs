@@ -331,8 +331,9 @@ export function prepTask(ctx, key, file, to = '') {
 //      failed on the base too, with the same exit code, and either every failing line its output names now was named
 //      then (was: 'same') or neither output names any ('cannot-tell'). The row, `show` and the morning report say
 //      "was already failing before this task (base <sha7>)" and "not green: the verifier judges whether this change
-//      made it worse". Ok on the base, no run on the base, a failing line more, another exit code, a stopped run:
-//      refused as in 3, with which it was.
+//      made it worse". Ok on the base, no run on the base, a failing line more (or the same line more often), a
+//      printed total that rose, another exit code, a run that was stopped or did not end, a base run that failed on a
+//      missing program or module, runs of the base that disagree: refused as in 3, with which it was.
 //   9. Ok now is green, whatever the base was (the change that fixes the old failure).
 //   What the comparison cannot see: the same lines failing for a new reason, and with 'cannot-tell' a new failure
 //   behind the old one. That is why it is never green and why the label asks for the verifier's own run.
@@ -349,11 +350,11 @@ export function forkOf(ctx, head) { const main = projectPlace(ctx)?.head, at = m
 // The base's run (point 7), as [name, its run or undefined] per configured check; null: no check, or no such run.
 function baseRun(ctx, base) {
   const want = wantOf(ctx), r = want.length && base ? runOn(ctx, base) : null;
-  return r && r.clean && !r.runs.some((x) => (Array.isArray(x.prog) ? x.prog : []).some((y) => y?.odd)) ? { at: r.at, runs: want.map(([name, cmd]) => [name, r.runs.find((y) => y.name === name && y.cmd === cmd)]) } : null;
+  return r && r.clean && !r.runs.some((x) => (Array.isArray(x.prog) ? x.prog : []).some((y) => y?.odd)) ? { at: r.at, disagree: Array.isArray(r.disagree) ? r.disagree : [], runs: want.map(([name, cmd]) => [name, r.runs.find((y) => y.name === name && y.cmd === cmd)]) } : null;
 }
 // What `start` adds about the base: [words for its answer, words in front of its NEXT].
 export function baseWords(ctx, base) {
-  const b = baseRun(ctx, base), red = (b?.runs || []).filter(([, y]) => y && y.exit !== 0).map(([name]) => name), b7 = String(base).slice(0, 7);
+  const b = baseRun(ctx, base), red = (b?.runs || []).filter(([name, y]) => y && y.exit !== 0 && !y.missing && !b.disagree.includes(name)).map(([name]) => name), b7 = String(base).slice(0, 7);
   if (!wantOf(ctx).length || (b && !b.runs.some(([, y]) => !y))) return [red.length ? ` · on the base ${b7} ${red.join(', ')} was already failing: not held against this task, never called green` : '', ''];
   return ['', `node .claude/tools/isolate.mjs check   (now, before your first change: no run of the checks on the base ${b7} is on record, and only what failed there is not held against this task); then `];
 }
@@ -370,12 +371,18 @@ function proofOf(ctx, head, dir, base = null) {
     if (!x) return { name, state: 'not-run' };
     const run = { name, state: stateOf(x), exit: x.exit, secs: x.secs, cmd: cellText(cmd) }, y = b?.runs.find((z) => z[0] === name)?.[1];
     if (x.exit === 0 || !base) return run;
-    const now = Array.isArray(x.fails) ? x.fails : [], then = Array.isArray(y?.fails) ? y.fails : [], fresh = now.filter((l) => !then.includes(l));
-    run.was = !y ? 'unknown' : y.exit === 0 ? 'ok' : y.exit !== x.exit || x.stopped || y.stopped || fresh.length || (then.length && !now.length) ? 'other' : now.length ? 'same' : 'cannot-tell';
-    run.note = { unknown: '', ok: `, was ok on the base ${b7}`, other: `, fails differently than on the base ${b7}${fresh.length ? ` (new: ${fresh.slice(0, 3).map((l) => cellText(String(l)).slice(0, 80)).join('; ')})` : ''}`,
+    // a failing line counts as often as it is printed, and a printed total that rose is a new failure whatever the lines say
+    const now = Array.isArray(x.fails) ? x.fails : [], then = Array.isArray(y?.fails) ? y.fails : [], left = [...then], more = x.total > y?.total;
+    const fresh = now.filter((l) => { const i = left.indexOf(l); if (i >= 0) left.splice(i, 1); return i < 0; });
+    run.was = !y ? 'unknown' : b.disagree.includes(name) ? 'disagree' : y.missing ? 'broken' : y.exit === 0 ? 'ok'
+      : y.exit !== x.exit || x.stopped || y.stopped || x.timedOut || y.timedOut || more || fresh.length || (then.length && !now.length) ? 'other' : now.length ? 'same' : 'cannot-tell';
+    run.note = { unknown: '', ok: `, was ok on the base ${b7}`, disagree: `, runs of the checks on the base ${b7} disagree`, broken: `, the run on the base ${b7} failed on a missing program or module`,
+      other: `, fails differently than on the base ${b7}${fresh.length ? ` (new: ${fresh.slice(0, 3).map((l) => cellText(String(l)).slice(0, 80)).join('; ')})` : more ? ` (${x.total} failed, ${y.total} on the base)` : ''}`,
       same: `, was already failing before this task (base ${b7}), the same failing lines`, 'cannot-tell': `, was already failing before this task (base ${b7}), cannot tell whether it is the same failure` }[run.was];
     return run;
   });
+  const setup = r?.runs.find((x) => x.name === 'setup' && x.exit !== 0); // commands.setup failed: no check ran on top of it
+  if (setup) proof.setup = setup.timedOut ? 'did not end' : `failed (exit ${setup.exit})`;
   const names = (list) => (Array.isArray(list) ? list.slice(0, 20).map((l) => cellText(String(l)).trim()) : []);
   // a program that ran from a temp folder, the project, or another place than the launch check found it in (isolate.mjs, oddPlace)
   const odd = (r?.runs || []).flatMap((x) => (Array.isArray(x.prog) ? x.prog : []).filter((y) => y?.odd).map((y) => `${y.name} ran from ${y.path}`));
@@ -389,7 +396,7 @@ function proofWords(p) {
   if (p.state === 'none') return 'checks: none set up';
   const word = { ok: () => 'ok', failed: (x) => `failed (exit ${x.exit})`, stopped: () => 'stopped', timeout: () => 'did not end', 'not-run': () => 'not run' };
   const left = p.left?.length ? ` · left behind by the checks: ${p.left.slice(0, 3).join(', ')}${p.left.length > 3 ? ` and ${p.left.length - 3} more` : ''}` : '';
-  return `checks: ${p.runs.map((x) => `${x.name} ${word[x.state](x)}${x.note || ''}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)}${p.env?.length ? `, checks.env ${p.env.join(', ')}` : ''}${p.odd?.length ? `, ${p.odd.join(', ')}` : ''})${left}${p.state === 'red-before' ? ' · not green: the verifier judges whether this change made it worse' : ''}${p.waived ? ' · handed in on the user\'s word' : ''}`;
+  return `checks: ${p.setup ? `setup ${p.setup}, ` : ''}${p.runs.map((x) => `${x.name} ${word[x.state](x)}${x.note || ''}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)}${p.env?.length ? `, checks.env ${p.env.join(', ')}` : ''}${p.odd?.length ? `, ${p.odd.join(', ')}` : ''})${left}${p.state === 'red-before' ? ' · not green: the verifier judges whether this change made it worse' : ''}${p.waived ? ' · handed in on the user\'s word' : ''}`;
 }
 // What `show` and the morning report add about the builder's checks, as [handed in?, words]: what a hand-in went on
 // record with; with nothing handed in, the tool's run on the commit the attempt's worktree is at (or was left at),
