@@ -185,3 +185,15 @@ test('a worktree made before the upgrade has an isolate.mjs without `check`: NEX
   fs.writeFileSync(path.join(p.w1, rel), "if (verb === 'check') return await check(rest);\n");
   assert.ok(built(p).j.next.startsWith(`${CHECK} `));
 });
+
+test('a program that ran from an odd place is named in the row, show and the report; by day the run still counts, overnight it is not green', () => {
+  const odd = (p) => { ran(p, p.w1, p.sha); const f = path.join(p.state, 'tasks', 'checks', `${p.sha}.json`), rec = JSON.parse(fs.readFileSync(f, 'utf8')); rec.runs[0].prog = [{ name: 'node', path: '/usr/bin/node' }]; rec.runs[1].prog = [{ name: 'npm', path: '/tmp/x/npm', odd: 'a temp folder' }]; fs.writeFileSync(f, JSON.stringify(rec)); };
+  const p = started(); odd(p);
+  const night = built(p, { night: true });
+  assert.equal(night.tag, '1 checks-not-run', night.out);
+  assert.match(night.j.error.message, /^T-1: checks: build ok, test ok \(tool ran them on [0-9a-f]{7}, npm ran from \/tmp\/x\/npm\)\. A program that ran from a temp folder.* is not counted as green overnight/);
+  assert.equal(built(p).code, 0);
+  assert.ok(p.row('T-1').endsWith(`| 🔧 BUILT · checks: build ok, test ok (tool ran them on ${p.s7}, npm ran from /tmp/x/npm) |`), p.row('T-1'));
+  assert.deepEqual([p.open().proof.state, p.open().proof.odd], ['green', ['npm ran from /tmp/x/npm']]);
+  assert.ok(reg(p.root, ['show', 'T-1']).out.includes('npm ran from /tmp/x/npm'));
+});

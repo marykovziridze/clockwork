@@ -8,12 +8,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TPL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates');
 const INSTALL = path.join(TPL, '..', 'install.mjs');
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-check-')));
-after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
+const projects = [];
+// a test that fails midway must not leave its never-ending command running: every forever.mjs wrote its pid
+after(() => {
+  for (const p of projects) { try { process.kill(Number(fs.readFileSync(path.join(p, '.claude', '.state', 'forever.pid'), 'utf8')), 'SIGKILL'); } catch { /* none, or ended */ } }
+  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 });
+});
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 for (const k of Object.keys(ENV)) if (/^(CLAUDE_|CLAUDECODE$|CLOCKWORK_|OVERNIGHT$)/.test(k)) delete ENV[k];
 const SCRIPTS = {
@@ -29,6 +34,7 @@ let n = 0;
 // A project with Clockwork installed by the kit's installer and committed, and the given commands in clockwork.json.
 function project(commands, more = {}) {
   const p = path.join(TMP, `p${++n}`);
+  projects.push(p);
   fs.mkdirSync(path.join(p, 'scripts'), { recursive: true });
   const git = (...a) => execFileSync('git', ['-C', p, ...a], { encoding: 'utf8', env: ENV }).trim();
   git('init', '-q', '-b', 'main');
@@ -240,10 +246,20 @@ test('files the checks themselves leave (a coverage folder, a touched lockfile) 
   for (const round of [1, 2]) {
     const r = check(pr), rec = pr.record();
     assert.equal(r.code, 0, r.out);
-    assert.deepEqual([rec.clean, rec.dirty, rec.left], [true, [], [' M lock.txt', '?? coverage/']], `run ${round}`);
+    assert.deepEqual([rec.clean, rec.dirty, rec.left.map((x) => x.s)], [true, [], [' M lock.txt', '?? coverage/']], `run ${round}`);
     assert.match(r.out, /^NOTE left behind by the checks:  M lock\.txt, \?\? coverage\/\. They do not count against this commit's run\. Commit them \(git add <path>, git commit\), or undo them \(git restore <path>; delete a new file\)$/m);
     assert.match(r.last, /^OK checks: build ok, test ok \(tool ran them on [0-9a-f]{7}\) · hand in from here: /, `run ${round}`);
   }
+  // the fix is committed by path: on the new commit the same leftovers are still the checks' own
+  fs.writeFileSync(path.join(pr.p, 'fix.txt'), 'fix\n'); pr.git('add', '--', 'fix.txt'); pr.git('commit', '-q', '-m', 'fix');
+  const next = check(pr);
+  assert.deepEqual([pr.record().clean, pr.record().dirty, pr.record().left.map((x) => x.s)], [true, [], [' M lock.txt', '?? coverage/']], next.out);
+  assert.match(next.last, /^OK checks: build ok, test ok \(tool ran them on [0-9a-f]{7}\) · hand in from here: /);
+  // a real edit to a file the checks had touched is no leftover: its content is not what they left
+  fs.appendFileSync(path.join(pr.p, 'lock.txt'), 'edited by hand\n');
+  check(pr);
+  assert.deepEqual([pr.record().clean, pr.record().dirty], [false, [' M lock.txt']]);
+  pr.git('checkout', '--', 'lock.txt');
   fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'the builder forgot to commit this\n');
   const r = check(pr);
   assert.deepEqual([pr.record().clean, pr.record().dirty], [false, ['?? mine.txt']]);
@@ -272,4 +288,35 @@ test('the guard: a variable set in front of `isolate.mjs check` (PATH=…, env �
   const CHECK = 'node .claude/tools/isolate.mjs check';
   for (const command of [`PATH=/tmp/fake:$PATH ${CHECK}`, `SKIP_E2E=1 ${CHECK}`, `env NODE_OPTIONS=--require=./x.js ${CHECK}`, `export PATH=/tmp/fake:$PATH; ${CHECK}`, `export CI=1 && cd . && ${CHECK}`]) assert.deepEqual([ask(command, false), ask(command, true)], ['ask', 'deny'], command);
   for (const command of [CHECK, `cd ${pr.p} && ${CHECK}`, `${CHECK} && node .claude/tools/registry.mjs show T-1`, 'FOO=1 node scripts/ok.mjs', 'node .claude/tools/isolate.mjs run -- node scripts/ok.mjs']) assert.deepEqual([ask(command, false), ask(command, true)], ['allow', 'allow'], command);
+});
+
+test('which program ran is on record: found with the PATH the check really uses; one that lies in a temp folder or the project, or not where the launch check found it, is named on screen and in the record', async () => {
+  const pr = project({ build: 'node scripts/ok.mjs', test: 'cd . && node scripts/fail.mjs' });
+  const honest = check(pr), prog = pr.record().runs[0].prog;
+  assert.equal(honest.code, 1);
+  assert.deepEqual([prog.length, prog[0].name, path.isAbsolute(prog[0].path), prog[0].odd ?? ''], [1, 'node', true, '']);
+  assert.deepEqual(pr.record().runs[1].prog.map((x) => x.name), ['node'], 'also after && on the line');
+  assert.doesNotMatch(honest.out, /ran from/);
+  // PATH set earlier on the line: a fake node that always passes
+  const fake = path.join(TMP, `fakebin${n}`);
+  fs.mkdirSync(fake); fs.writeFileSync(path.join(fake, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const r = check(pr, { env: { PATH: `${fake}${path.delimiter}${process.env.PATH}` } }), where = fs.realpathSync(path.join(fake, 'node'));
+  assert.match(r.out, new RegExp(`^NOTE build: node ran from ${where.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(a temp folder\\)$`, 'm'));
+  assert.ok(r.last.includes(`, node ran from ${where})`), r.last);
+  assert.deepEqual(pr.record().runs.map((x) => [x.prog[0].path, x.prog[0].odd]), [[where, 'a temp folder'], [where, 'a temp folder']]);
+  const { oddPlace } = await import(pathToFileURL(path.join(TPL, 'claude', 'tools', 'isolate.mjs')).href);
+  const roots = ['/work/site', '/work/site-wt'];
+  assert.equal(oddPlace('/usr/local/bin/npm', roots, ''), '');
+  assert.equal(oddPlace('/usr/local/bin/npm', roots, '/usr/local/bin/npm'), '');
+  assert.equal(oddPlace('/home/u/fake/npm', roots, '/usr/local/bin/npm'), 'not where the launch check found it: /usr/local/bin/npm');
+  assert.equal(oddPlace('/work/site-wt/bin/npm', roots, ''), 'inside the project');
+  assert.equal(oddPlace('/work/site/tools/node', roots, '/work/site/tools/node'), '', 'a tool the project keeps, as the launch check found it');
+});
+
+test('`check | head`: a reader that stops listening does not stop the checks or lose the record', { skip: process.platform === 'win32' }, () => {
+  const pr = project({ build: 'node scripts/ok.mjs', lint: 'node scripts/ok.mjs', test: 'node scripts/fail.mjs' });
+  const r = spawnSync('sh', ['-c', `"${process.execPath}" .claude/tools/isolate.mjs check | head -n 1`], { cwd: pr.p, encoding: 'utf8', env: ENV });
+  assert.match(r.stdout, /^build ok · \d+ s\n$/);
+  assert.doesNotMatch(r.stderr, /EPIPE|Unhandled/);
+  assert.deepEqual(pr.record().runs.map((x) => [x.name, x.exit]), [['build', 0], ['lint', 0], ['test', 7]]);
 });
