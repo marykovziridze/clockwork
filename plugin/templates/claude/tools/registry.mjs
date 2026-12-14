@@ -1296,9 +1296,11 @@ const usable = (f, since) => { try { const s = fs.statSync(f); return s.isFile()
 // (a bare \r stays), so no word of a VERDICT line, and no line break the reader would see, can hide in what is ignored.
 const textHash = (text) => sha(String(text).replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).filter(Boolean).join('\n'));
 // The files a shell command names as written to: after > or >>, tee, Set-Content, Out-File, Add-Content, or as the
-// last word of cp, mv, install, Copy-Item, Move-Item. A file it only reads (cat, grep, cp FROM it) is none.
+// last word of cp, mv, install, Copy-Item, Move-Item, or as the name `registry.mjs report <NAME> --from <draft>` files
+// a draft under. A file it only reads (cat, grep, cp FROM it, report --from it, verdict) is none.
 const TARGETS = [new RegExp(String.raw`(?:>>?|\btee\b(?:\s+-a)?|\b(?:Set-Content|Out-File|Add-Content)\b(?:\s+-(?:Path|FilePath|LiteralPath))?)\s*["']?(${PATH_OF})`, 'gi'),
-  new RegExp(String.raw`\b(?:cp|mv|install|Copy-Item|Move-Item)\b[^|;&\n]*\s["']?(${PATH_OF})["']?\s*(?=$|[|;&\n])`, 'gi')];
+  new RegExp(String.raw`\b(?:cp|mv|install|Copy-Item|Move-Item)\b[^|;&\n]*\s["']?(${PATH_OF})["']?\s*(?=$|[|;&\n])`, 'gi'),
+  new RegExp(String.raw`\bregistry\.mjs["']?\s+report\s+(?:--from\s+\S+\s+)?["']?(${PATH_OF})`, 'gi')];
 const MAX_LOG = 256 * 1024;
 
 // The hook's one writer (hooks/report-written.mjs, PostToolUse): `input` is the hook input as Claude Code sent it.
@@ -2466,8 +2468,8 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   checks tonight: 1 BLOCK, 1 PARTIAL                                       the reports `verdict` read that did not pass
 //   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
-//   checks: build ok, test failed (exit 1) (tool ran them on <sha7>)         the project's checks as the tool ran them: for
-//                                                                            the hand-in, else on the commit not handed in
+//   …, checks: build ok, test failed (exit 1) (tool ran them on <sha7>)      with it, the project's checks as the tool ran them:
+//                                                                            for the hand-in, else on the commit not handed in
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -2482,8 +2484,8 @@ function recordFacts(root, cfg, id, l) {
   if (bad.length) out.facts.push(`checks tonight: ${bad.map(([v, n]) => `${n} ${v}`).join(', ')}`);
   if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
   const open = openAttempt(st);
-  if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}`);
-  if (st.attempts.some(tonight)) { try { const proof = proofFacts({ root, cfg }, st); if (proof) out.facts.push(proof[1]); } catch { /* git did not answer: no fact */ } }
+  let proof = null; try { proof = open && tonight(open) && proofFacts({ root, cfg }, st); } catch { /* git did not answer: no fact */ }
+  if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
   return out;
 }
 const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');

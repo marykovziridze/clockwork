@@ -30,9 +30,11 @@ const usable = (f, since) => { try { const s = fs.statSync(f); return s.isFile()
 // (a bare \r stays), so no word of a VERDICT line, and no line break the reader would see, can hide in what is ignored.
 export const textHash = (text) => sha(String(text).replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).filter(Boolean).join('\n'));
 // The files a shell command names as written to: after > or >>, tee, Set-Content, Out-File, Add-Content, or as the
-// last word of cp, mv, install, Copy-Item, Move-Item. A file it only reads (cat, grep, cp FROM it) is none.
+// last word of cp, mv, install, Copy-Item, Move-Item, or as the name `registry.mjs report <NAME> --from <draft>` files
+// a draft under. A file it only reads (cat, grep, cp FROM it, report --from it, verdict) is none.
 const TARGETS = [new RegExp(String.raw`(?:>>?|\btee\b(?:\s+-a)?|\b(?:Set-Content|Out-File|Add-Content)\b(?:\s+-(?:Path|FilePath|LiteralPath))?)\s*["']?(${PATH_OF})`, 'gi'),
-  new RegExp(String.raw`\b(?:cp|mv|install|Copy-Item|Move-Item)\b[^|;&\n]*\s["']?(${PATH_OF})["']?\s*(?=$|[|;&\n])`, 'gi')];
+  new RegExp(String.raw`\b(?:cp|mv|install|Copy-Item|Move-Item)\b[^|;&\n]*\s["']?(${PATH_OF})["']?\s*(?=$|[|;&\n])`, 'gi'),
+  new RegExp(String.raw`\bregistry\.mjs["']?\s+report\s+(?:--from\s+\S+\s+)?["']?(${PATH_OF})`, 'gi')];
 const MAX_LOG = 256 * 1024;
 
 // The hook's one writer (hooks/report-written.mjs, PostToolUse): `input` is the hook input as Claude Code sent it.

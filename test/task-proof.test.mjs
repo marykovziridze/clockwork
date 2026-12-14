@@ -152,9 +152,9 @@ test('the morning report adds the facts to the task: the checks a hand-in rests 
   ran(p, p.w1, p.sha, { build: 0, test: 1 });
   assert.equal(built(p, { night: true }).code, 1);
   const red = reg(p.root, ['night']).out;
-  assert.match(red, new RegExp(`T-1 .*attempt 1: no hand-in · checks: build ok, test failed \\(exit 1\\) \\(tool ran them on ${p.s7}\\)`), red);
+  assert.match(red, new RegExp(`T-1 .*attempt 1: no hand-in, checks: build ok, test failed \\(exit 1\\) \\(tool ran them on ${p.s7}\\)`), red);
   ran(p, p.w1, p.sha);
   assert.equal(built(p, { night: true }).code, 0);
   const green = reg(p.root, ['night']).out;
-  assert.match(green, new RegExp(`T-1 .*attempt 1: handed in ${p.s7} · checks: build ok, test ok \\(tool ran them on ${p.s7}\\)`), green);
+  assert.match(green, new RegExp(`T-1 .*attempt 1: handed in ${p.s7}, checks: build ok, test ok \\(tool ran them on ${p.s7}\\)`), green);
 });
