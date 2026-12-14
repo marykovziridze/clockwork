@@ -12,7 +12,7 @@ import { cleanup, craft, record } from './task-kit.mjs';
 import { walk } from './task-routes-walk.mjs';
 
 after(cleanup);
-const fresh = (checks, base, musts, depth) => walk(`checks ${checks}, base ${base}`, '⬜ OPEN', (p) => craft(p, record('T-1', [])), musts, { share: false, depth, checks, base });
+const fresh = (checks, base, musts, depth, by = 'main') => walk(`checks ${checks}, base ${base} by ${by}`, '⬜ OPEN', (p) => craft(p, record('T-1', [])), musts, { share: false, depth, checks, base, by });
 
 test('base red, still red in the same lines: handed in by day and overnight without the user\'s word, never as green, and the task\'s life goes on', async () => {
   const w = await fresh('red', 'red', ['OPEN · w1 started', 'BUILT · w1 handed in', 'VERIFYING · w1 handed in', 'LIVE-UNVERIFIED · w2 handed in'], 4);
@@ -27,6 +27,14 @@ test('base red, green now (the change fixed it): handed in green as usual', asyn
 for (const [checks, base] of [['red', 'green'], ['red more', 'red']]) {
   test(`base ${base}, ${checks} now: no route hands in overnight or by day without the user's word`, async () => {
     const w = await fresh(checks, base, ['OPEN · w1 started', 'BUILT · w1 handed in', 'VERIFYING · w2 handed in'], 3);
+    assert.deepEqual([w.handIns.day, w.handIns.night, w.handIns.reason > 0], [0, 0, true], JSON.stringify(w.handIns));
+  });
+}
+
+// who made the base's run: only the main checkout's, with nothing uncommitted, says "already failing"
+for (const by of ['worktree', 'dirty']) {
+  test(`base red by ${by === 'worktree' ? 'the builders\' own runs' : 'the main checkout with uncommitted changes'}, red now in the same lines: no route hands in overnight or by day without the user's word`, async () => {
+    const w = await fresh('red', 'red', ['OPEN · w1 started', 'BUILT · w1 handed in'], 2, by);
     assert.deepEqual([w.handIns.day, w.handIns.night, w.handIns.reason > 0], [0, 0, true], JSON.stringify(w.handIns));
   });
 }

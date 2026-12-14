@@ -76,10 +76,13 @@ export { verifierWrote } from './verifier-wrote.mjs';
 // `isolate.mjs check` records it: .claude/.state/tasks/checks/<sha>.json. exits: { build: 0, test: 1 }; a failed one
 // with what its output said: { test: { exit: 1, fails: ['not ok - old'], total: 3, missing: true, timedOut: true } }.
 export const CMDS = { build: 'node build.mjs', test: 'node test.mjs' };
-export function ran(p, wt, sha, exits = { build: 0, test: 0 }, more = {}) {
+// ranMain: a run in the main checkout with nothing uncommitted, which `check` also keeps as base-<sha>.json: the only
+// kind of run that says what was failing before a task.
+export const ranMain = (p, sha, exits, more = {}) => ran(p, fs.realpathSync(p.root), sha, exits, more, 'base-');
+export function ran(p, wt, sha, exits = { build: 0, test: 0 }, more = {}, prefix = '') {
   const dir = path.join(p.state, 'tasks', 'checks');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${sha}.json`), JSON.stringify({ v: 1, head: sha, worktree: wt, clean: true, dirty: [], at: iso(Date.now()),
+  fs.writeFileSync(path.join(dir, `${prefix}${sha}.json`), JSON.stringify({ v: 1, head: sha, worktree: wt, clean: true, dirty: [], at: iso(Date.now()),
     runs: Object.entries(exits).map(([name, e]) => ({ name, cmd: CMDS[name], secs: 1, timedOut: false, ...(typeof e === 'object' ? e : { exit: e }), log: path.join(dir, `${sha.slice(0, 12)}-${name}.log`) })), ...more }) + '\n');
 }
 export const common = (p) => fs.realpathSync(path.join(p.root, '.git'));

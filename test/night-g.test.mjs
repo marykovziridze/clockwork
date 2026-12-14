@@ -19,11 +19,9 @@ process.exit(bad.length ? 1 : 0);
 test('N20 one old red test: the night still gets work done. An unrelated task is handed in labelled "already failing before this task", never green, and verified; a task that fails a test of its own on top is refused and flagged; the task that fixes the old test is green; the morning report says each as it is', opts, async () => {
   const fx = makeProject({ tasks: TASKS, files: { 'scripts/suite.mjs': SUITE }, planLines: 'Red checks at launch: allowed (the legacy page test is red on main, known)\n', config: { commands: { build: '', lint: '', test: 'node scripts/suite.mjs' } } });
   const night = await runNight(fx, 'old-red.mjs'), f = night.facts, [old, worse, fix] = ['T-1', 'T-2', 'T-3'].map((id) => f[`${id}.builder`]);
-  assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\)(?:, with uncommitted changes)? \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: a task that fails nothing else is handed in, labelled, never green$/m);
-  // the base's run is made once: by the launch when the main checkout was clean, else by the first builder, before its first change
-  const baseRuns = [old, worse, fix].filter((b) => b.base);
-  assert.ok(baseRuns.length <= 1 && !worse.base && !fix.base, 'a run on the base is reused by every later builder');
-  for (const b of baseRuns) assert.match(last(b.base), /^ERR checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)$/);
+  assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: a task that fails nothing else is handed in, labelled, never green$/m);
+  // the base's run is the launch check's, in the main checkout: no builder is asked for one or makes one
+  for (const b of [old, worse, fix]) assert.doesNotMatch(b.start.stdout, /isolate\.mjs check/);
   assert.match(last(worse.start), /^OK T-2 attempt 1 started \(.*\) · on the base [0-9a-f]{7} test was already failing: not held against this task, never called green$/);
   // T-1: the check itself still says failed; the hand-in is taken, labelled; a verifier's PASS closes it and the label stays in the row
   assert.equal(old.check.code, 1); assert.match(last(old.check), /^ERR checks: test failed \(exit 1\) /);

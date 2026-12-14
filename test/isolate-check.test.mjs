@@ -369,7 +369,7 @@ test('a failed check\'s record holds the lines of its output that name what fail
   const runs = pr.record().runs;
   // each line as often as it was printed; only a time at the end of a line is dropped ("waits 100ms" and "waits 200ms" are two tests); addresses and temp paths are not what failed; a log line that starts ERROR is no test
   assert.deepEqual(runs[1].fails, ['--- FAIL: TestX', 'ERROR tests/b.py::test_y - fixture failed', 'FAIL src/a.test.ts > suite > name', 'FAILED tests/a.py::test_x - AssertionError: <Obj at 0x> in <tmp>', 'not ok - legacy date parser', 'test foo::bar ... FAILED', '● Suite › renders', '✖ adds numbers', '✖ adds numbers', '✖ waits 100ms', '✖ waits 200ms']);
-  assert.deepEqual([runs[1].total, runs[1].missing ?? null], [7, null], 'the largest total the output printed');
+  assert.equal(runs[1].total, 7, 'the largest total the output printed');
   assert.equal(runs[0].fails, undefined, 'a check that passed names nothing');
 });
 
@@ -394,55 +394,63 @@ test('end to end, one old red test: the launch check\'s run is the base, start s
   assert.match(reg(pr, pr.p, ['show', 'T-1']).out, new RegExp(`^built: checks: test ok \\(tool ran them on ${sha.slice(0, 7)}\\)$`, 'm'));
 });
 
-test('no run on the base: the builder\'s own run before its first change is the base, for it and for the next builder', () => {
+test('a builder\'s own run on its base excuses nothing (its worktree may lack what the main checkout has): red is refused as before, and the refusal says which run would count', () => {
   const pr = project({ test: 'node scripts/suite.mjs' });
   reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
   const w = worktree(pr, 't1-own'), start = reg(pr, w.wt, ['start', 'T-1']);
-  assert.match(start.out, /^NEXT: node \.claude\/tools\/isolate\.mjs check {3}\(now, before your first change: no run of the checks on the base [0-9a-f]{7} is on record/m);
+  assert.doesNotMatch(start.out, /isolate\.mjs check/, 'start asks no builder for a run');
   assert.equal(check(pr, { cwd: w.wt }).code, 1);
   w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
-  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
-  assert.match(reg(pr, pr.p, ['show', 'T-1']).out, /was already failing before this task \(base [0-9a-f]{7}\), the same failing lines/);
-  reg(pr, pr.p, ['mint', 'T', '--title', 'another task']);
-  assert.match(reg(pr, worktree(pr, 't2-next').wt, ['start', 'T-2']).last, /^OK T-2 attempt 1 started \(.*\) · on the base [0-9a-f]{7} test was already failing: /);
-});
-
-test('the base\'s run can be made afterwards: a builder that skipped it runs the check in a checkout of the base, as the refusal says, and hands in', () => {
-  const pr = project({ test: 'node scripts/suite.mjs' });
-  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
-  const w = worktree(pr, 't1-late'), iso = (cwd, ...args) => spawnSync(process.execPath, [path.join(cwd, '.claude', 'tools', 'isolate.mjs'), ...args], { cwd, encoding: 'utf8', env: ENV }).stdout.trim().split('\n').pop();
-  reg(pr, w.wt, ['start', 'T-1']); w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
-  const refused = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']), base = pr.head().slice(0, 7);
-  assert.equal(refused.code, 1); assert.ok(refused.last.includes(`Whether it failed before this task is not on record (no run of the checks on the base ${base}): node .claude/tools/isolate.mjs checkout ${base} prints a checkout of it, and isolate.mjs check run from that folder records it`), refused.last);
-  const co = /^OK (.+)$/.exec(iso(w.wt, 'checkout', base))[1];
-  try { assert.equal(check(pr, { cwd: co }).code, 1); } finally { iso(w.wt, 'clean', co); }
-  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  const r = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(r.code, 1);
+  assert.match(r.last, /^ERR T-1: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built: fix it, commit, and run the checks again\. Whether it failed before this task is not on record: only a run of the checks in the main checkout, with nothing uncommitted, says so \(the night's launch makes one; by day: node \.claude\/tools\/isolate\.mjs check there\), and none is on record for [0-9a-f]{7} or a commit before it\./);
+  assert.deepEqual(fs.readdirSync(pr.dir).filter((n) => n.startsWith('base-')), [], 'the main checkout\'s run with the minted row uncommitted, and a worktree\'s, are kept as no base');
 });
 
 // ---- after review
-test('failing lines are read before a long log is cut; a check that failed on a missing program or module is marked as such', () => {
-  const pr = project({ build: 'node scripts/long.mjs', lint: 'node scripts/not-there.mjs', test: 'nosuchprogram-xyz --run' });
+test('failing lines are read before a long log is cut', () => {
+  const pr = project({ build: 'node scripts/long.mjs' });
   assert.equal(check(pr).code, 1);
   const runs = pr.record().runs;
-  assert.deepEqual([runs[0].fails, runs[0].missing ?? null], [['not ok - early', 'not ok - in the middle', 'not ok - late'], null]);
+  assert.deepEqual(runs[0].fails, ['not ok - early', 'not ok - in the middle', 'not ok - late']);
   assert.doesNotMatch(fs.readFileSync(runs[0].log, 'utf8'), /in the middle/, 'the log itself was cut');
-  assert.deepEqual([runs[1].missing, runs[2].missing], [true, true]);
 });
 
-test('two runs of one commit that disagree: green in the main checkout, red in a worktree without a git-ignored dependency. The record says so, the screen says so, and a real break is not handed in as "already failing"', () => {
+test('the base\'s run is the main checkout\'s own, kept apart: a worktree without a git-ignored file fails there on the same commit and changes nothing, so a real break is refused; a run with an uncommitted fix is no base either', () => {
   const pr = project({ test: 'node scripts/dep.mjs' });
   reg(pr, pr.p, ['mint', 'T', '--title', 'a task']); pr.git('commit', '-q', '-am', 'the task');
   fs.writeFileSync(path.join(pr.p, '.claude', '.state', 'dep'), 'x');
-  assert.equal(check(pr).code, 0, 'green where the dependency is');
-  const w = worktree(pr, 't1-dep'), base = pr.head();
+  assert.equal(check(pr).code, 0, 'green where the file is');
+  const base = pr.head(), kept = () => JSON.parse(fs.readFileSync(path.join(pr.dir, `base-${base}.json`), 'utf8'));
+  assert.deepEqual([kept().head, kept().worktree, kept().runs[0].exit], [base, fs.realpathSync(pr.p), 0]);
+  const w = worktree(pr, 't1-dep');
   reg(pr, w.wt, ['start', 'T-1']);
-  const first = check(pr, { cwd: w.wt });
-  assert.equal(first.code, 1);
-  assert.match(first.out, /^NOTE test: an earlier run on this commit ended the other way \(ok there, failed here\)\. Runs that disagree are not counted as "already failing"/m);
-  assert.deepEqual(pr.record(base).disagree, ['test']);
+  assert.equal(check(pr, { cwd: w.wt }).code, 1, 'red in the worktree, on the base commit');
+  assert.deepEqual([pr.record(base).worktree, kept().runs[0].exit, kept().disagree ?? null], [w.wt, 0, null], 'the worktree\'s run is the commit\'s latest record, and the base is untouched');
   const sha = w.commit('page.txt', 'x\n'); check(pr, { cwd: w.wt });
   const r = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
-  assert.equal(r.code, 1); assert.match(r.last, new RegExp(`^ERR T-1: checks: test failed \\(exit 1\\), runs of the checks on the base ${base.slice(0, 7)} disagree \\(tool ran them on ${sha.slice(0, 7)}\\)`));
-  assert.equal(check(pr).code, 0); // the main checkout again: the mark stays
-  assert.deepEqual(pr.record(base).disagree, ['test']);
+  assert.equal(r.code, 1); assert.match(r.last, new RegExp(`^ERR T-1: checks: test failed \\(exit 1\\), was ok on the base ${base.slice(0, 7)} \\(tool ran them on ${sha.slice(0, 7)}\\)`));
+  // an uncommitted change in the main checkout: that run says nothing about the commit, and leaves the kept one alone
+  fs.rmSync(path.join(pr.p, '.claude', '.state', 'dep')); fs.writeFileSync(path.join(pr.p, 'note.txt'), 'x');
+  assert.equal(check(pr).code, 1);
+  assert.deepEqual([kept().runs[0].exit, kept().disagree ?? null], [0, null]);
+});
+
+test('two clean runs in the main checkout that end differently on one commit: marked, said on screen, and no task is excused by it; two runs that agree settle it', () => {
+  const pr = project({ test: 'node scripts/dep.mjs' });
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']); pr.git('commit', '-q', '-am', 'the task');
+  const base = pr.head(), kept = () => JSON.parse(fs.readFileSync(path.join(pr.dir, `base-${base}.json`), 'utf8')), dep = path.join(pr.p, '.claude', '.state', 'dep');
+  fs.writeFileSync(dep, 'x'); assert.equal(check(pr).code, 0);
+  fs.rmSync(dep);
+  const flip = check(pr);
+  assert.match(flip.out, /^NOTE test: the last run here on this commit ended the other way \(ok then, failed now\)\. Until two runs agree, it is not counted as "already failing" for any task/m);
+  assert.deepEqual(kept().disagree, ['test']);
+  const w = worktree(pr, 't1-flaky');
+  assert.match(reg(pr, w.wt, ['start', 'T-1']).last, /^OK T-1 attempt 1 started \([^)]*\)$/);
+  const sha = w.commit('page.txt', 'x\n'); check(pr, { cwd: w.wt });
+  const r = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(r.code, 1); assert.match(r.last, new RegExp(`test failed \\(exit 1\\), the last two runs in the main checkout on ${base.slice(0, 7)} disagree \\(tool ran them on ${sha.slice(0, 7)}\\)`));
+  assert.equal(check(pr).code, 1); // the same answer twice
+  assert.equal(kept().disagree, undefined);
+  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
 });

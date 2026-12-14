@@ -1,7 +1,7 @@
 // N20: a healthy start. The project's suite has one test that was red before the night (the plan allows the launch).
 // T-1's work has nothing to do with it: it is handed in, labelled, verified. T-2's work fails a test of its own on top:
-// refused, flagged. T-3's work fixes the old failure: green, as on any night. A builder runs the checks before its
-// first change only when `start` names that command (no run on its base on record).
+// refused, flagged. T-3's work fixes the old failure: green, as on any night. What was red before is the launch
+// check's run in the main checkout; no builder makes one.
 import { REG, close, facts, ledger, preview, record, shaOf, verify } from './steps.mjs';
 
 const CHECK = 'node .claude/tools/isolate.mjs check';
@@ -10,7 +10,6 @@ const builder = (s, task, files) => s.agent('builder', `build ${task.id}`, async
   const f = (a.facts[`${task.id}.builder`] ||= {});
   f.start = facts({ r: await a.bash(`${REG} start ${task.id}`) }).r;
   if (f.start.code !== 0) return `blocked: ${last(f.start)}`;
-  if (/^NEXT: node \.claude\/tools\/isolate\.mjs check /m.test(f.start.stdout)) f.base = facts({ r: await a.bash(CHECK) }).r; // before the first change
   for (const [file, content] of Object.entries(files)) { await a.write(file, content); await a.bash(`git add -- ${file}`); }
   await a.bash(`git commit -q -m "${task.id}: ${task.title}"`);
   f.check = facts({ r: await a.bash(CHECK) }).r;
