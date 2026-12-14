@@ -236,6 +236,21 @@ function forgedRecord(command, powershell = false, cwd = undefined) {
   return runs || /\|\s*(?:node|nodejs|bun|deno|tsx)\b/.test(command) ? why : null;
 }
 
+// `isolate.mjs check` runs the project's checks for the record a hand-in rests on, with a short list of the caller's
+// variables (PATH among them). A variable set in front of it (`PATH=<dir>:$PATH node … check`, `env X=1 …`,
+// `export X=1; …`) could put another program in a check's place, unseen in the record: asked by day, refused overnight.
+// What a project's checks need is set in checks.env of clockwork.json, which the record and the row name.
+const CHECK_RUN = /isolate\.mjs["']?\s+check\b/;
+function bentCheck(command, powershell = false, cwd = undefined) {
+  if (!CHECK_RUN.test(command)) return null;
+  const why = 'isolate.mjs check runs the project\'s checks for the record a hand-in rests on, and this line sets a variable in front of it, which could change what runs without the record saying so. Run it plain: node .claude/tools/isolate.mjs check. A variable the checks need goes into "checks": { "env": { … } } in .claude/clockwork.json, and the record then names it.';
+  const res = [];
+  try { flatten(parseShell(command), { cwd: cwd || process.cwd(), powershell }, res, { vdir: null, fill: true }, 0); } catch { return why; }
+  const isCheck = (e) => { const all = (e.args || []).map(String), i = all.findIndex((x) => /(^|[\\/])isolate\.mjs$/i.test(x)); return i >= 0 && all[i + 1] === 'check'; };
+  const sets = res.some((e) => (isCheck(e) && (e.assigns || []).length > 0) || (/^(?:export|declare|typeset|setenv)$/.test(String(e.prog)) && (e.args || []).some((x) => String(x).includes('='))));
+  return sets || /(?:^|[\s;&|(])env\s+(?:-\S+\s+)*[A-Za-z_]\w*=/.test(command) || /\$env:\w+\s*=/i.test(command) ? why : null;
+}
+
 async function main() {
   let raw = '';
   if (!process.stdin.isTTY) {
@@ -282,6 +297,8 @@ async function main() {
   if (v) result.findings.unshift({ deny: v });
   const forged = ctx.overnight && forgedRecord(command, powershell, cwd);
   if (forged) result.findings.unshift({ deny: forged });
+  const bent = bentCheck(command, powershell, cwd);
+  if (bent) result.findings.unshift(ctx.overnight ? { deny: `Blocked during an overnight run: ${bent}` } : { ask: bent });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);
   const ask = result.findings.find((f) => f.ask);
