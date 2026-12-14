@@ -14,5 +14,5 @@ test('every route through verdict: nothing is verified, counted, parked or un-pa
     'PARKED · no attempt · parked failed-checks · 2 failed', 'PARKED · no attempt · parked not-measured', 'OPEN · no attempt · reopened', 'OPEN · w2 started · a fence', 'VERIFIED · no attempt · 1 failed · PASS',
     'BUILT · main handed in', 'BUILT · w2 handed in · 1 failed'] });
   // who says PASS (written.mjs): each of the four happens on some route
-  for (const k of ['verifier', 'user', 'refusedByDay', 'refusedAtNight']) assert.ok(who[k] > 0, `${k}: never on any route (${JSON.stringify(who)})`);
+  for (const k of ['verifier', 'user', 'refusedByDay', 'refusedAtNight', 'routed', 'replayRefused', 'reformatTaken']) assert.ok(who[k] > 0, `${k}: never on any route (${JSON.stringify(who)})`);
 });

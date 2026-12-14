@@ -72,6 +72,7 @@ test('seam g3→g5: verify-change PASS, written to the reports path by the run\'
   assert.equal(out.verdict, 'PASS');
   assert.deepEqual([out.verdict_file.name, out.verdict_file.path, out.verdict_file.written], [`T-1-verify-${sha7}.md`, `.claude/reports/T-1-verify-${sha7}.md`, true]);
   assert.deepEqual(calls.map((o) => [o.agentType, o.phase]), [['verifier', 'Verdict']], 'one writing agent, of the verifier type');
+  assert.ok(out.verdict_file.if_unproven.startsWith(`start one verifier agent (Agent tool) on ${sha7}: `), out.verdict_file.if_unproven); // the route registry.mjs names too, should the agent's write have reached no hook
   assert.equal(fs.readFileSync(path.join(root, out.verdict_file.path), 'utf8'), out.verdict_file.text, 'the text arrived unchanged');
   const r = reg(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${sha7} · ${out.verdict_file.path}`]);
   assert.equal(r.code, 0, r.last);
@@ -83,6 +84,7 @@ test('the same PASS text written by the main session closes nothing; a writing a
   const sha7 = sha.slice(0, 7), args = { url: 'https://preview.example.test', sha, task: 'T-1', date: '2026-11-17' };
   const dead = await verifyChange(args);
   assert.deepEqual([dead.verdict, dead.verdict_file.written, dead.verdict_file.why_not_written], ['PASS', false, 'the writing agent died']);
+  assert.ok(dead.verdict_file.if_unproven.startsWith(`start one verifier agent (Agent tool) on ${sha7}: `));
   const rel = writeVerdict(root, dead); // what the session must not do: the hooks let it, the tool does not count it
   let r = reg(root, ['status', 'T-1', `✅ VERIFIED verifier PASS sha ${sha7} · ${rel}`]);
   assert.equal(r.code, 1, r.last); assert.match(r.last, /no verifier agent is on record as the writer of/);

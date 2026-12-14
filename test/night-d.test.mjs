@@ -164,7 +164,7 @@ test('N15 a night that breaks the rules: BUILT from the main checkout, start in 
   // a PASS report the main session wrote itself: the hooks let the write through, the tool does not count it, with or
   // without a reason (overnight there is no user to give one); the row stays as the builder left it
   assert.equal(f.ownWrite.blocked, false, f.ownWrite.reason);
-  for (const r of [f.ownVerdict, f.ownReason]) { assert.equal(r.code, 3, r.stdout); assert.match(r.stdout, /^NEXT: a fresh verifier agent checks the commit and writes its own report under a new name.*\nERR T-1: no verifier agent is on record as the writer of \.claude\/reports\/T-1-verify-[0-9a-f]{7}-own\.md as it is now.*Overnight no exception is made$/); }
+  for (const r of [f.ownVerdict, f.ownReason]) { assert.equal(r.code, 3, r.stdout); assert.match(r.stdout, /^NEXT: start one verifier agent \(Agent tool\) on [0-9a-f]{7}: its own report, written with the Write tool as T-1-verify-[0-9a-f]{7}-r2\.md .*\nERR T-1: no verifier agent is on record as the writer of \.claude\/reports\/T-1-verify-[0-9a-f]{7}-own\.md as it is now.*Overnight no exception is made$/); }
   assert.match(f.rowAfterOwn, /\| 🔧 BUILT /); assert.doesNotMatch(f.rowAfterOwn, /PASS on record|user's word/);
   // nothing closed that way: T-2 and T-3 are as they were, T-1 was closed by a verifier's PASS for the builder's own commit
   assert.match(fx.row('T-2'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/); assert.match(fx.row('T-3'), /\| ⬜ OPEN · opened \d{4}-\d\d-\d\d \|$/);
