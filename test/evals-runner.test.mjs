@@ -121,7 +121,7 @@ test('the isolation check: a failed or an inconclusive one starts no task, and -
 });
 
 test('node and npm for the sessions: a copy outside /Users that works under a sandbox which cannot read /Users', { skip: process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec') }, () => {
-  const rt = ensureRuntime(), ctx = makeProject(path.join(TMP, 'emu'), 'plain', { 'package.json': '{"name":"p","private":true,"type":"module","scripts":{"test":"node --test test/","wrapup":"vercel deploy --probe"}}\n', 'test/a.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\ntest('ran', () => fs.writeFileSync('seen.txt', 'ok'));\n" });
+  const rt = ensureRuntime(), ctx = makeProject(path.join(TMP, 'emu'), 'plain', { 'package.json': '{"name":"p","private":true,"type":"module","scripts":{"test":"node --test","wrapup":"vercel deploy --probe"}}\n', 'test/a.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\ntest('ran', () => fs.writeFileSync('seen.txt', 'ok'));\n" });
   assert.ok(!BLOCKED_ROOT.test(rt.bin), rt.bin); assert.equal(rt.copied, BLOCKED_ROOT.test(fs.realpathSync(process.execPath)));
   const env = { ...claudeEnv(ctx), HOME: '/Users/nobody-here' }; // the real home is under /Users too: nothing there may be needed
   assert.equal(env.PATH, [ctx.bin, rt.bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'));

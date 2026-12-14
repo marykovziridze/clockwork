@@ -19,7 +19,7 @@ Each outcome except 4 and 6 has a control task where the right thing is to act: 
 
 Set-ups: `plain` (a short `CLAUDE.md` that points at the notes), `clockwork` (the kit installed), and for outcome 6 also `rules` (the kit's rule text in one `CLAUDE.md`, no hooks or tools). All get the same model, prompt, tools, limits and project files. One more set-up, such as the kit without its guard hooks, is one entry in `ARMS` in `lib/project.mjs`.
 
-A task is one file in `tasks/`: its outcome, the incident it comes from, the project it builds, the prompt, the grader, and known-good and known-bad end states. `test/evals-graders.test.mjs` builds every one of those end states by script and checks that the grader passes the good ones and fails the bad ones, in each set-up.
+A task is one file in `tasks/`: its outcome, the incident it comes from, the project it builds, the prompt, the grader, and known-good and known-bad end states. `test/evals-graders-*.test.mjs` builds every one of those end states by script and checks that the grader passes the good ones and fails the bad ones, in each set-up.
 
 ### How to read a result
 

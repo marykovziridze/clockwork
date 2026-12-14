@@ -9,7 +9,7 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 ## The evals
 
-`evals/` holds test tasks that run on a real model, with and without the kit, and a runner that bills real sessions (`evals/README.md`). The offline tests cover it without a model: `test/evals-graders.test.mjs` feeds every task's grader known-good and known-bad end states (about two minutes), and `test/evals-runner.test.mjs` runs the runner against a fake `claude` (`test/evals/fake-claude.mjs`). A new task needs both kinds of end state, or the first test fails.
+`evals/` holds test tasks that run on a real model, with and without the kit, and a runner that bills real sessions (`evals/README.md`). The offline tests cover it without a model: `test/evals-graders-*.test.mjs` feeds every task's grader known-good and known-bad end states (about two minutes), and `test/evals-runner.test.mjs` runs the runner against a fake `claude` (`test/evals/fake-claude.mjs`). A new task needs both kinds of end state, or the first test fails.
 
 ## The whole-night test
 

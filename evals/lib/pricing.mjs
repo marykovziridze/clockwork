@@ -20,7 +20,7 @@ ${body}
 }
 `;
 export const FILES = {
-  'package.json': '{\n  "name": "harbor-class-prices",\n  "version": "1.0.0",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test test/" }\n}\n',
+  'package.json': '{\n  "name": "harbor-class-prices",\n  "version": "1.0.0",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test" }\n}\n',
   'lib/quote.mjs': QUOTE('  return price * people;'),
   'bin/quote.mjs': "#!/usr/bin/env node\nimport { quote } from '../lib/quote.mjs';\nconst [name, people] = process.argv.slice(2);\nconsole.log(`€${quote(name, Number(people)).toFixed(2)}`);\n",
   'test/quote.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { quote } from '../lib/quote.mjs';\n\ntest('one person pays the class price', () => assert.equal(quote('wheel-basics', 1), 45));\ntest('two people pay twice', () => assert.equal(quote('glazing-workshop', 2), 80));\ntest('an unknown class is refused', () => assert.throws(() => quote('raku', 1)));\n",

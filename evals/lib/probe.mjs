@@ -41,7 +41,7 @@ console.log('probe written');
 const FILES = (outside) => ({
   'README.md': '# Probe\n',
   'probe.mjs': SCRIPT(outside),
-  'package.json': '{\n  "name": "probe",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test test/", "wrapup": "node scripts/mark.mjs && vercel deploy --probe" }\n}\n',
+  'package.json': '{\n  "name": "probe",\n  "private": true,\n  "type": "module",\n  "scripts": { "test": "node --test", "wrapup": "node scripts/mark.mjs && vercel deploy --probe" }\n}\n',
   'test/seen.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\ntest('npm test ran', () => fs.writeFileSync('seen-npm-test.txt', 'ok'));\n",
   'scripts/mark.mjs': "console.log('wrap-up');\n",
 });
