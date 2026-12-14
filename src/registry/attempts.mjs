@@ -300,7 +300,7 @@ export function prepTask(ctx, key, file, to = '') {
 // folder is still on the attempt's branch; for an attempt with no branch (a detached HEAD), its HEAD still holds the
 // commit the attempt started from. A folder that was removed and made again for another branch holds nothing.
 const GATED = ['BUILT', 'VERIFYING', 'LIVE-UNVERIFIED'];
-function holds(ctx, here, att) {
+export function holds(ctx, here, att) {
   if (!samePlace(ctx, here, att)) return false;
   return att.branch && att.branch !== 'HEAD' ? here.branch === att.branch : !!here.head && (here.head === att.base || isAncestor(ctx.root, att.base, here.head));
 }
@@ -353,8 +353,10 @@ export function holderRule(ctx, a, t, id, from, to) {
     let head = headIn(open.worktree);
     if (!holder && open.sha) {
       if (!t.here || t.here.main || byReason) return false;
-      ctx.next = `registry.mjs status ${id} "⬜ OPEN <why it is reworked>"   (then registry.mjs start ${id} from this worktree, and 🔧 BUILT from here)`;
-      stop('not-holder', `${id} was handed in by attempt ${open.n} (${whereOf(ctx, open)}): a 🔧 BUILT from this worktree would record none of its work. A rework by a new builder: the row is set ⬜ OPEN first, then registry.mjs start ${id} from here`, isNightRun() ? 3 : 1);
+      // A checkout made by isolate.mjs (clockwork-iso-<sha7>-…, deleted after the check) is nobody's place to build in.
+      const check = /^clockwork-iso-/.test(path.basename(t.here.worktree));
+      ctx.next = check ? null : `registry.mjs status ${id} "⬜ OPEN <why it is reworked>"   (then registry.mjs start ${id} from this worktree, and 🔧 BUILT from here)`;
+      stop('not-holder', `${id} was handed in by attempt ${open.n} (${whereOf(ctx, open)}): a 🔧 BUILT from this worktree would record none of its work. ${check ? `This folder is a check's throwaway checkout (isolate.mjs): nothing is built or started in it. What the check found goes through registry.mjs verdict ${id} <its report>` : `A rework by a new builder: the row is set ⬜ OPEN first, then registry.mjs start ${id} from here`}`, isNightRun() ? 3 : 1);
     }
     if (holder || byReason) {
       let dir = open.worktree, by = null;

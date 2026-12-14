@@ -167,8 +167,8 @@ test('the report: every planned or touched task, in the section of its row\'s st
   assert.equal(r.code, 0, r.out);
   const lines = r.out.split('\n'), at = (id) => lines.find((l) => l.startsWith(`  ${id}  `));
   // (the last activity is the last command's own minute, which may be one later than this test's)
-  assert.equal(lines[0].replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned · by status now: 1 verified, 1 verifying, 1 built, 3 open, 1 parked, 2 never reached`);
-  assert.deepEqual(lines.filter((l) => !l.startsWith('  ')).slice(1), ['VERIFIED (1)', 'VERIFYING — being checked or waiting for your look (1)', 'BUILT (1)', 'OPEN (3)', 'PARKED — needs your answer (1)', 'NEVER REACHED (2)', FOOT, `OK night ${ymd(start)}`, '']);
+  assert.equal(lines[0].replace(/last activity \d\d:\d\d/, 'last activity HH:MM'), `Night ${ymd(start)} ${hm(start)} → ${hm(start + 3660)} · last activity HH:MM · 8 planned · by status now: 1 verified, 1 verifying, 1 built, 3 open, 1 parked, 2 no registry command tonight`);
+  assert.deepEqual(lines.filter((l) => !l.startsWith('  ')).slice(1), ['VERIFIED (1)', 'VERIFYING — being checked or waiting for your look (1)', 'BUILT (1)', 'OPEN (3)', 'PARKED — needs your answer (1)', 'NO REGISTRY COMMAND TONIGHT (2)', FOOT, `OK night ${ymd(start)}`, '']);
   assert.equal(at('T-1'), '  T-1  planned · touched tonight, last accepted: status "✅ VERIFIED verifier PASS sha abc1234 · .claude/reports/T-1-…"');
   assert.equal(at('T-6'), '  T-6  planned · touched tonight, last accepted: append "verifier PASS sha 6666666 · reports/T-6-verify-6666666.md ·…" · the night last set VERIFYING');
   assert.equal(at('T-3'), '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha 4444444, check not run" · ⚠ 1 refused (last: status exit 1 ✅ VERIFIED needs the verifier\'s report: registry.mjs verdict T-3 .claude/reports/T-3-verify-<sha7>.…)');
@@ -198,9 +198,9 @@ test('a window that never started working: the report exists, says so, and lists
   const root = project();
   const start = launch(root, { startAgo: 9 * 3600, stopIn: -3600 });
   const r = reg(root, ['night']);
-  assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 8 * 3600)} · 3 planned · by status now: 3 never reached
+  assert.equal(r.out, `Night ${ymd(start)} ${hm(start)} → ${hm(start + 8 * 3600)} · 3 planned · by status now: 3 no registry command tonight
 Launched ${hm(start)}. Nothing was recorded after the launch: no shell command, edit or agent launch, no task command, no refusal (3 planned tasks). Look at .claude/.state/overnight-${ymd(start)}.log.
-NEVER REACHED (3)
+NO REGISTRY COMMAND TONIGHT (3)
   T-1  planned
   T-2  planned
   T-3  planned
@@ -216,7 +216,7 @@ test('a long silence before the stop time is stated as a fact, with no verdict: 
   fs.writeFileSync(path.join(root, '.claude', 'TASKS.md'), fs.readFileSync(path.join(root, '.claude', 'TASKS.md'), 'utf8').replace('| T-1 | one | ⬜ OPEN |', '| T-1 | one | 🔧 BUILT sha abc1234 |'));
   let r = nightReport(root);
   assert.equal(r.lastActivity, last);
-  assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned · by status now: 1 built, 2 never reached`);
+  assert.equal(r.text.split('\n')[0], `Night ${ymd(start)} ${hm(start)} → ${hm(stop)} · last activity ${hm(last)} · 3 planned · by status now: 1 built, 2 no registry command tonight`);
   assert.equal(r.text.split('\n')[1], `Last activity ${hm(last)}, 3 h 47 min before the stop time. The night's window is gone: its lock is released. The heartbeat log: .claude/.state/overnight-${ymd(start)}.log.`);
   assert.match(r.text, /THE GUARD REFUSED 1 COMMAND\n {2}\d\d:\d\d {2}vercel --prod — production\n/);
   // a tool call later than the last journal line moves the last activity (the guards set `tick` on every call)
@@ -261,14 +261,14 @@ test('the plan: no task IDs in Bucket 1, a plan that cannot be read, IDs outside
   reg(root, ['status', 'T-2', '🔧 BUILT sha abc1234'], { night: true });
   let r = nightReport(root);
   assert.deepEqual(r.planned, []);
-  assert.equal(r.text.split('\n')[1], "The plan names no task IDs in Bucket 1, so 'never reached' cannot be listed.");
-  assert.match(r.text.split('\n')[0], / · 0 planned · by status now: 1 built$/); assert.doesNotMatch(r.text, /NEVER REACHED/);
+  assert.equal(r.text.split('\n')[1], "The plan names no task IDs in Bucket 1, so tasks without a registry command cannot be listed.");
+  assert.match(r.text.split('\n')[0], / · 0 planned · by status now: 1 built$/); assert.doesNotMatch(r.text, /NO REGISTRY COMMAND TONIGHT/);
   assert.equal(r.built[0].id, 'T-2', 'what the night touched is still listed');
   const gone = project();
   launch(gone, { plan: false });
   r = nightReport(gone);
   assert.equal(r.planned, null);
-  assert.match(r.text, /^Night .* · plan not read\n.*\nThe plan \(PM\/overnight\/OVERNIGHT-PLAN\.md\) could not be read, so what was planned is unknown and 'never reached' cannot be listed\./);
+  assert.match(r.text, /^Night .* · plan not read\n.*\nThe plan \(PM\/overnight\/OVERNIGHT-PLAN\.md\) could not be read, so what was planned is unknown and tasks without a registry command cannot be listed\./);
 });
 
 test('the ledger\'s FLAGGED lines of this night are shown in the night\'s own words, never read as state', () => {
@@ -427,7 +427,7 @@ test('review 9: a night with no stop time on record gets its own wording when it
   fs.writeFileSync(state(root, 'overnight-limits.json'), JSON.stringify({ launchCap: 5, startEpoch: start, plan: path.join(root, 'PM', 'overnight', 'OVERNIGHT-PLAN.md') }));
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-1' }]);
   const r = nightReport(root);
-  assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned · by status now: 1 open, 2 never reached$/);
+  assert.match(r.text.split('\n')[0], / → no stop time · last activity \d\d:\d\d · 3 planned · by status now: 1 open, 2 no registry command tonight$/);
   assert.match(r.notes[0], /^Last activity \d\d:\d\d, 2 h 50 min ago, and this night has no stop time on record\. The night's window is gone: its lock is released\. The heartbeat log: /);
   assert.doesNotMatch(r.text, /stop time still ahead/);
 });
@@ -663,7 +663,7 @@ test('session start by day: the last night\'s count line, its PARKED lines and w
   backdate(root, start, [{ t: start + 600, k: 'reg', id: 'T-1', cmd: 'status', exit: 0, text: '⏸ PARKED Failed 2 checks. Reopen, or void it?', last: 'OK T-1' }, { t: start + 7 * 3600 + 3000, k: 'reg', id: 'T-2', cmd: 'status', exit: 0, text: '🔧 BUILT sha abc1234', last: 'OK T-2' }]);
   const ctx = sessionStart(root);
   const saved = `.claude/.state/reports/NIGHT-${ymd(start)}.md`;
-  assert.ok(ctx.includes(`The last night (launched ${ymd(start)} ${hm(start)}, stop time ${hm(start + 8 * 3600)}), tasks by their status now: 1 built (T-2) · 1 parked (T-1) · 1 never reached (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nPARKED T-1: Failed 2 checks. Reopen, or void it?\nFull report: node .claude/tools/registry.mjs night (saved: ${saved})`), ctx);
+  assert.ok(ctx.includes(`The last night (launched ${ymd(start)} ${hm(start)}, stop time ${hm(start + 8 * 3600)}), tasks by their status now: 1 built (T-2) · 1 parked (T-1) · 1 no registry command tonight (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nPARKED T-1: Failed 2 checks. Reopen, or void it?\nFull report: node .claude/tools/registry.mjs night (saved: ${saved})`), ctx);
   assert.match(fs.readFileSync(path.join(root, saved), 'utf8'), /PARKED — needs your answer \(1\)\n {2}T-1 {2}planned · touched tonight, last accepted: status "⏸ PARKED Failed 2 checks\. Reopen, or void it\?" — Failed 2 checks/);
   // the night's own window (OVERNIGHT=1) gets no such lines
   assert.doesNotMatch(sessionStart(root, { OVERNIGHT: '1' }), /The last night|A night is running/);

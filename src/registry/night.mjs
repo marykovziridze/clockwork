@@ -127,7 +127,7 @@ export function nightJournal(root, e) {
   } catch { return false; }
 }
 // Commands that only read, and the ones that act on the task row they name. A read is not "touched tonight" and does
-// not list a task outside the plan; a journalled read (`show`) still takes a planned task out of NEVER REACHED, which
+// not list a task outside the plan; a journalled read (`show`) still takes a planned task out of NO REGISTRY COMMAND TONIGHT, which
 // means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
@@ -168,12 +168,12 @@ export const planText = (root) => localText(planFile(root, launchOf(root)));
 function planOf(root, cfg, l) {
   const file = planFile(root, l);
   const text = localText(file);
-  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
+  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and tasks without a registry command cannot be listed.` };
   const lines = text.split(/\r?\n/), from = lines.findIndex((x) => /^##\s+Bucket 1\b/i.test(x));
   const ids = [];
   for (let i = from + 1; from >= 0 && i < lines.length && !/^##\s/.test(lines[i]); i++) for (const m of lines[i].matchAll(ID_TOKEN_RE)) if (taskPrefix(cfg, m[1]) && !ids.includes(`${m[1]}-${Number(m[2])}`)) ids.push(`${m[1]}-${Number(m[2])}`);
   const ledger = l.ledger || /^\s*(?:-\s+)?Ledger\s*:\s*(\S.*?)\s*$/im.exec(text)?.[1] || '';
-  return { ids, ledger, note: ids.length ? '' : "The plan names no task IDs in Bucket 1, so 'never reached' cannot be listed." };
+  return { ids, ledger, note: ids.length ? '' : "The plan names no task IDs in Bucket 1, so tasks without a registry command cannot be listed." };
 }
 // The ledger's FLAGGED lines of this night: `| <date HH:MM> | <ID> | <result> | retries <n> |` with FLAGGED in the result.
 function flaggedOf(root, ledger, start) {
@@ -203,9 +203,10 @@ function rowsOf(root, cfg) {
 // row has NOW, and adds only facts: what the journal holds, and what the task's record holds about its attempts
 // (recordFacts): its attempts, and the checks `verdict` recorded this night.
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
-// One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
+// One section per task: NO REGISTRY COMMAND TONIGHT for a planned task with no journal line at all, else the section of its status.
+// That title is the fact the journal holds; whether the night looked at the task some other way is not known, so it is not said.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
-  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['nostatus', 'ROW HAS NO KNOWN STATUS'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NEVER REACHED']];
+  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['nostatus', 'ROW HAS NO KNOWN STATUS'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NO REGISTRY COMMAND TONIGHT']];
 const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built', OPEN: 'open', PARKED: 'parked', VOID: 'out', 'LIVE-UNVERIFIED': 'out' };
 // One task: its section and its line. The facts on a line, and no others: planned or not; "minted tonight" (the
 // journal has the mint); "touched tonight" with the night's last accepted command; the status the night last set, when

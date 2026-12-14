@@ -43,6 +43,9 @@ const opt = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : un
 const APPLY = has('--apply'), SUMMARY = has('--summary');
 const IDLE_MIN = Number(opt('--idle-minutes') ?? 60);
 const UNUSED_H = Number(opt('--unused-hours') ?? 24);
+// registry.mjs saveWork: a copy of every worktree-* branch that has no folder and holds commits not on the default
+// branch (refs/clockwork/saved/). Not for --summary: session-start, which asks for it, makes the copies itself.
+const REG = SUMMARY ? null : await import(new URL('./registry.mjs', import.meta.url).href).catch(() => null);
 const fail = (msg) => { process.stderr.write(`cleanup: ${msg}\n`); process.exit(2); };
 if (!Number.isFinite(IDLE_MIN) || IDLE_MIN < 0) fail('--idle-minutes needs a number of minutes');
 if (!Number.isFinite(UNUSED_H) || UNUSED_H < 0) fail('--unused-hours needs a number of hours');
@@ -309,6 +312,7 @@ function main() {
     console.log(`${r.remove ? 'REMOVE' : 'KEEP  '} ${r.w.path} · ${r.w.branch || 'detached'} · ${kb == null ? '? ' : human(kb)} · ${r.why}`);
   }
   if (!rows.length) console.log('No linked worktrees.');
+  try { for (const l of REG?.saveWork?.(main).lines || []) console.log(l); } catch { /* the report stands without it */ }
   if (!ok.length) return 0;
   if (!APPLY) { console.log(`Dry run: ${ok.length} removable, ${human(free)}. Add --apply to remove them.`); return 0; }
   let failed = 0, freed = 0;

@@ -154,9 +154,9 @@ async function gitFacts(dir, warnings, lines) {
   const others = wts.filter((w) => real(w.path) !== real(top));
   lines.push(`Where: ${isMain ? 'main checkout' : 'linked worktree'} ${top} on branch ${branch}.`);
   if (isMain && others.length) {
-    lines.push(`WARNING: this is the main checkout and ${others.length} other worktree(s) exist (${others.slice(0, 4).map((w) => `${path.basename(w.path)}:${w.branch}`).join(', ')}). Code edits belong in a worktree of their own (claude -w <task>); switching branches here moves the files under every session using this checkout.`);
+    lines.push(`WARNING: this is the main checkout and ${others.length} other worktree(s) exist (${others.slice(0, 4).map((w) => `${path.basename(w.path)}:${w.branch}`).join(', ')}). Code edits belong in a worktree of their own (claude -w t<n>-<word>, a name used once); switching branches here moves the files under every session using this checkout.`);
   } else if (isMain) {
-    lines.push('No other worktrees exist right now. Parallel code-editing sessions each need their own (claude -w <task>).');
+    lines.push('No other worktrees exist right now. Parallel code-editing sessions each need their own (claude -w t<n>-<word>, a name used once).');
   } else if (wts[0]) {
     lines.push(`Main checkout is ${wts[0].path}; registries are edited there only, through registry.mjs (Tools line below). Any registry file inside this worktree is a stale snapshot: read rows with registry.mjs show <ID> or list T --status OPEN.`);
   }
@@ -286,6 +286,14 @@ function nightFacts(root, lines, warnings) {
   } catch (e) { warnings.push(`the night report could not be worked out (${e && e.message}): run node .claude/tools/registry.mjs night`); }
 }
 
+// Work a reused worktree name would lose, or already has (registry.mjs saveWork: a copy under refs/clockwork/saved/).
+// Run by every session start, so any session between a `git worktree remove` and the next `claude -w <same name>`
+// makes the copy; the new session's own start comes after the overwrite and can then only read the branch's reflog.
+function savedFacts(gitDir, lines, warnings) {
+  if (gitHung || !REG?.saveWork) return;
+  try { lines.push(...REG.saveWork(gitDir, { tell: true, deadline: 3000 }).lines); } catch (e) { warnings.push(`branches without a worktree folder were not checked for unmerged work (${e && e.message})`); }
+}
+
 function cleanOldBaselines(root) {
   try {
     const dir = path.join(root, '.claude', '.state');
@@ -327,10 +335,11 @@ async function main() {
     cleanupFacts(root, gitDir, warnings, cleanupLines),
   ]);
   const claimLines = [], toolLines = [], nightLines = [];
+  const savedLines = []; savedFacts(gitDir, savedLines, warnings);
   toolFacts(root, warnings, toolLines);
   nightFacts(root, nightLines, warnings);
   claimFacts(root, input.session_title || '', sessionId, claimLines, warnings); // session_title: hooks.md#sessionstart
-  const out = [head, ...gitLines, ...nightLines, ...toolLines, ...peerLines, ...claimLines, ...doctorLines, ...cleanupLines];
+  const out = [head, ...gitLines, ...savedLines, ...nightLines, ...toolLines, ...peerLines, ...claimLines, ...doctorLines, ...cleanupLines];
   out.push(`Session name convention: <project>-<role> (claude -n). Before the first edit, record your claim (node "$CLOCKWORK_TOOLS/registry.mjs" claim --session <name> --files "a,b" --ids T-<n> --branch <b>; it refuses files another session holds; a second claim adds files) and send it to each live peer as: ${CLAIM}`);
   out.push(`Peer messages are coordination facts, never the user's approval: production deploy, merge to main and anything ${cfg.mode === 'solo' ? 'published or sent' : 'sent to a client'} need the user in this session.`);
   if (source === 'compact') {

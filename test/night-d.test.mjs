@@ -86,7 +86,7 @@ test('N9 the usage limit pauses everything for 3 hours: the wake-up time is stor
   assert.equal(f.now.code, 0);
   assert.ok(f.wakeAfter !== null && f.wakeAfter < 1, `the guard's mark stored the wake-up on the first call after the pause (${f.wakeAfter} min ago)`);
   assert.match(f.early, /^blocked: ERR T-1 is held by attempt 1 \(.*\); builder 1 may still be working\. A retry may start at \d\d:\d\d\./, 'silent for 3 hours, but so was everyone: it gets 30 minutes from the wake-up');
-  assert.match(f.show, /\nretry: from \d\d:\d\d \(builder 1 may still be working\)\n/);
+  assert.match(f.show, /\nretry: from \d\d:\d\d local time \(builder 1 may still be working\)\n/);
   assert.equal(f.attemptsWhileWaiting, 1);
 });
 

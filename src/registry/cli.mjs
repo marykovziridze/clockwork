@@ -18,7 +18,7 @@
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … night [--write] [--json]  the morning report of the latest overnight launch: every planned or touched task by the
-//        status its row has now, never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
+//        status its row has now, planned tasks with no registry command, what the night flagged, what the guard and Claude Code refused. --write also saves it as
 //        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … start T-12 [--reason "<why>"]   a builder takes the task, from the worktree it builds in; 🔧 BUILT is then set
@@ -129,7 +129,7 @@ function denied(ctx, e) {
 // is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message, reason }, next, exit };
 // start, show and verdict add task: { id, status, attempt, holder, sha, failedChecks, failLimit, notMeasured, partialLimit,
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
-// word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
+// word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, wrong-branch, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
 // no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can

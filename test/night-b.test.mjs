@@ -245,8 +245,8 @@ test('N11 the morning report lists T-2 verified, T-1 and T-3 as never reached, a
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
   const lines = report.text.split('\n');
-  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 1 open, 1 never reached', 'VERIFIED (1)', closed('T-2'), 'OPEN (1)',
-    '  T-3  planned · touched tonight, nothing accepted · ⚠ 1 refused (last: start exit 3 the night is over (the stop time has passed): no attempt starts on T-3. Save what you have and repo…)', 'NEVER REACHED (1)', '  T-1  planned']);
+  assert.deepEqual(lines.slice(0, 7), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 1 open, 1 no registry command tonight', 'VERIFIED (1)', closed('T-2'), 'OPEN (1)',
+    '  T-3  planned · touched tonight, nothing accepted · ⚠ 1 refused (last: start exit 3 the night is over (the stop time has passed): no attempt starts on T-3. Save what you have and repo…)', 'NO REGISTRY COMMAND TONIGHT (1)', '  T-1  planned']);
   assert.equal(lines[7], 'THE GUARD REFUSED 3 COMMANDS'); lines.splice(7, 1);
   assert.match(lines[7], /^ {2}HH:MM {2}Agent: builder: build T-3 — .*the overnight stop time has passed/);
   assert.match(lines[8], /^ {2}HH:MM {2}node scripts\/check\.mjs pages\/three\.txt — .*the overnight stop time has passed/);

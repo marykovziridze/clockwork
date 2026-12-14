@@ -567,7 +567,7 @@ describe('session-start', () => {
     const wt = path.join(mk('sess-wt'), 'task-1'); g(p.root, 'worktree', 'add', '-q', '-b', 'task-1', wt);
     let r = start(p);
     assert.match(ctxText(r), /WARNING: this is the main checkout and 1 other worktree\(s\) exist \(task-1:task-1\)/);
-    assert.match(ctxText(r), /claude -w <task>/);
+    assert.match(ctxText(r), /claude -w t<n>-<word>, a name used once/);
     r = start(p, { cwd: wt, sid: 'sess-wt' });
     assert.match(ctxText(r), /Where: linked worktree .*task-1 on branch task-1/);
     assert.match(ctxText(r), /Main checkout is .*registries are edited there only/);

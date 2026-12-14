@@ -18,7 +18,7 @@
 //   Imported as a module (onboard.mjs, guard-edit, tests) it runs nothing: parse, cellsOf, statusOf, classify, rowIdOf, rowIdsOf,
 //   isPointer, isVoidDuplicate, countsAsRow, ROW_RE, COUNTER_RE, offloadState/offloadNote and the claim helpers are exported.
 //   … night [--write] [--json]  the morning report of the latest overnight launch: every planned or touched task by the
-//        status its row has now, never reached, what the night flagged, what the guard and Claude Code refused. --write also saves it as
+//        status its row has now, planned tasks with no registry command, what the night flagged, what the guard and Claude Code refused. --write also saves it as
 //        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … start T-12 [--reason "<why>"]   a builder takes the task, from the worktree it builds in; 🔧 BUILT is then set
@@ -1143,8 +1143,10 @@ function holderRule(ctx, a, t, id, from, to) {
     let head = headIn(open.worktree);
     if (!holder && open.sha) {
       if (!t.here || t.here.main || byReason) return false;
-      ctx.next = `registry.mjs status ${id} "⬜ OPEN <why it is reworked>"   (then registry.mjs start ${id} from this worktree, and 🔧 BUILT from here)`;
-      stop('not-holder', `${id} was handed in by attempt ${open.n} (${whereOf(ctx, open)}): a 🔧 BUILT from this worktree would record none of its work. A rework by a new builder: the row is set ⬜ OPEN first, then registry.mjs start ${id} from here`, isNightRun() ? 3 : 1);
+      // A checkout made by isolate.mjs (clockwork-iso-<sha7>-…, deleted after the check) is nobody's place to build in.
+      const check = /^clockwork-iso-/.test(path.basename(t.here.worktree));
+      ctx.next = check ? null : `registry.mjs status ${id} "⬜ OPEN <why it is reworked>"   (then registry.mjs start ${id} from this worktree, and 🔧 BUILT from here)`;
+      stop('not-holder', `${id} was handed in by attempt ${open.n} (${whereOf(ctx, open)}): a 🔧 BUILT from this worktree would record none of its work. ${check ? `This folder is a check's throwaway checkout (isolate.mjs): nothing is built or started in it. What the check found goes through registry.mjs verdict ${id} <its report>` : `A rework by a new builder: the row is set ⬜ OPEN first, then registry.mjs start ${id} from here`}`, isNightRun() ? 3 : 1);
     }
     if (holder || byReason) {
       let dir = open.worktree, by = null;
@@ -1241,26 +1243,28 @@ function planContinues(ctx) {
 // stopped → a takeover, unless the task already used its takeovers this night (usedUp): then it is parked.
 // The cap is asked last on purpose: a task is parked only when its current builder has really stopped, never while
 // that builder may still be working or has handed in.
-function retryDecision(ctx, st, open, N) {
+function retryDecision(ctx, st, open, N, goneAlready = '') {
   const lim = ctx.cfg.tasks, used = st.attempts.filter((x) => x.takeover && x.night === N.night).length;
   const out = { used, usedUp: used >= lim.takeoverLimit };
   if (!mine(ctx, open)) return { ...out, kind: 'other-host' };
   if (open.night == null && !planContinues(ctx).includes(st.id)) return { ...out, kind: 'day-started' };
-  const gone = goneWhy(ctx, open);
+  const gone = goneAlready || goneWhy(ctx, open);
   if (gone) return { ...out, kind: 'stopped', why: gone };
   const need = lim.quietMinutes * 60_000;
   nightWake(ctx.root, need);
   const q = quietOf(ctx, open);
   return q.ms < need ? { ...out, kind: 'wait', from: q.last + need } : { ...out, kind: 'stopped', why: `quiet ${Math.floor(q.ms / 60_000)} min` };
 }
+// Every time a person reads is this machine's local time (as the night's stop time is), and `show` says so.
 const clock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
+const dayClock = (iso) => { const d = new Date(iso), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${clock(d.getTime())} local time`; };
 
 // What a replaced attempt leaves: its worktree's HEAD at that moment (its branch's tip when the folder is gone, its
 // base when the branch is gone too), and `own`, the commits it made itself: base..head, without anything the new
 // builder's starting commit already holds (commits of the main branch the old one had pulled in are not its own).
 // An attempt that stopped before its first commit leaves an empty list.
-function leftOf(ctx, att, newHead, why) {
-  let head = headIn(att.worktree);
+function leftOf(ctx, att, newHead, why, folderReused = false) {
+  let head = folderReused ? null : headIn(att.worktree); // a folder made again for another branch: its HEAD is not this attempt's
   if (!head && att.branch) head = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${att.branch}^{commit}`]);
   head = head || att.base;
   const own = (gitTry(ctx.root, ['rev-list', '--max-count=500', head, `^${att.base}`, ...(newHead ? [`^${newHead}`] : [])]) || '').split('\n').filter(Boolean);
@@ -1277,7 +1281,7 @@ const newAttempt = (st, here, N, takeover) => ({ n: st.attempts.length + 1, star
 //   overnight, after the stop time                         exit 3  the night is over
 //   overnight, from the main checkout                      exit 1  run it from the builder's worktree
 //   from a worktree whose attempt was replaced             exit 3  (openTask)
-//   the open attempt is this worktree's                    OK, nothing changes
+//   the open attempt is this worktree's                    OK, nothing changes (its folder, still on its branch: `holds`)
 //   the row is not ⬜ OPEN                                  exit 1  (🔧 BUILT, 🔎 VERIFYING: built, verify it)
 //   no open attempt                                        a new attempt, OK
 //   another worktree's open attempt, by day                exit 1; with --reason it is taken over at once
@@ -1300,8 +1304,21 @@ function cmdStart(ctx, a) {
     if (N.stopped) stop('night-over', `the night is over (the stop time has passed): no attempt starts on ${key}. Save what you have and report`, 3);
     if (!here) stop('no-place', `start is run from the checkout the task is built in; this folder is not a checkout of this project`);
     if (N.on && here.main) stop('main-checkout', `run it from the builder's worktree: overnight no task is built in the main checkout`);
-    const open = openAttempt(st);
-    if (open && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    // The attempt's worktree by the rule a hand-in goes by (`holds`): its folder, still on its branch. A folder that
+    // was removed and made again for another branch is not it: that attempt's worktree is gone.
+    const open = openAttempt(st), reused = !!open && samePlace(ctx, here, open) && !holds(ctx, here, open);
+    if (open && !reused && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    // The same folder on another branch whose HEAD still holds what the attempt had (its branch's tip, or its base
+    // when that branch is gone): the builder switched or renamed its branch. Its own attempt is not taken over (that
+    // would spend the night's one retry); it goes back to the attempt's branch, taking the commits made here along.
+    // By day with --reason the user's word decides, as for any takeover.
+    if (reused && open.branch && open.branch !== 'HEAD' && here.head && !(!N.on && a.reason !== undefined && String(a.reason).trim())) {
+      const had = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${open.branch}^{commit}`]) || open.base;
+      if (had === here.head || isAncestor(ctx.root, had, here.head)) {
+        ctx.next = `git switch -C ${open.branch}   (this folder, back on the attempt's branch with the commits made here; then registry.mjs status ${key} "🔧 BUILT")`;
+        stop('wrong-branch', `${key} attempt ${open.n} is this folder's own, started on branch ${open.branch}; the folder is on ${here.branch} now, and 🔧 BUILT is taken only from the attempt's branch. Nothing is taken over`);
+      }
+    }
     if (cls !== 'OPEN') {
       const built = ['BUILT', 'VERIFYING'].includes(cls);
       if (built) ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is reworked>"   (only for a rework, after a verifier's PARTIAL or BLOCK; then start again)`;
@@ -1316,26 +1333,26 @@ function cmdStart(ctx, a) {
       ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
       return `${key} attempt ${att.n} started (${whereOf(ctx, att)})`;
     }
-    const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${open.started.slice(0, 16).replace('T', ' ')} UTC)`;
+    const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${dayClock(open.started)})${reused ? `; this folder is on branch ${here.branch} now, so that attempt's worktree is gone` : ''}`;
     let why;
     if (!N.on) {
       if (!(a.reason !== undefined && String(a.reason).trim())) stop('held', `${held}. By day: start ${key} --reason "<why>" from a fresh worktree takes it over, and that worktree can then no longer write the task`);
       why = `by day: ${cellText(a.reason)}`;
     } else {
-      const d = retryDecision(ctx, st, open, N);
+      const d = retryDecision(ctx, st, open, N, reused ? 'folder used again for another branch' : '');
       if (d.kind === 'other-host') stop('other-host', `${held} on another machine; whether it stopped cannot be judged from here`, 3);
       if (d.kind === 'day-started') stop('day-started', `${key} was started by day, not yours to continue: the plan does not list it under "Continue overnight (tasks started by day)". It is left as it is`, 3);
       if (d.kind === 'wait') stop('quiet-wait', `${held}; builder ${open.n} may still be working. ${d.usedUp ? `The task has used its ${ctx.cfg.tasks.takeoverLimit} takeover(s) this night: if it is still quiet at ${clock(d.from)}, start parks it` : `A retry may start at ${clock(d.from)}`}. Take another item and come back: registry.mjs show ${key} prints the time`);
       // The stopped builder's commits are already in the main branch (merged before the hand-in): every fresh worktree
       // holds them, so no takeover can ever start, and parking would blame a builder that finished. Only the user can
       // say what it is: exit 3, nothing changed.
-      const done = leftOf(ctx, open, here.head, d.why);
+      const done = leftOf(ctx, open, here.head, d.why, reused);
       if (done.head !== open.base && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, done.head, h)))
         stop('merged', `${held}, and its commits (${done.head.slice(0, 7)}) are already in the main branch, before 🔧 BUILT was set. Overnight it is left as it is: take the next item. By day, from the main checkout: registry.mjs status ${key} "🔧 BUILT" --reason "<why>"`, 3);
       if (d.usedUp) park(ctx, t, live, N, d.why);
       why = d.why;
     }
-    const left = leftOf(ctx, open, here.head, why);
+    const left = leftOf(ctx, open, here.head, why, reused);
     const made = Number(gitTry(ctx.root, ['rev-list', '--count', `${open.base}..${left.head}`]) || 0) > 0;
     const merged = !N.on && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, left.head, h));
     if (made && !merged && (here.head === left.head || isAncestor(ctx.root, left.head, here.head))) stop('not-fresh', `this worktree already holds the commits of attempt ${open.n} (${left.head.slice(0, 7)}): a takeover starts in a fresh worktree from the base, without them`);
@@ -1415,7 +1432,7 @@ function taskLines(ctx, key, cls) {
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
   if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
   if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
-  if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${open.started.slice(0, 16).replace('T', ' ')} UTC · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
+  if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
   if (N.stopped) { out.push('retry: no, the night is over'); return out; }
@@ -1424,7 +1441,7 @@ function taskLines(ctx, key, cls) {
   out.push(`retry: ${d.usedUp ? `used up (${d.used} of ${ctx.cfg.tasks.takeoverLimit} this night)${d.kind === 'stopped' ? `; builder ${open.n} stopped (${d.why}): the next start parks the task` : ''}`
     : d.kind === 'other-host' ? 'no, the attempt is another machine\'s'
       : d.kind === 'day-started' ? 'no, started by day and not listed under "Continue overnight" in the plan'
-        : d.kind === 'wait' ? `from ${clock(d.from)} (builder ${open.n} may still be working)` : `may start now (${d.why})`}`);
+        : d.kind === 'wait' ? `from ${clock(d.from)} local time (builder ${open.n} may still be working)` : `may start now (${d.why})`}`);
   return out;
 }
 
@@ -2180,7 +2197,7 @@ export function nightJournal(root, e) {
   } catch { return false; }
 }
 // Commands that only read, and the ones that act on the task row they name. A read is not "touched tonight" and does
-// not list a task outside the plan; a journalled read (`show`) still takes a planned task out of NEVER REACHED, which
+// not list a task outside the plan; a journalled read (`show`) still takes a planned task out of NO REGISTRY COMMAND TONIGHT, which
 // means "no journal line at all".
 // `next` and `list` name no task and are not journalled; they are in READS for lines an earlier version wrote.
 const READS = new Set(['show', 'next', 'list']);
@@ -2221,12 +2238,12 @@ const planText = (root) => localText(planFile(root, launchOf(root)));
 function planOf(root, cfg, l) {
   const file = planFile(root, l);
   const text = localText(file);
-  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and 'never reached' cannot be listed.` };
+  if (text === null) return { ids: null, ledger: l.ledger, note: `The plan (${relOf(root, file)}) could not be read, so what was planned is unknown and tasks without a registry command cannot be listed.` };
   const lines = text.split(/\r?\n/), from = lines.findIndex((x) => /^##\s+Bucket 1\b/i.test(x));
   const ids = [];
   for (let i = from + 1; from >= 0 && i < lines.length && !/^##\s/.test(lines[i]); i++) for (const m of lines[i].matchAll(ID_TOKEN_RE)) if (taskPrefix(cfg, m[1]) && !ids.includes(`${m[1]}-${Number(m[2])}`)) ids.push(`${m[1]}-${Number(m[2])}`);
   const ledger = l.ledger || /^\s*(?:-\s+)?Ledger\s*:\s*(\S.*?)\s*$/im.exec(text)?.[1] || '';
-  return { ids, ledger, note: ids.length ? '' : "The plan names no task IDs in Bucket 1, so 'never reached' cannot be listed." };
+  return { ids, ledger, note: ids.length ? '' : "The plan names no task IDs in Bucket 1, so tasks without a registry command cannot be listed." };
 }
 // The ledger's FLAGGED lines of this night: `| <date HH:MM> | <ID> | <result> | retries <n> |` with FLAGGED in the result.
 function flaggedOf(root, ledger, start) {
@@ -2256,9 +2273,10 @@ function rowsOf(root, cfg) {
 // row has NOW, and adds only facts: what the journal holds, and what the task's record holds about its attempts
 // (recordFacts): its attempts, and the checks `verdict` recorded this night.
 // Listed: every planned task (the plan's Bucket 1) and every task the night wrote to (a journal line that is not a read).
-// One section per task: NEVER REACHED for a planned task with no journal line at all, else the section of its status.
+// One section per task: NO REGISTRY COMMAND TONIGHT for a planned task with no journal line at all, else the section of its status.
+// That title is the fact the journal holds; whether the night looked at the task some other way is not known, so it is not said.
 const SECTIONS = [['verified', 'VERIFIED'], ['verifying', 'VERIFYING — being checked or waiting for your look'], ['built', 'BUILT'], ['open', 'OPEN'],
-  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['nostatus', 'ROW HAS NO KNOWN STATUS'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NEVER REACHED']];
+  ['parked', 'PARKED — needs your answer'], ['out', 'VOID OR LIVE-UNVERIFIED'], ['nostatus', 'ROW HAS NO KNOWN STATUS'], ['unknown', 'ROW MISSING OR NOT READ'], ['never', 'NO REGISTRY COMMAND TONIGHT']];
 const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built', OPEN: 'open', PARKED: 'parked', VOID: 'out', 'LIVE-UNVERIFIED': 'out' };
 // One task: its section and its line. The facts on a line, and no others: planned or not; "minted tonight" (the
 // journal has the mint); "touched tonight" with the night's last accepted command; the status the night last set, when
@@ -2463,6 +2481,134 @@ function cmdNight(ctx, a) {
   return r.exists ? `night ${r.date}` : 'night none';
 }
 
+// ---------- saved work ----------
+// Why: `claude -w <name>` works on branch worktree-<name>, and after `git worktree remove` the same name again
+// overwrites that branch "without checking for unmerged commits" (code.claude.com/docs/en/worktrees, "Reuse a worktree
+// name", read 2026-12-14). So a worktree-* branch that holds commits not on the default branch gets a second name that
+// nothing overwrites: refs/clockwork/saved/<branch>-<sha7>. Local (a plain push or fetch carries no such ref; `git push
+// --mirror` would), written once per commit, never moved and never deleted by the kit; no branch and no file is touched.
+// What is saved, each only when it holds commits that are on no default-branch ref:
+//   1. a worktree-* branch checked out in no worktree (the state a reuse overwrites)
+//   2. with `removing` (the text of a `git worktree remove` command the guard is about to let run): the worktree-*
+//      branch of every worktree whose folder name stands in that text, or that the command runs in, while the
+//      folder is still there
+//   3. the tip a worktree-* branch had before git reset it ("branch: Reset to …" in its reflog: what `git worktree
+//      add -B`, `git checkout -B` and `git branch -f` write), when the branch no longer holds it: a reuse that already
+//      happened. A branch that was deleted and made anew has no such line; then only 1 or 2, run earlier, saved it.
+// The default branch: origin/HEAD and the local branch of that name; else main or master; else the main checkout's branch.
+// Cost: a fixed handful of git calls however many branches there are (one for-each-ref --no-merged over the branches
+// and the copies, the reflogs read as files), plus a few per copy it names. All of it inside one deadline (`deadline`,
+// ms): a git that does not answer ends the pass with what it has. Never throws.
+// Told (`lines`, at most three): copies made by this call, once; and a copy whose commits are on no branch and not on
+// the default branch, neither as they are nor as the same patches (git cherry) nor as one squashed commit. With `tell`
+// (session-start) each such copy is named at 3 session starts and then no more; the count, and what was already
+// judged against which tip of the default branch, is kept in <git common dir>/clockwork-saved.json. Without `tell` (cleanup.mjs) every one counts, and nothing is counted off.
+const SAVED = 'refs/clockwork/saved/', TELL_TIMES = 3, LOG_CAP = 200;
+const quoted = (s) => (/^[A-Za-z0-9_.\/@+-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+export function saveWork(dir, { removing = '', deadline = 4000, tell = false } = {}) {
+  const out = { saved: [], lost: [], lines: [] }, end = Date.now() + deadline;
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }; for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[k];
+  let dead = false;
+  const g = (args, input) => {
+    const left = end - Date.now();
+    if (dead || left < 30) { dead = true; return null; }
+    try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: left, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024, env }).trim(); }
+    catch (e) { if (e?.code === 'ETIMEDOUT' || e?.signal) dead = true; return null; }
+  };
+  const rows = (text) => (text || '').split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]);
+  try {
+    const wts = (g(['worktree', 'list', '--porcelain']) || '').split(/\n\n+/).filter((b) => b.startsWith('worktree '));
+    if (!wts.length) return out;
+    const held = new Map();
+    for (const b of wts) { const br = /^branch refs\/heads\/(.+)$/m.exec(b); if (br && !/^prunable/m.test(b)) held.set(br[1], /^worktree (.+)$/m.exec(b)[1]); }
+    const known = new Map(rows(g(['for-each-ref', '--format=%(refname) %(symref)', 'refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master', 'refs/remotes/origin/main', 'refs/remotes/origin/master'])));
+    const viaOrigin = (known.get('refs/remotes/origin/HEAD') || '').replace(/^refs\/remotes\/origin\//, '');
+    const name = viaOrigin || ['main', 'master'].find((b) => known.has(`refs/heads/${b}`)) || (/^branch refs\/heads\/(.+)$/m.exec(wts[0]) || [])[1];
+    const all = rows(g(['for-each-ref', '--sort=-committerdate', '--format=%(objectname) %(refname)', 'refs/heads', SAVED, 'refs/remotes/origin']));
+    const tipOf = new Map(all.map(([sha, ref]) => [ref, sha]));
+    const base = [viaOrigin ? `refs/remotes/origin/${viaOrigin}` : name && known.has(`refs/remotes/origin/${name}`) ? `refs/remotes/origin/${name}` : null, name ? `refs/heads/${name}` : null].filter((r) => r && (tipOf.has(r) || known.has(r)));
+    const heads = all.filter(([, ref]) => ref.startsWith('refs/heads/worktree-')).map(([sha, ref]) => ({ sha, name: ref.slice(11) }));
+    if (!base.length) {
+      if (heads.length) out.lines.push('Saved work: not checked. No default branch was found (no origin/HEAD, no main or master, and the main checkout is on no branch), so commits that are on no default branch cannot be told from merged ones.');
+      return out;
+    }
+    const baseName = base[0].replace(/^refs\/(heads|remotes)\//, '');
+    const open = new Set(rows(g(['for-each-ref', '--format=%(objectname) %(refname)', ...base.map((b) => `--no-merged=${b}`), 'refs/heads', SAVED])).map(([, ref]) => ref));
+    const have = new Set(all.filter(([, ref]) => ref.startsWith(SAVED)).map(([, ref]) => ref));
+    const want = [], here = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
+    const inFolder = (f) => { const r = path.relative(f, here); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); }; // `git worktree remove .`
+    const keep = (branch, sha, why) => { const ref = `${SAVED}${branch}-${sha.slice(0, 7)}`; if (!have.has(ref)) { have.add(ref); want.push({ ref, branch, sha, why }); } };
+    for (const h of heads) {
+      if (!open.has(`refs/heads/${h.name}`)) continue;
+      const folder = held.get(h.name);
+      if (!folder) keep(h.name, h.sha, 'no-folder');
+      else if (removing && (removing.includes(path.basename(folder)) || inFolder(folder))) keep(h.name, h.sha, 'removing');
+    }
+    // 3: reflogs, read as files (a git call per branch is what made a project with many branches slow)
+    const common = g(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const olds = [];
+    let gitLogs = 0;
+    for (const h of heads.slice(0, LOG_CAP)) {
+      let log = null;
+      try { log = fs.readFileSync(path.join(common || '', 'logs', 'refs', 'heads', h.name), 'utf8').split('\n').filter((l) => /\tbranch: Reset to/.test(l)).map((l) => l.slice(0, l.indexOf(' '))); }
+      catch { if (held.has(h.name) && gitLogs++ < 12) { const r = rows(g(['reflog', 'show', '--format=%H %gs', `refs/heads/${h.name}`])); log = r.map(([, what], k) => (what.startsWith('branch: Reset to') ? r[k + 1]?.[0] : null)).filter(Boolean); } }
+      for (const old of new Set(log || [])) if (/^[0-9a-f]{40,}$/.test(old) && !/^0+$/.test(old) && old !== h.sha && !have.has(`${SAVED}${h.name}-${old.slice(0, 7)}`)) olds.push({ h, old });
+    }
+    if (olds.length) {
+      const unmerged = new Set((g(['rev-list', '--stdin'], [...new Set(olds.map((o) => o.old))].join('\n') + '\n' + base.map((b) => `^${b}`).join('\n') + '\n') || '').split('\n'));
+      for (const { h, old } of olds) if (unmerged.has(old) && g(['rev-list', '--count', '--max-count=1', old, `^${h.sha}`, ...base.map((b) => `^${b}`)]) === '1') keep(h.name, old, 'reused');
+    }
+    if (want.length) {
+      const made = g(['update-ref', '--stdin'], want.map((w) => `create ${w.ref} ${w.sha}\n`).join('')) !== null;
+      for (const w of want) if (made || g(['update-ref', w.ref, w.sha, '']) !== null) { out.saved.push(w); tipOf.set(w.ref, w.sha); open.add(w.ref); }
+    }
+    const count = (sha) => Number(g(['rev-list', '--count', sha, ...base.map((b) => `^${b}`)])) || 0;
+    // Copies whose commits are on no branch: one rev-list for all of them.
+    const cand = [...out.saved.filter((w) => w.why === 'reused').map((w) => w.ref), ...all.map(([, ref]) => ref).filter((ref) => ref.startsWith(SAVED) && open.has(ref))];
+    const stateFile = common && path.join(common, 'clockwork-saved.json');
+    let state = { shown: {}, merged: {}, seen: {} }; try { const j = JSON.parse(fs.readFileSync(stateFile, 'utf8')); state = { shown: j.shown || {}, merged: j.merged || {}, seen: j.seen || {} }; } catch { /* none yet */ }
+    const before = JSON.stringify(state);
+    let lost = [];
+    if (cand.length) {
+      const loose = new Set((g(['rev-list', '--stdin'], [...new Set(cand.map((r) => tipOf.get(r)))].join('\n') + '\n--not\n--branches\n') || '').split('\n'));
+      lost = [...new Set(cand)].filter((ref) => loose.has(tipOf.get(ref)) && !state.merged[ref] && (!tell || (state.shown[ref] || 0) < TELL_TIMES));
+    }
+    // The same change already on the default branch: every patch (git cherry), or all of them as one squashed commit.
+    // Asked again only when the default branch has moved (`seen`); the squash question only for the copy that is named.
+    const landed = (sha, full) => {
+      const ch = g(['cherry', base[0], sha]);
+      if (ch !== null && !/^\+/m.test(ch)) return true;
+      if (!full) return false;
+      const mb = g(['merge-base', base[0], sha]), diff = mb && g(['diff', mb, sha]), id = diff && (g(['patch-id', '--stable'], diff + '\n') || '').split(' ')[0];
+      const log = id && g(['log', '-p', '--no-merges', '--max-count=300', '--format=commit %H', `${mb}..${base[0]}`]);
+      return !!log && (g(['patch-id', '--stable'], log + '\n') || '').split('\n').some((l) => l.split(' ')[0] === id);
+    };
+    const baseTip = tipOf.get(base[0]) || '';
+    for (const ref of lost.slice(0, 20)) {
+      const sha = tipOf.get(ref), full = !out.lost.length, mark = state.seen[ref] || '';
+      if (!(baseTip && mark.slice(1) === baseTip && (!full || mark[0] === 'f'))) {
+        if (landed(sha, full)) { if (!dead) state.merged[ref] = true; continue; }
+        if (!dead && baseTip) state.seen[ref] = `${full ? 'f' : 'c'}${baseTip}`;
+      }
+      const branch = ref.slice(SAVED.length, -8);
+      out.lost.push({ ref, branch, sha, reused: tipOf.has(`refs/heads/${branch}`) });
+    }
+    const more = out.lost.length - 1 + Math.max(0, lost.length - 20);
+    if (out.lost.length) {
+      const l = out.lost[0]; l.n = count(l.sha);
+      if (tell) state.shown[l.ref] = (state.shown[l.ref] || 0) + 1;
+      const left = TELL_TIMES - (state.shown[l.ref] || 0);
+      out.lines.push(`Saved work: ${l.n} commit(s) of ${l.branch} are on no branch any more${l.reused ? ' (the worktree name was used again, and Claude Code overwrites the branch of a reused name)' : ''}. A copy is kept. Bring it back: git branch ${quoted(`restored-${l.branch.replace(/^worktree-/, '')}-${l.sha.slice(0, 7)}`)} ${quoted(l.ref)}   Not needed: git update-ref -d ${quoted(l.ref)}${more > 0 ? `   (${more} more: git for-each-ref ${SAVED})` : ''}${tell ? (left > 0 ? ` Named at ${left} more session start(s), then no longer.` : ' Named here for the last time; the copy stays.') : ''} Use a worktree name once: claude -w t<n>-<word>.`);
+    }
+    for (const k of ['shown', 'merged', 'seen']) for (const ref of Object.keys(state[k])) if (!tipOf.has(ref)) delete state[k][ref];
+    if (stateFile && JSON.stringify(state) !== before) { try { const tmp = `${stateFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(state)); fs.renameSync(tmp, stateFile); } catch { /* told again next time */ } }
+    const fresh = out.saved.filter((s) => s.why !== 'reused');
+    if (fresh.length) out.lines.push(`Safety copy: ${fresh.slice(0, 3).map((s) => `${s.branch} (${s.n = count(s.sha)} commit(s) not on ${baseName}${s.why === 'removing' ? '' : ', checked out in no worktree'}) kept as ${s.ref}`).join('; ')}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ''}. Starting claude -w with that name again overwrites the branch; the copy stays.`);
+    if (heads.length > LOG_CAP) out.lines.push(`Saved work: ${heads.length - LOG_CAP} worktree-* branch(es), the oldest, were not checked for a name used again (the newest ${LOG_CAP} were).`);
+  } catch { /* what it has */ }
+  return out;
+}
+
 // ---------- main ----------
 // ---------- shell-neutral helpers (cross-check C-9): one node command in bash, zsh, PowerShell or cmd ----------
 function cmdNow() {
@@ -2525,7 +2671,7 @@ function denied(ctx, e) {
 // is one JSON object instead: { ok, command, result, next, exit } or { ok: false, command, error: { code, message, reason }, next, exit };
 // start, show and verdict add task: { id, status, attempt, holder, sha, failedChecks, failLimit, notMeasured, partialLimit,
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
-// word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, holder-gone, replaced, parked, built,
+// word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, wrong-branch, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
 // no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can

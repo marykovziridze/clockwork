@@ -8,7 +8,7 @@ import { classify, statusOf } from './parse.mjs';
 import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus } from './mint.mjs';
-import { checkCounts, commitTask, gitTry, headIn, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
+import { checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
 import { activityFile, nightWake, planText, wakeFile } from './night.mjs';
 
 // ---------- a builder that stops halfway ----------
@@ -59,26 +59,28 @@ function planContinues(ctx) {
 // stopped → a takeover, unless the task already used its takeovers this night (usedUp): then it is parked.
 // The cap is asked last on purpose: a task is parked only when its current builder has really stopped, never while
 // that builder may still be working or has handed in.
-function retryDecision(ctx, st, open, N) {
+function retryDecision(ctx, st, open, N, goneAlready = '') {
   const lim = ctx.cfg.tasks, used = st.attempts.filter((x) => x.takeover && x.night === N.night).length;
   const out = { used, usedUp: used >= lim.takeoverLimit };
   if (!mine(ctx, open)) return { ...out, kind: 'other-host' };
   if (open.night == null && !planContinues(ctx).includes(st.id)) return { ...out, kind: 'day-started' };
-  const gone = goneWhy(ctx, open);
+  const gone = goneAlready || goneWhy(ctx, open);
   if (gone) return { ...out, kind: 'stopped', why: gone };
   const need = lim.quietMinutes * 60_000;
   nightWake(ctx.root, need);
   const q = quietOf(ctx, open);
   return q.ms < need ? { ...out, kind: 'wait', from: q.last + need } : { ...out, kind: 'stopped', why: `quiet ${Math.floor(q.ms / 60_000)} min` };
 }
+// Every time a person reads is this machine's local time (as the night's stop time is), and `show` says so.
 const clock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
+const dayClock = (iso) => { const d = new Date(iso), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${clock(d.getTime())} local time`; };
 
 // What a replaced attempt leaves: its worktree's HEAD at that moment (its branch's tip when the folder is gone, its
 // base when the branch is gone too), and `own`, the commits it made itself: base..head, without anything the new
 // builder's starting commit already holds (commits of the main branch the old one had pulled in are not its own).
 // An attempt that stopped before its first commit leaves an empty list.
-export function leftOf(ctx, att, newHead, why) {
-  let head = headIn(att.worktree);
+export function leftOf(ctx, att, newHead, why, folderReused = false) {
+  let head = folderReused ? null : headIn(att.worktree); // a folder made again for another branch: its HEAD is not this attempt's
   if (!head && att.branch) head = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${att.branch}^{commit}`]);
   head = head || att.base;
   const own = (gitTry(ctx.root, ['rev-list', '--max-count=500', head, `^${att.base}`, ...(newHead ? [`^${newHead}`] : [])]) || '').split('\n').filter(Boolean);
@@ -95,7 +97,7 @@ const newAttempt = (st, here, N, takeover) => ({ n: st.attempts.length + 1, star
 //   overnight, after the stop time                         exit 3  the night is over
 //   overnight, from the main checkout                      exit 1  run it from the builder's worktree
 //   from a worktree whose attempt was replaced             exit 3  (openTask)
-//   the open attempt is this worktree's                    OK, nothing changes
+//   the open attempt is this worktree's                    OK, nothing changes (its folder, still on its branch: `holds`)
 //   the row is not ⬜ OPEN                                  exit 1  (🔧 BUILT, 🔎 VERIFYING: built, verify it)
 //   no open attempt                                        a new attempt, OK
 //   another worktree's open attempt, by day                exit 1; with --reason it is taken over at once
@@ -118,8 +120,21 @@ export function cmdStart(ctx, a) {
     if (N.stopped) stop('night-over', `the night is over (the stop time has passed): no attempt starts on ${key}. Save what you have and report`, 3);
     if (!here) stop('no-place', `start is run from the checkout the task is built in; this folder is not a checkout of this project`);
     if (N.on && here.main) stop('main-checkout', `run it from the builder's worktree: overnight no task is built in the main checkout`);
-    const open = openAttempt(st);
-    if (open && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    // The attempt's worktree by the rule a hand-in goes by (`holds`): its folder, still on its branch. A folder that
+    // was removed and made again for another branch is not it: that attempt's worktree is gone.
+    const open = openAttempt(st), reused = !!open && samePlace(ctx, here, open) && !holds(ctx, here, open);
+    if (open && !reused && samePlace(ctx, here, open)) return `${key} attempt ${open.n} is already yours (${whereOf(ctx, open)})`;
+    // The same folder on another branch whose HEAD still holds what the attempt had (its branch's tip, or its base
+    // when that branch is gone): the builder switched or renamed its branch. Its own attempt is not taken over (that
+    // would spend the night's one retry); it goes back to the attempt's branch, taking the commits made here along.
+    // By day with --reason the user's word decides, as for any takeover.
+    if (reused && open.branch && open.branch !== 'HEAD' && here.head && !(!N.on && a.reason !== undefined && String(a.reason).trim())) {
+      const had = gitTry(ctx.root, ['rev-parse', '--verify', '-q', `refs/heads/${open.branch}^{commit}`]) || open.base;
+      if (had === here.head || isAncestor(ctx.root, had, here.head)) {
+        ctx.next = `git switch -C ${open.branch}   (this folder, back on the attempt's branch with the commits made here; then registry.mjs status ${key} "🔧 BUILT")`;
+        stop('wrong-branch', `${key} attempt ${open.n} is this folder's own, started on branch ${open.branch}; the folder is on ${here.branch} now, and 🔧 BUILT is taken only from the attempt's branch. Nothing is taken over`);
+      }
+    }
     if (cls !== 'OPEN') {
       const built = ['BUILT', 'VERIFYING'].includes(cls);
       if (built) ctx.next = `registry.mjs status ${key} "⬜ OPEN <why it is reworked>"   (only for a rework, after a verifier's PARTIAL or BLOCK; then start again)`;
@@ -134,26 +149,26 @@ export function cmdStart(ctx, a) {
       ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
       return `${key} attempt ${att.n} started (${whereOf(ctx, att)})`;
     }
-    const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${open.started.slice(0, 16).replace('T', ' ')} UTC)`;
+    const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${dayClock(open.started)})${reused ? `; this folder is on branch ${here.branch} now, so that attempt's worktree is gone` : ''}`;
     let why;
     if (!N.on) {
       if (!(a.reason !== undefined && String(a.reason).trim())) stop('held', `${held}. By day: start ${key} --reason "<why>" from a fresh worktree takes it over, and that worktree can then no longer write the task`);
       why = `by day: ${cellText(a.reason)}`;
     } else {
-      const d = retryDecision(ctx, st, open, N);
+      const d = retryDecision(ctx, st, open, N, reused ? 'folder used again for another branch' : '');
       if (d.kind === 'other-host') stop('other-host', `${held} on another machine; whether it stopped cannot be judged from here`, 3);
       if (d.kind === 'day-started') stop('day-started', `${key} was started by day, not yours to continue: the plan does not list it under "Continue overnight (tasks started by day)". It is left as it is`, 3);
       if (d.kind === 'wait') stop('quiet-wait', `${held}; builder ${open.n} may still be working. ${d.usedUp ? `The task has used its ${ctx.cfg.tasks.takeoverLimit} takeover(s) this night: if it is still quiet at ${clock(d.from)}, start parks it` : `A retry may start at ${clock(d.from)}`}. Take another item and come back: registry.mjs show ${key} prints the time`);
       // The stopped builder's commits are already in the main branch (merged before the hand-in): every fresh worktree
       // holds them, so no takeover can ever start, and parking would blame a builder that finished. Only the user can
       // say what it is: exit 3, nothing changed.
-      const done = leftOf(ctx, open, here.head, d.why);
+      const done = leftOf(ctx, open, here.head, d.why, reused);
       if (done.head !== open.base && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, done.head, h)))
         stop('merged', `${held}, and its commits (${done.head.slice(0, 7)}) are already in the main branch, before 🔧 BUILT was set. Overnight it is left as it is: take the next item. By day, from the main checkout: registry.mjs status ${key} "🔧 BUILT" --reason "<why>"`, 3);
       if (d.usedUp) park(ctx, t, live, N, d.why);
       why = d.why;
     }
-    const left = leftOf(ctx, open, here.head, why);
+    const left = leftOf(ctx, open, here.head, why, reused);
     const made = Number(gitTry(ctx.root, ['rev-list', '--count', `${open.base}..${left.head}`]) || 0) > 0;
     const merged = !N.on && [gitTry(ctx.root, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD^{commit}']), projectPlace(ctx).head].some((h) => h && isAncestor(ctx.root, left.head, h));
     if (made && !merged && (here.head === left.head || isAncestor(ctx.root, left.head, here.head))) stop('not-fresh', `this worktree already holds the commits of attempt ${open.n} (${left.head.slice(0, 7)}): a takeover starts in a fresh worktree from the base, without them`);
@@ -233,7 +248,7 @@ export function taskLines(ctx, key, cls) {
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
   if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
   if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
-  if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${open.started.slice(0, 16).replace('T', ' ')} UTC · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
+  if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
   if (N.stopped) { out.push('retry: no, the night is over'); return out; }
@@ -242,6 +257,6 @@ export function taskLines(ctx, key, cls) {
   out.push(`retry: ${d.usedUp ? `used up (${d.used} of ${ctx.cfg.tasks.takeoverLimit} this night)${d.kind === 'stopped' ? `; builder ${open.n} stopped (${d.why}): the next start parks the task` : ''}`
     : d.kind === 'other-host' ? 'no, the attempt is another machine\'s'
       : d.kind === 'day-started' ? 'no, started by day and not listed under "Continue overnight" in the plan'
-        : d.kind === 'wait' ? `from ${clock(d.from)} (builder ${open.n} may still be working)` : `may start now (${d.why})`}`);
+        : d.kind === 'wait' ? `from ${clock(d.from)} local time (builder ${open.n} may still be working)` : `may start now (${d.why})`}`);
   return out;
 }
