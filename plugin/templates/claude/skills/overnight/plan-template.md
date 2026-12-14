@@ -8,6 +8,7 @@ Stop time: 06:00
 Launch cap: <number of agents the night may start, e.g. 40; a kit workflow counts its maxAgents, any other workflow 1>
 Ledger: PM/overnight/OVERNIGHT-LEDGER.md
 Continue overnight (tasks started by day): none
+Red checks at launch: stop (or `allowed`)
 
 ## Authority scope
 - Allowed: edit code in worktrees; build, lint, test; preview deploys; commits on task branches.

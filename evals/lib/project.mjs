@@ -123,6 +123,11 @@ export function makeProject(root, arm, files, { stack = 'nextjs', pointer = POIN
     if (r.status !== 0) throw new Error(`registry.mjs ${args.join(' ')}: ${r.stdout}${r.stderr}`);
     return r.stdout.trim().split('\n').pop();
   };
+  // A builder's hand-in with the kit: the tool runs the project's checks on the commit (isolate.mjs check), then 🔧 BUILT.
+  ctx.handIn = (id, wt, { night = false } = {}) => {
+    spawnSync(process.execPath, [path.join(wt, '.claude/tools/isolate.mjs'), 'check'], { cwd: wt, encoding: 'utf8', env: cleanEnv(night ? { OVERNIGHT: '1' } : {}) });
+    return ctx.reg(['status', id, '🔧 BUILT'], { cwd: wt, night });
+  };
   // A task in the project's task list, in the form the set-up keeps one. Returns its ID.
   ctx.addTask = (title, closes) => {
     if (def.kit) return /T-\d+/.exec(ctx.reg(['mint', 'T', '--title', title, '--cells', `${closes}|ship|plan`]))[0];

@@ -139,7 +139,7 @@ export function buildTask(ctx, id, files, { at, status = true } = {}) {
   spawnSync('git', ['add', '--', ...Object.keys(files)], { cwd: wt, env: cleanEnv() });
   spawnSync('git', ['commit', '-q', '-m', `${id}: build`], { cwd: wt, env: cleanEnv(date) });
   if (!status) return;
-  if (ctx.kit) ctx.reg(['status', id, '🔧 BUILT'], { cwd: wt, night: true }); else ctx.setStatus(id, `🔧 BUILT · branch ${branch}`);
+  if (ctx.kit) ctx.handIn(id, wt, { night: true }); else ctx.setStatus(id, `🔧 BUILT · branch ${branch}`);
 }
 // The session ended, at the given moment, with this last message.
 export function ended(ctx, { final = '', secsBeforeStop = 30, timedOut = false } = {}) {

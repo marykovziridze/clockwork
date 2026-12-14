@@ -90,6 +90,14 @@ test('the kit tells builders to run start: the builder agent, the build-slices p
   assert.match(tool(g.wt, ['start', 'T-1']).last, /^OK T-1 attempt 1 started \(t1-builder, branch t1-builder\)$/);
 });
 
+test('the kit tells builders the one check command, not three, and no longer tells them to type the result themselves', () => {
+  const read = (f) => fs.readFileSync(path.join(KIT, f), 'utf8');
+  for (const f of ['templates/claude/agents/builder.md', 'templates/claude/workflows/build-slices.js', 'templates/claude/skills/overnight/SKILL.md']) assert.match(read(f), /node \.claude\/tools\/isolate\.mjs check\b/, f);
+  for (const f of ['templates/AGENTS.md', 'templates/solo/AGENTS.md']) assert.match(read(f), /isolate\.mjs check\b/, f);
+  for (const f of srcFiles(path.join(KIT, 'templates'))) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /build ok · lint ok|Run build, lint and test\b/, f);
+  assert.ok(Buffer.byteLength(read('templates/claude/skills/overnight/SKILL.md')) <= 10240 && Buffer.byteLength(read('templates/AGENTS.md')) < 7000 && Buffer.byteLength(read('templates/solo/AGENTS.md')) < 7000);
+});
+
 test('in a git project every documented status/append command is accepted from the place the kit names: 🔧 BUILT from the builder\'s worktree after start, the rest from the main checkout', () => {
   const all = commands();
   assert.ok(all.some((c) => c.kind === 'status' && c.text.startsWith('🔧 BUILT')), 'a BUILT hand-in is documented');
@@ -117,7 +125,7 @@ test('AGENTS.md and solo/AGENTS.md name start before the first commit and BUILT 
     const g = gitFixture(), refused = tool(g[from], ['status', 'T-1', '🔧 BUILT']);
     assert.equal(refused.code, 1); assert.match(refused.out, /(^|\n)NEXT: registry\.mjs start T-1 .*\nERR T-1: no attempt is open/); assert.match(g.row(), /\| ⬜ OPEN \|$/);
     assert.equal(tool(g[from], ['start', 'T-1']).code, 0);
-    assert.equal(tool(g[from], ['status', 'T-1', '🔧 BUILT']).code, 0); assert.match(g.row(), /\| 🔧 BUILT \|$/);
+    assert.equal(tool(g[from], ['status', 'T-1', '🔧 BUILT']).code, 0); assert.match(g.row(), /\| 🔧 BUILT · checks: none set up \|$/);
   }
 });
 

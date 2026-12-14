@@ -218,6 +218,22 @@ test('a report the verifier wrote in another folder and the session copied in wi
   assert.equal(reg(p.root, ['verdict', 'T-1', p.rel()], { night: true }).code, 0);
 });
 
+test('a verifier that files its own draft with `registry.mjs report <NAME> --from <draft>` is on record as the writer; a report command that only reads a verdict file, and `verdict`, record nothing', () => {
+  const bash = { ...recorded('Bash'), agent_type: 'verifier' }, REG = 'node .claude/tools/registry.mjs';
+  for (const form of [(name, draft) => `${REG} report ${name} --from ${draft}`, (name, draft) => `${REG} report --from "${draft}" "${name}" && echo filed`]) {
+    const p = handedIn(), name = path.basename(p.rel()), draft = path.join(p.dir, 'draft.md');
+    fs.writeFileSync(draft, p.text());
+    assert.equal(reg(p.w1, ['report', name, '--from', draft]).code, 0, 'the verifier\'s own command, from the worktree it checks in');
+    const lines = hook(p, { ...bash, cwd: p.w1, tool_input: { command: form(name, draft) }, duration_ms: 200 });
+    assert.deepEqual(lines.map((l) => [l.name, l.tool]), [[name, 'Bash']], form(name, draft));
+    assert.equal(reg(p.root, ['verdict', 'T-1', p.rel()], { night: true }).code, 0);
+  }
+  // the session wrote the report a moment ago; a verifier's command that reads it or hands it to `verdict` is no writer
+  const q = handedIn(), name = path.basename(q.rel());
+  fs.mkdirSync(path.dirname(path.join(q.root, q.rel())), { recursive: true }); fs.writeFileSync(path.join(q.root, q.rel()), q.text());
+  for (const command of [`${REG} report NOTES-1.md --from ${q.rel()}`, `${REG} verdict T-1 ${q.rel()}`, `${REG} show T-1 # report ${name}`]) assert.deepEqual(hook(q, { ...bash, cwd: q.root, tool_input: { command }, duration_ms: 30 }), [], command);
+  assert.equal(reg(q.root, ['verdict', 'T-1', q.rel()], { night: true }).tag, '3 unproven');
+});
 test('verify-plan names the reports folder for the run\'s writing agent when the registry folder is not .claude', () => {
   const tpl = path.join(KIT, 'plugin', 'templates', 'claude'), plan = (registryDir) => {
     const p = project(['⬜ OPEN'], { git: false, config: { registryDir } });

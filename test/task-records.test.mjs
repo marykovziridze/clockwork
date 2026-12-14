@@ -253,7 +253,7 @@ test('by day, a task whose worktree was removed after its branch was merged can 
   assert.equal(r.code, 0, r.out);
   const att = p.rec('T-1').attempts[0];
   assert.deepEqual([att.sha, att.handedInBy.from, att.handedInBy.reason, att.end], [main, fs.realpathSync(p.root), 'merged by hand, the worktree is gone', null]);
-  assert.match(p.row('T-1'), /\| 🔧 BUILT · merged by hand, the worktree is gone \|$/);
+  assert.match(p.row('T-1'), /\| 🔧 BUILT · merged by hand, the worktree is gone · checks: none set up \|$/);
   // start again: the main checkout holds the old commits, and that is fine by day because the default branch holds them
   const s2 = reg(p.root, ['start', 'T-2', '--reason', 'go on in the main checkout']);
   assert.equal(s2.code, 0, s2.out); assert.deepEqual([p.rec('T-2').attempts[1].takeover, p.rec('T-2').attempts[0].left.own], [true, []]);
@@ -371,7 +371,7 @@ test('overnight a start leaves a journal line with its reason word; the morning 
   const { nightReport } = await import(pathToFileURL(TOOL).href);
   const r = nightReport(p.root), line = (id) => [...r.open, ...r.built, ...r.parked].find((x) => x.id === id).line;
   assert.match(line('T-1'), /^planned · touched tonight, last accepted: start · attempt 1 replaced tonight \(quiet 31 min\), branch t1-a left for you · retry used up \(1 of 1\) · parked by the tool: builders stopped · ⚠ 1 refused \(last: start exit 3 T-1 is parked: Two builders stopped halfway .*…\) — Two builders stopped halfway \(branches t1-a, t1-b are left for you\)\. Reopen, or split the task\?$/);
-  assert.equal(line('T-2'), `planned · touched tonight, last accepted: status "🔧 BUILT" · attempt 1 replaced tonight (quiet 33 min), branch t1-a left for you · retry used up (1 of 1) · attempt 2: handed in ${head.slice(0, 7)}`);
+  assert.equal(line('T-2'), `planned · touched tonight, last accepted: status "🔧 BUILT" · attempt 1 replaced tonight (quiet 33 min), branch t1-a left for you · retry used up (1 of 1) · attempt 2: handed in ${head.slice(0, 7)}, checks: none set up`);
   assert.match(line('T-3'), /^planned · touched tonight, nothing accepted · started by day, not touched · ⚠ 1 refused \(last: start exit 3 T-3 was started by day, not yours to continue/);
   assert.equal(line('T-4'), 'planned · touched tonight, last accepted: append "a note" · its record could not be read');
   assert.equal(line('T-5'), 'planned · touched tonight, last accepted: start · attempt 1: no hand-in');

@@ -25,15 +25,27 @@
 //                                              like, so no script can be piped in unseen.
 // A limit, not a wall: a command can still find the real home another way (os.userInfo().homedir, an absolute path),
 // and npm's real cache stays in use so that installs do not download everything again.
+//   node isolate.mjs check                     the project's own checks, as the hand-in asks for them: runs commands.build,
+//                                              lint and test of .claude/clockwork.json (never the deploy commands) in
+//                                              the checkout it is called from, each as `run` does (guard, throwaway
+//                                              home, and only a short list of the caller's environment variables plus
+//                                              checks.env) and for at most checks.timeoutMinutes (default 15). On screen:
+//                                              one line per command; for a failure its last lines and a line "ERROR
+//                                              <name>: <why> · full output: <log>". Each command's whole output goes
+//                                              to a log, and what happened (the commit, whether anything was
+//                                              uncommitted, exit codes, seconds) to <main checkout>/.claude/.state/
+//                                              tasks/checks/<commit>.json, which registry.mjs status … "🔧 BUILT"
+//                                              reads. Files there older than 7 days are deleted.
 //   node isolate.mjs clean [<path>]            removes that checkout (git worktree remove --force, then the folder);
 //                                              without a path, only its own folders older than 24 hours.
 // Output: its own last stdout line is "OK …" or "ERR …" (as registry.mjs); `run` adds nothing to the command's output
-// unless it refused or could not start it. Exit: 0 done, 1 wrong use, a failed step or a guard refusal by day, 2 not
+// unless it refused or could not start it. Exit: 0 done, 1 wrong use, a failed step or check, or a guard refusal by day, 2 not
 // enough free disk space, 3 a guard refusal overnight (OVERNIGHT=1: only the user can unblock it).
 // Test hook: CLOCKWORK_FAKE_FREE_BYTES replaces the measured free space.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -198,6 +210,10 @@ function guardRefusal(cmd, inDir, night) {
   if (stream) return `"${stream}" names an input or output stream as a file, through which a script could reach the command unseen`;
   if (process.platform === 'win32' && windowsUnsafe(cmd) !== undefined) return `"${windowsUnsafe(cmd)}" holds a character cmd.exe reads as its own (& | < > ^ % " or a line break). Put the command in a script file`;
   if (readsStdin(cmd)) return `${progOf(cmd[0])} without -c or a script file reads its commands from standard input, which the guard cannot see. Use ${progOf(cmd[0])} -c '<commands>'`;
+  return guardSays(`${inDir ? `cd ${shellWord(inDir)} && ` : ''}${cmd.map(shellWord).join(' ')}`, night);
+}
+// `command`: a whole shell line, as the Bash tool would be given it.
+function guardSays(command, night) {
   if (!/[\\/]\.claude[\\/]tools[\\/]isolate\.mjs$/i.test(SELF)) return `this tool is not in a project's .claude/tools folder (${SELF}), so it has no guard to ask`;
   const hook = path.join(ROOT, '.claude', 'hooks', 'guard-bash.mjs');
   if (!fs.existsSync(hook)) return `${hook} not found, so the command cannot be checked`;
@@ -205,7 +221,6 @@ function guardRefusal(cmd, inDir, night) {
   const env = { ...process.env, CLAUDE_PROJECT_DIR: ROOT };
   delete env.CLOCKWORK_ROOT;
   if (night) env.OVERNIGHT = '1';
-  const command = `${inDir ? `cd ${shellWord(inDir)} && ` : ''}${cmd.map(shellWord).join(' ')}`;
   const input = { session_id: 'clockwork-isolate', cwd: process.cwd(), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
   const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(input), cwd: process.cwd(), env, encoding: 'utf8', timeout: 30000 });
   let out = null;
@@ -220,6 +235,14 @@ function guardRefusal(cmd, inDir, night) {
   return null;
 }
 
+// A fresh home for one command, with the folders its environment names; drop() deletes it.
+function tempHome(base = process.env) {
+  const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX)), env = isolatedEnv(home, base);
+  for (const d of [env.CLAUDE_CONFIG_DIR, env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.APPDATA, env.LOCALAPPDATA]) if (d) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+  return { env, dir: home, drop: () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } } };
+}
+
 function run(args) {
   let cwd = process.cwd();
   if (args[0] === '--in') {
@@ -232,14 +255,11 @@ function run(args) {
   const night = nightOn();
   const refused = guardRefusal(args.slice(1), inDir, night);
   if (refused) throw new Refusal(`guard: ${refused}`, night ? 3 : 1);
-  const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX));
-  const drop = () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } };
   return new Promise((done) => {
-    let child;
+    let child, drop = () => {};
     try {
-      const env = isolatedEnv(home);
-      for (const d of [env.CLAUDE_CONFIG_DIR, env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.APPDATA, env.LOCALAPPDATA]) if (d) fs.mkdirSync(d, { recursive: true });
-      fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+      const home = tempHome(), env = home.env;
+      drop = home.drop;
       // Windows: npm, pnpm and the like are .cmd files, which only a shell starts.
       child = spawn(args[1], args.slice(2), { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' });
     } catch (e) { drop(); console.log(`ERR could not start ${args[1]}: ${e.message}`); done(1); return; }
@@ -250,13 +270,179 @@ function run(args) {
   });
 }
 
+// ---------- check: the project's own build, lint and test, run and recorded by the tool ----------
+// Why: a builder that types "build ok · test ok" is believed by nobody; the tool that ran them can say it. One record
+// per commit (<main checkout>/.claude/.state/tasks/checks/<commit>.json, written only here; overnight the guards refuse
+// any other write under .claude/.state/tasks/):
+//   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], left: [{ s: status line, h: content hash }], env,
+//     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, prog: [{ name, path, odd }], log }] }
+// A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. A later feature's run at `start`
+// writes the same record for the commit an attempt starts from: what was red before the work began.
+const CHECKS = ['build', 'lint', 'test']; // never commands.previewDeploy or commands.productionDeploy
+const DEFAULT_CHECK_MINUTES = 15, KEEP_CHECKS_MS = 7 * STALE_MS;
+// Where the checks run, and where the commands and the record are. The checkout is the one the caller stands in when
+// it belongs to this tool's repository (a builder's worktree, also when the tool was started by its path in the main
+// checkout), else the tool's own. Commands and record: the main checkout's, as registry.mjs reads them.
+function checkPlaces() {
+  const ask = (dir) => { const r = git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], dir); return r.status === 0 ? r.stdout.trim().split('\n').map((p) => fs.realpathSync(p)) : null; };
+  const own = ask(ROOT), here = ask(process.cwd());
+  if (!own) return { top: null, run: ROOT, main: ROOT, trees: [ROOT] };
+  const rel = path.relative(own[0], ROOT), top = here && here[1] === own[1] ? here[0] : own[0];
+  const list = git(['worktree', 'list', '--porcelain'], ROOT).stdout || '', main = /^worktree (.+)$/m.exec(list)?.[1];
+  return { top, run: path.join(top, rel), main: main ? path.join(fs.realpathSync(main), rel) : ROOT, trees: [...list.matchAll(/^worktree (.+)$/gm)].map((m) => m[1]) };
+}
+// The environment of a check: a short list of the caller's variables (never the whole environment: SKIP_E2E=1 or
+// CI=1 typed in front of the command must not turn a check green), the throwaway home, then checks.env of
+// clockwork.json: what the project sets on purpose, named in the record and the row. A value may start with ~ for the
+// real home (a tool kept there: ~/.npmrc, Playwright's browsers, rustup, gradle); the checks can then write there.
+// PATH is passed on as it is: the guard asks about (overnight: refuses) a variable set in front of this command.
+const ENV_PASS = /^(PATH|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|TEMP|TMP|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|SystemRoot|SYSTEMROOT|SystemDrive|windir|ComSpec|COMSPEC|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|npm_config_cache|NPM_CONFIG_CACHE)$/;
+function checkEnv(cfg) {
+  const given = cfg.checks?.env && typeof cfg.checks.env === 'object' && !Array.isArray(cfg.checks.env) ? cfg.checks.env : {}, extra = {};
+  for (const [k, v] of Object.entries(given)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string') throw new Refusal(`checks.env in .claude/clockwork.json: "${k}" must be a variable name with a text value`);
+    extra[k] = v === '~' || /^~[\\/]/.test(v) ? path.join(os.homedir(), v.slice(2)) : v;
+  }
+  return { base: Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_PASS.test(k))), extra };
+}
+// The programs a command line starts (its first word, and the first after && || ; |), found with the PATH the check
+// really uses, by their real path: a PATH bent earlier on the line or in the session shows here, at the point of
+// execution. A word with a slash is the project's own script and is not looked up; npm scripts' node_modules/.bin
+// is npm's business. Odd, and named everywhere: a temp folder, the project or one of its worktrees, or another place
+// than the one the launch check found (a run in the main checkout, as overnight.sh makes one, keeps programs.json).
+function programsOf(cmd, env, cwd) {
+  const names = cmd.split(/&&|\|\||[;|\n]/).map((part) => part.trim().split(/\s+/).find((w) => !/^[A-Za-z_]\w*=/.test(w)) || '').filter((w) => /^[\w.+-]+$/.test(w));
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const find = (name) => { for (const d of String(env.PATH || '').split(path.delimiter)) for (const x of exts) { try { const f = path.resolve(cwd, d || '.', name + x); if (fs.statSync(f).isFile()) return fs.realpathSync(f); } catch { /* not here */ } } return ''; };
+  return [...new Set(names)].map((name) => ({ name, path: find(name) })).filter((x) => x.path);
+}
+export function oddPlace(file, roots, ref) {
+  const inside = (root) => file.startsWith(root + path.sep);
+  if (ref === file) return '';
+  return [tmpRoot(), '/tmp', '/private/tmp', '/var/tmp'].some(inside) ? 'a temp folder' : roots.some(inside) ? 'inside the project' : ref ? `not where the launch check found it: ${ref}` : '';
+}
+// What a status line's file holds now: forgiven as "left by the checks" only while this stays what they left.
+const hashOf = (top, line) => { try { const f = path.join(top, line.slice(3).split(' -> ').pop().replace(/^"|"$/g, '')); return fs.statSync(f).isDirectory() ? 'dir' : crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 16); } catch { return 'gone'; } };
+// When a process started, as ps prints it: with the pid, enough to know a process again. null: not known (Windows).
+const startOf = (pid) => { if (process.platform === 'win32') return null; const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }); return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null; };
+const killGroup = (pid) => { try { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F']); else process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } };
+// What a check that was killed outright (SIGKILL, a crash) left in this worktree: its marker names the command's
+// process group and temp home. Only a group whose leader is still the process the marker names (pid and start time)
+// is stopped. Not covered: Windows (no start time), and a child that left its group.
+function sweepKilled(dir, top) {
+  for (const f of fs.readdirSync(dir).filter((n) => /^\.running-\d+\.json$/.test(n))) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (m.worktree !== top) continue;
+      try { process.kill(m.pid, 0); continue; } catch (e) { if (e.code === 'EPERM') continue; } // that check still runs
+      if (m.childStart && startOf(m.child) === m.childStart) killGroup(m.child);
+      if (ownFolder(m.home, [HOME_PREFIX])) fs.rmSync(m.home, { recursive: true, force: true });
+      fs.rmSync(path.join(dir, f), { force: true });
+      console.log(`NOTE cleaned up after a check that was killed here (${m.name}): what it had started, and its temp home`);
+    } catch { /* a marker being written or removed */ }
+  }
+}
+// One command through a shell, its whole output in `log`, stopped with everything it started after `ms`.
+// `on.stop` is set while it runs (the one signal handler of `check` calls it); `on.mark`: the marker for sweepKilled.
+function runLogged(cmd, cwd, log, ms, env, on) {
+  const home = tempHome(env.base), fd = fs.openSync(log, 'w');
+  Object.assign(home.env, env.extra);
+  return new Promise((done) => {
+    let child = null, timer = null, timedOut = false, over = false;
+    const end = (exit, why = '') => { if (over) return; over = true; on.stop = null; clearTimeout(timer); fs.closeSync(fd); home.drop(); fs.rmSync(on.mark, { force: true }); done({ exit, why, timedOut }); };
+    try { child = spawn(cmd, { cwd, env: home.env, shell: true, stdio: ['ignore', fd, fd], detached: process.platform !== 'win32' }); } catch (e) { end(127, `could not start: ${e.message}`); return; }
+    on.stop = () => killGroup(child.pid);
+    try { fs.writeFileSync(on.mark, JSON.stringify({ pid: process.pid, child: child.pid, childStart: startOf(child.pid), home: home.dir, worktree: on.worktree, name: on.name })); } catch { /* no marker: nothing to sweep */ }
+    timer = setTimeout(() => { timedOut = true; killGroup(child.pid); }, ms);
+    child.on('error', (e) => end(127, `could not start: ${e.message}`));
+    child.on('close', (code, signal) => end(timedOut ? 124 : signal ? 1 : code ?? 1));
+  });
+}
+// A log over 2 MB keeps its first 256 KB and its last 1 MB.
+function capLog(log) {
+  try {
+    const size = fs.statSync(log).size, HEAD = 256 * 1024, TAIL = 1024 * 1024;
+    if (size <= 2 * TAIL) return;
+    const fd = fs.openSync(log, 'r'), head = Buffer.alloc(HEAD), tail = Buffer.alloc(TAIL);
+    fs.readSync(fd, head, 0, HEAD, 0); fs.readSync(fd, tail, 0, TAIL, size - TAIL); fs.closeSync(fd);
+    fs.writeFileSync(log, Buffer.concat([head, Buffer.from(`\n… ${size - HEAD - TAIL} bytes cut here by isolate.mjs check …\n`), tail]));
+  } catch { /* the log stays as it is */ }
+}
+const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, 4000)); fs.readSync(fd, buf, 0, buf.length, size - buf.length); fs.closeSync(fd); return buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `  ${l.slice(0, 200)}`); } catch { return []; } };
+// A failure that looks like a tool or a login the throwaway home does not have.
+const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
+
+async function check(args) {
+  if (args.length) throw new Refusal('usage: isolate.mjs check   (no arguments: it runs commands.build, lint and test of .claude/clockwork.json)');
+  const at = checkPlaces();
+  let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(at.main, '.claude', 'clockwork.json'), 'utf8')) || {}; } catch { /* no commands */ }
+  const todo = CHECKS.map((name) => [name, typeof cfg.commands?.[name] === 'string' ? cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
+  if (!todo.length) { console.log('OK checks: none set up (commands.build, lint and test in .claude/clockwork.json are empty)'); return 0; }
+  const mins = typeof cfg.checks?.timeoutMinutes === 'number' && cfg.checks.timeoutMinutes > 0 && cfg.checks.timeoutMinutes <= 720 ? cfg.checks.timeoutMinutes : DEFAULT_CHECK_MINUTES;
+  const env = checkEnv(cfg), envNames = Object.keys(env.extra);
+  const head = at.top ? git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() || null : null;
+  const status = () => (head ? git(['status', '--porcelain'], at.top).stdout.split('\n').filter(Boolean) : []);
+  const dir = path.join(at.main, '.claude', '.state', 'tasks', 'checks'), night = nightOn(), runs = [], file = path.join(dir, `${head}.json`);
+  try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch (e) { throw new Refusal(`cannot write ${dir} (${e.code}): the checks' record and logs go to the main checkout. With Claude Code's sandbox on, add that folder to sandbox.filesystem.allowWrite in .claude/settings.local.json, or run this from a session that may write there`); }
+  for (const f of fs.readdirSync(dir)) { try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > KEEP_CHECKS_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* another run removed it */ } }
+  sweepKilled(dir, at.top);
+  // Uncommitted changes make a run count for no hand-in. What the checks themselves left in this worktree (a coverage
+  // folder, a touched lockfile; `left` of its latest record, on this commit or an earlier one) does not, while the
+  // file still holds what they left: it is named instead.
+  const records = fs.readdirSync(dir).filter((f) => /^[0-9a-f]{40,}\.json$/.test(f)).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } });
+  const latest = records.filter((r) => r && r.worktree === at.top && Array.isArray(r.left)).sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1);
+  const known = (latest?.left || []).filter((x) => x && hashOf(at.top, String(x.s)) === x.h).map((x) => x.s);
+  const dirty = status().filter((l) => !known.includes(l));
+  const refFile = path.join(dir, 'programs.json'), roots = at.trees.map((t) => { try { return fs.realpathSync(t); } catch { return t; } });
+  let ref = {}; try { ref = JSON.parse(fs.readFileSync(refFile, 'utf8')) || {}; } catch { /* no launch check yet */ }
+  process.stdout.on('error', () => {}); // `check | head`: the reader left; the checks and the record go on
+  const on = { stop: null, mark: path.join(dir, `.running-${process.pid}.json`), worktree: at.top, name: '' };
+  let exit = 0, stopped = '';
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopped ||= sig; on.stop?.(); }); // one handler: it stops the command running now
+  for (const [name, cmd] of todo) {
+    if (stopped) break;
+    const log = path.join(dir, `${(head || 'no-commit').slice(0, 12)}-${name}.log`), t0 = Date.now();
+    const refused = STREAM_FILE.test(cmd) ? 'it names an input or output stream as a file' : guardSays(`cd ${shellWord(at.run)} && ${cmd}`, night);
+    if (refused) fs.writeFileSync(log, `the guard refused it: ${refused}\n`);
+    on.name = name;
+    const prog = refused ? [] : programsOf(cmd, { ...env.base, ...env.extra }, at.run).map((x) => { const odd = oddPlace(x.path, roots, ref[x.name] || ''); return odd ? { ...x, odd } : x; });
+    for (const x of prog.filter((y) => y.odd)) console.log(`NOTE ${name}: ${x.name} ran from ${x.path} (${x.odd})`);
+    const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000, env, on);
+    const secs = Math.round((Date.now() - t0) / 1000);
+    capLog(log);
+    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), prog, log });
+    if (stopped) break;
+    if (r.exit === 0) { console.log(`${name} ok · ${secs} s`); continue; }
+    exit = Math.max(exit, refused && night ? 3 : 1);
+    console.log(refused ? `${name} REFUSED by the guard` : `${name} ${r.timedOut ? 'DID NOT END' : `FAILED (exit ${r.exit})`} · ${secs} s`);
+    const tail = refused ? [] : tailOf(log);
+    for (const l of tail) console.log(l);
+    console.log(`ERROR ${name}: ${r.timedOut ? `no end after ${mins} min (checks.timeoutMinutes in .claude/clockwork.json), stopped. A command that never ends (a dev server, a watcher) is not a check` : r.why || `exit ${r.exit}`} · full output: ${log}`);
+    if (!refused && !r.timedOut && (r.exit === 127 || HOME_HINT.test(tail.join('\n')))) console.log('HINT the checks run with a throwaway home and a short list of environment variables. A tool or login kept in the real home (~/.npmrc, Playwright\'s browsers, rustup, gradle) is named in checks.env of .claude/clockwork.json, such as "checks": { "env": { "PLAYWRIGHT_BROWSERS_PATH": "~/Library/Caches/ms-playwright" } } (a value may start with ~)');
+  }
+  const left = status().filter((l) => !dirty.includes(l)).slice(0, 50).map((l) => ({ s: l, h: hashOf(at.top, l) })), odd = [...new Set(runs.flatMap((x) => x.prog.filter((y) => y.odd).map((y) => `, ${y.name} ran from ${y.path}`)))].join('');
+  if (head && at.top === roots[0] && !odd) { try { fs.writeFileSync(refFile, JSON.stringify({ ...ref, ...Object.fromEntries(runs.flatMap((x) => x.prog.map((y) => [y.name, y.path]))) })); } catch { /* no reference */ } }
+  if (head) {
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
+    fs.renameSync(tmp, file);
+  }
+  if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).map((x) => x.s).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
+  const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');
+  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''}${odd})`;
+  if (stopped) { console.log(`ERR checks: stopped by ${stopped} during ${on.name}${words ? `: ${words}` : ''}${where}. What it had started was stopped with it, and the record says so`); return 1; }
+  console.log(exit ? `ERR checks: ${words}${where}` : `OK checks: ${words}${where}${!head ? '' : dirty.length ? ` · counts for no hand-in (${dirty.slice(0, 3).join(', ')}): commit by path, then run it again` : ' · hand in from here: node .claude/tools/registry.mjs status <ID> "🔧 BUILT"'}`);
+  return exit;
+}
+
 async function main(argv) {
   const [verb, ...rest] = argv;
   try {
     if (verb === 'run') return await run(rest);
+    if (verb === 'check') return await check(rest);
     if (verb === 'checkout') { console.log(`OK ${checkout(rest)}`); return 0; }
     if (verb === 'clean') { console.log(`OK ${clean(rest)}`); return 0; }
-    throw new Refusal('usage: isolate.mjs checkout <sha> | run [--in <dir>] -- <command…> | clean [<path>]');
+    throw new Refusal('usage: isolate.mjs checkout <sha> | run [--in <dir>] -- <command…> | check | clean [<path>]');
   } catch (e) {
     if (!(e instanceof Refusal)) throw e;
     console.log(`ERR ${e.message}`);
