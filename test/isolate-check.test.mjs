@@ -158,7 +158,7 @@ test('end to end: a hand-in is refused until the tool has run the checks on that
   assert.equal(check(pr, { cwd: wt }).code, 0);
   const ok = reg(pr, wt, ['status', 'T-1', '🔧 BUILT']);
   assert.equal(ok.code, 0, ok.out);
-  assert.match(reg(pr, pr.p, ['show', 'T-1']).out, new RegExp(`🔧 BUILT · checks: build ok, test ok \\(tool ran them on ${g('rev-parse', '--short=7', 'HEAD')}\\)`));
+  assert.match(reg(pr, pr.p, ['show', 'T-1']).out, new RegExp(`🔧 BUILT · opened \\S+ · checks: build ok, test ok \\(tool ran them on ${g('rev-parse', '--short=7', 'HEAD')}\\)`));
 });
 
 test('not a git project: the checks run and are shown; nothing is recorded, as the hand-in asks for nothing there', () => {
