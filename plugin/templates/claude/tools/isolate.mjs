@@ -276,10 +276,12 @@ function run(args) {
 // per commit (<main checkout>/.claude/.state/tasks/checks/<commit>.json, written only here; overnight the guards refuse
 // any other write under .claude/.state/tasks/):
 //   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], left: [{ s: status line, h: content hash }], env,
-//     disagree: [check names], at, runs: [{ name, cmd, exit, secs, timedOut, stopped, fails, total, missing, prog: [{ name, path, odd }], log }] }
-// A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in, and the record of the commit the
-// attempt started from, whoever ran it (the night's launch check, another builder, this one before its first
-// change): what was red before the work began. runs[].fails is what the two are compared by.
+//     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, fails, total, prog: [{ name, path, odd }], log }] }
+// A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. What was red before the work
+// began is a second file, base-<commit>.json: the same record, kept only for a run in the main checkout with nothing
+// uncommitted (the night's launch check), plus disagree: [check names] when the run before it there ended the other
+// way. A worktree's run never writes it: a worktree may lack what the main checkout has. runs[].fails and total are
+// what a hand-in's run and the base's are compared by.
 // commands.setup (npm ci) is run first, as one more command (guard, time limit, log, record), once per worktree: its
 // mark is <the worktree's git dir>/clockwork-setup, which goes when the worktree does. While it fails no check runs.
 const CHECKS = ['build', 'lint', 'test']; // never commands.previewDeploy or commands.productionDeploy
@@ -377,16 +379,14 @@ const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fsta
 // What a failed check's output says failed, read before the log is cut. fails: the lines a test runner marks (node:test,
 // TAP, jest, vitest, pytest, go, cargo), each as often as printed, without colours, TAP's counter, a time at the end
 // of the line, addresses and temp paths; none when there are over 100. total: the largest "N failed" it printed.
-// missing: it failed on a program or module that is not there, which says nothing about the code.
 const FAIL_LINE = /^\s*(?:not ok\b|[✖✗×●]|FAIL(?:ED)?\b|--- FAIL\b|ERROR [\w./-]+::)|\.\.\. FAILED\s*$/;
-const MISSING = /Cannot find (?:module|package)|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|No module named|command not found|is not recognized as/;
 function failsOf(log) {
   try {
     if (fs.statSync(log).size > 64 * 1024 * 1024) return {};
     const text = fs.readFileSync(log, 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
     const fails = text.split(/\r?\n/).filter((l) => FAIL_LINE.test(l)).map((l) => l.replace(/\s*\(?\d+(?:\.\d+)?\s*m?s\)?\s*$/, '').replace(/^(\s*not ok) \d+/, '$1').replace(/0x[0-9a-f]+/gi, '0x').replace(/(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/\S*/g, '<tmp>').replace(/\s+/g, ' ').trim().slice(0, 160)).sort();
     const totals = [...text.matchAll(/\b(\d+) (?:failed|failing|failures?)\b|\bfail(?:ed|ures?)?:? (\d+)\b/gi)].map((m) => Number(m[1] ?? m[2]));
-    return { fails: fails.length <= 100 ? fails : [], ...(totals.length ? { total: Math.max(...totals) } : {}), ...(MISSING.test(text) ? { missing: true } : {}) };
+    return { fails: fails.length <= 100 ? fails : [], ...(totals.length ? { total: Math.max(...totals) } : {}) };
   } catch { return {}; }
 }
 const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
@@ -431,7 +431,6 @@ async function check(args) {
     for (const x of prog.filter((y) => y.odd)) console.log(`NOTE ${name}: ${x.name} ran from ${x.path} (${x.odd})`);
     const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000, env, on);
     const secs = Math.round((Date.now() - t0) / 1000), said = r.exit && !refused ? failsOf(log) : {};
-    if (r.exit === 126 || r.exit === 127 || (r.exit && !refused && !r.timedOut && HOME_HINT.test(tailOf(log).join('\n')))) said.missing = true;
     capLog(log);
     runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), ...said, prog, log });
     if (stopped) break;
@@ -448,15 +447,16 @@ async function check(args) {
   const left = status().filter((l) => !dirty.includes(l)).slice(0, 50).map((l) => ({ s: l, h: hashOf(at.top, l) })), odd = [...new Set(runs.flatMap((x) => x.prog.filter((y) => y.odd).map((y) => `, ${y.name} ran from ${y.path}`)))].join('');
   if (head && at.top === roots[0] && !odd) { try { fs.writeFileSync(refFile, JSON.stringify({ ...ref, ...Object.fromEntries(runs.flatMap((x) => x.prog.map((y) => [y.name, y.path]))) })); } catch { /* no reference */ } }
   if (head) {
-    // Two runs of one commit that end differently (ok in the main checkout, failed in a worktree without its
-    // dependencies; a flaky test) say nothing certain about that commit: the check is marked for good, and no hand-in
-    // counts it as "already failing" (registry.mjs, baseRun).
-    let prev = null; try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* the first run on this commit */ }
-    const flips = runs.filter((x) => { const y = (Array.isArray(prev?.runs) ? prev.runs : []).find((z) => z.name === x.name && z.cmd === x.cmd); return y && !x.stopped && !y.stopped && (y.exit === 0) !== (x.exit === 0); });
-    for (const x of flips) console.log(`NOTE ${x.name}: an earlier run on this commit ended the other way (${x.exit === 0 ? 'failed there, ok here' : 'ok there, failed here'}). Runs that disagree are not counted as "already failing" for a task that starts from this commit`);
-    const disagree = [...new Set([...(Array.isArray(prev?.disagree) ? prev.disagree : []), ...flips.map((x) => x.name)])];
     const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(disagree.length ? { disagree } : {}), ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
+    // the main checkout's own run of a clean commit is also what "red before the work" is read from, till the next such run
+    if (at.top === roots[0] && !dirty.length && !stopped) {
+      const base = path.join(dir, `base-${head}.json`), was = (() => { try { return JSON.parse(fs.readFileSync(base, 'utf8')).runs; } catch { return []; } })();
+      const disagree = runs.filter((x) => was.some((y) => y.name === x.name && y.cmd === x.cmd && (y.exit === 0) !== (x.exit === 0))).map((x) => x.name);
+      for (const x of runs.filter((y) => disagree.includes(y.name))) console.log(`NOTE ${x.name}: the last run here on this commit ended the other way (${x.exit === 0 ? 'failed then, ok now' : 'ok then, failed now'}). Until two runs agree, it is not counted as "already failing" for any task`);
+      fs.writeFileSync(`${base}.tmp-${process.pid}`, JSON.stringify({ ...JSON.parse(fs.readFileSync(tmp, 'utf8')), ...(disagree.length ? { disagree } : {}) }) + '\n');
+      fs.renameSync(`${base}.tmp-${process.pid}`, base);
+    }
     fs.renameSync(tmp, file);
   }
   if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).map((x) => x.s).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);

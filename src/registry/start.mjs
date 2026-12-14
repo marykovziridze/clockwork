@@ -147,8 +147,8 @@ export function cmdStart(ctx, a) {
       writeTask(ctx, st);
       ctx.task = taskJson(ctx, st, cls);
       const base = baseWords(ctx, forkOf(ctx, att.base) || att.base); // read, never run: `start` holds the lock
-      ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${base[0]}`;
+      ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
+      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${base}`;
     }
     const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${dayClock(open.started)})${reused ? `; this folder is on branch ${here.branch} now, so that attempt's worktree is gone` : ''}`;
     let why;
@@ -180,8 +180,8 @@ export function cmdStart(ctx, a) {
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => `${s} · ${note}`));
     ctx.task = taskJson(ctx, st, cls);
     const base = baseWords(ctx, forkOf(ctx, att.base) || att.base);
-    ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${base[0]}`;
+    ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
+    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${base}`;
   });
 }
 // The task's takeovers for this night are used up and its builder stopped again: park it with a question for the user,
