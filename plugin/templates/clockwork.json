@@ -5,7 +5,7 @@
   "registryDir": ".claude",
   "siteDir": ".",
   "idPrefixes": { "T": "TASKS.md", "C": "CLIENT.md", "CD": "CLIENT.md", "A": "OPEN-ASKS.md", "Q": "APPROVAL-QUEUE.md" },
-  "commands": { "build": "", "lint": "", "test": "", "previewDeploy": "", "productionDeploy": "" },
+  "commands": { "setup": "", "build": "", "lint": "", "test": "", "previewDeploy": "", "productionDeploy": "" },
   "checks": { "timeoutMinutes": 15, "env": {} },
   "productionPatterns": [],
   "productionBranches": [],

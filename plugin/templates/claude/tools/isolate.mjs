@@ -35,7 +35,8 @@
 //                                              to a log, and what happened (the commit, whether anything was
 //                                              uncommitted, exit codes, seconds) to <main checkout>/.claude/.state/
 //                                              tasks/checks/<commit>.json, which registry.mjs status … "🔧 BUILT"
-//                                              reads. Files there older than 7 days are deleted.
+//                                              reads. Files there older than 7 days are deleted. commands.setup, when
+//                                              set (npm ci), runs first in the same way, once per worktree.
 //   node isolate.mjs clean [<path>]            removes that checkout (git worktree remove --force, then the folder);
 //                                              without a path, only its own folders older than 24 hours.
 // Output: its own last stdout line is "OK …" or "ERR …" (as registry.mjs); `run` adds nothing to the command's output
@@ -276,8 +277,11 @@ function run(args) {
 // any other write under .claude/.state/tasks/):
 //   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], left: [{ s: status line, h: content hash }], env,
 //     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, prog: [{ name, path, odd }], log }] }
-// A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. A later feature's run at `start`
-// writes the same record for the commit an attempt starts from: what was red before the work began.
+// A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in, and the record of the commit the
+// attempt started from, whoever ran it (the night's launch check, another builder, this one before its first
+// change): what was red before the work began. runs[].fails is what the two are compared by.
+// commands.setup (npm ci) is run first, as one more command (guard, time limit, log, record), once per worktree: its
+// mark is <the worktree's git dir>/clockwork-setup, which goes when the worktree does. While it fails no check runs.
 const CHECKS = ['build', 'lint', 'test']; // never commands.previewDeploy or commands.productionDeploy
 const DEFAULT_CHECK_MINUTES = 15, KEEP_CHECKS_MS = 7 * STALE_MS;
 // Where the checks run, and where the commands and the record are. The checkout is the one the caller stands in when
@@ -370,6 +374,16 @@ function capLog(log) {
 }
 const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, 4000)); fs.readSync(fd, buf, 0, buf.length, size - buf.length); fs.closeSync(fd); return buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `  ${l.slice(0, 200)}`); } catch { return []; } };
 // A failure that looks like a tool or a login the throwaway home does not have.
+// The lines of a failed check's output that name what failed, as test runners print them (node:test, TAP, jest, vitest,
+// pytest, go, cargo), without colours, times and TAP's counter. None, or over 100: the output does not say.
+const FAIL_LINE = /^\s*(?:not ok\b|[✖✗×●]|FAIL(?:ED)?\b|--- FAIL\b)|\.\.\. FAILED\s*$/;
+function failsOf(log) {
+  try {
+    const lines = fs.readFileSync(log, 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter((l) => FAIL_LINE.test(l));
+    const names = new Set(lines.map((l) => l.replace(/\(?\b\d+(?:\.\d+)?\s*m?s\b\)?/g, '').replace(/^(\s*not ok) \d+/, '$1').replace(/\s+/g, ' ').trim().slice(0, 160)));
+    return names.size <= 100 ? [...names].sort() : [];
+  } catch { return []; }
+}
 const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
 
 async function check(args) {
@@ -378,6 +392,9 @@ async function check(args) {
   let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(at.main, '.claude', 'clockwork.json'), 'utf8')) || {}; } catch { /* no commands */ }
   const todo = CHECKS.map((name) => [name, typeof cfg.commands?.[name] === 'string' ? cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
   if (!todo.length) { console.log('OK checks: none set up (commands.build, lint and test in .claude/clockwork.json are empty)'); return 0; }
+  const setup = typeof cfg.commands?.setup === 'string' ? cfg.commands.setup.trim() : '', gitDir = at.top ? git(['rev-parse', '--absolute-git-dir'], at.top).stdout.trim() : '';
+  const setupMark = gitDir && path.join(gitDir, 'clockwork-setup'), setupDone = () => { try { return fs.readFileSync(setupMark, 'utf8') === setup; } catch { return false; } };
+  if (setup && !setupDone()) todo.unshift(['setup', setup]);
   const mins = typeof cfg.checks?.timeoutMinutes === 'number' && cfg.checks.timeoutMinutes > 0 && cfg.checks.timeoutMinutes <= 720 ? cfg.checks.timeoutMinutes : DEFAULT_CHECK_MINUTES;
   const env = checkEnv(cfg), envNames = Object.keys(env.extra);
   const head = at.top ? git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() || null : null;
@@ -410,8 +427,9 @@ async function check(args) {
     const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000, env, on);
     const secs = Math.round((Date.now() - t0) / 1000);
     capLog(log);
-    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), prog, log });
+    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), ...(r.exit && !refused ? { fails: failsOf(log) } : {}), prog, log });
     if (stopped) break;
+    if (r.exit === 0 && name === 'setup' && setupMark) { try { fs.writeFileSync(setupMark, setup); } catch { /* it runs again next time */ } }
     if (r.exit === 0) { console.log(`${name} ok · ${secs} s`); continue; }
     exit = Math.max(exit, refused && night ? 3 : 1);
     console.log(refused ? `${name} REFUSED by the guard` : `${name} ${r.timedOut ? 'DID NOT END' : `FAILED (exit ${r.exit})`} · ${secs} s`);
@@ -419,6 +437,7 @@ async function check(args) {
     for (const l of tail) console.log(l);
     console.log(`ERROR ${name}: ${r.timedOut ? `no end after ${mins} min (checks.timeoutMinutes in .claude/clockwork.json), stopped. A command that never ends (a dev server, a watcher) is not a check` : r.why || `exit ${r.exit}`} · full output: ${log}`);
     if (!refused && !r.timedOut && (r.exit === 127 || HOME_HINT.test(tail.join('\n')))) console.log('HINT the checks run with a throwaway home and a short list of environment variables. A tool or login kept in the real home (~/.npmrc, Playwright\'s browsers, rustup, gradle) is named in checks.env of .claude/clockwork.json, such as "checks": { "env": { "PLAYWRIGHT_BROWSERS_PATH": "~/Library/Caches/ms-playwright" } } (a value may start with ~)');
+    if (name === 'setup') break; // no check on top of a setup that failed
   }
   const left = status().filter((l) => !dirty.includes(l)).slice(0, 50).map((l) => ({ s: l, h: hashOf(at.top, l) })), odd = [...new Set(runs.flatMap((x) => x.prog.filter((y) => y.odd).map((y) => `, ${y.name} ran from ${y.path}`)))].join('');
   if (head && at.top === roots[0] && !odd) { try { fs.writeFileSync(refFile, JSON.stringify({ ...ref, ...Object.fromEntries(runs.flatMap((x) => x.prog.map((y) => [y.name, y.path]))) })); } catch { /* no reference */ } }

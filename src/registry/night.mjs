@@ -224,6 +224,8 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
 //   …, checks: build ok, test failed (exit 1) (tool ran them on <sha7>)      with it, the project's checks as the tool ran them:
 //                                                                            for the hand-in, else on the commit not handed in
+//   checks: test failed (exit 1), was already failing before this task (base <sha7>) …   a task closed tonight whose
+//                                                                            hand-in was not green
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -240,6 +242,9 @@ function recordFacts(root, cfg, id, l) {
   const open = openAttempt(st);
   let proof = null; try { proof = open && tonight(open) && proofFacts({ root, cfg }, st); } catch { /* git did not answer: no fact */ }
   if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
+  // a task closed tonight on checks that were not green (red before the task, or the user's word) is never listed as plainly passed
+  let shut = null; try { shut = !open && st.pass?.night === l.stop && proofFacts({ root, cfg }, st); } catch { /* no fact */ }
+  if (shut?.[3] && !['green', 'none'].includes(shut[3].state)) out.facts.push(shut[1]);
   return out;
 }
 const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');

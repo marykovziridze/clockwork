@@ -40,7 +40,7 @@ const RESULT = {
   properties: {
     id: { type: 'string' }, branch: { type: 'string' }, sha: { type: 'string' },
     files_changed: { type: 'array', items: { type: 'string' } },
-    checks: { type: 'array', items: { type: 'object', properties: { command: { type: 'string' }, passed: { type: 'boolean' }, output_tail: { type: 'string' } }, required: ['command', 'passed', 'output_tail'] } },
+    checks: { type: 'array', items: { type: 'object', properties: { command: { type: 'string' }, passed: { type: 'boolean' }, red_before: { type: 'boolean' }, output_tail: { type: 'string' } }, required: ['command', 'passed', 'output_tail'] } },
     not_checked: { type: 'array', items: { type: 'string' } },
     blocked: { type: 'string' },
   },
@@ -69,8 +69,8 @@ const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.
 Write-list (the ONLY files you may create or edit): ${s.files.join(', ')}. A needed file outside it: stop and put the reason in "blocked".
 Checks, after your last commit, with one command: node .claude/tools/isolate.mjs check (the tool runs the build, lint and test of .claude/clockwork.json itself, each in a throwaway home folder, and records the result for your commit; if it goes to the background, wait for its last line, never end your turn while it runs).${s.check ? ` This slice's own check: node .claude/tools/isolate.mjs run -- ${s.check}` : ''} Report the last line of each.
-First make that branch (git switch -c), then, on it, from your worktree, before your first commit: node .claude/tools/registry.mjs start ${s.id} (the task is handed in from the branch it was started on). A registry.mjs command that exits 4 ("busy": another builder holds the lock) is not a refusal: wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and put its last line in "blocked".
-Commit by explicit path. Then set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. 🔧 BUILT refused for the checks (exit 1, checks-failed or checks-not-run): run the command on its NEXT line, fix, commit, run it again; if they cannot be made green, leave the row and put that ERR line in "blocked". Other slices run at the same time in other worktrees: never touch their files.
+First make that branch (git switch -c), then, on it, from your worktree, before your first commit: node .claude/tools/registry.mjs start ${s.id} (the task is handed in from the branch it was started on). If its NEXT names isolate.mjs check, run that now, before your first change: it records what is already red on your base. A registry.mjs command that exits 4 ("busy": another builder holds the lock) is not a refusal: wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and put its last line in "blocked".
+Commit by explicit path. Then set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. 🔧 BUILT refused for the checks (exit 1, checks-failed or checks-not-run): run the command on its NEXT line, fix, commit, run it again; still refused: leave the row and put that ERR line in "blocked". A check that was already red on your base is not yours to fix: set 🔧 BUILT anyway; when the tool takes it, it labels the row, never green, and you report that check with passed false and red_before true. Other slices run at the same time in other worktrees: never touch their files.
 Return your branch, the sha you committed, every file you changed (git diff --name-only ${A.base}..HEAD) and what you did not check.`,
   { label: `build-${s.id}`, phase: 'Build', agentType: 'builder', isolation: 'worktree', schema: RESULT })))
 
@@ -80,11 +80,12 @@ todo.forEach((s, i) => {
   const r = built[i]
   if (!r) { problems.push({ id: s.id, why: 'builder died or was stopped; nothing to merge' }); return }
   const outside = r.files_changed.filter((f) => !s.files.includes(f))
-  const failed = r.checks.filter((c) => !c.passed).map((c) => c.command)
+  // red_before: red on the slice's base and still red; the tool took the hand-in and labelled the row. Never counted as passed.
+  const failed = r.checks.filter((c) => !c.passed && !c.red_before).map((c) => c.command), old = r.checks.filter((c) => !c.passed && c.red_before).map((c) => c.command)
   if (r.blocked) problems.push({ id: s.id, why: `blocked: ${r.blocked}`, branch: r.branch, sha: r.sha })
   else if (outside.length) problems.push({ id: s.id, why: `changed files outside its write-list: ${outside.join(', ')}`, branch: r.branch, sha: r.sha })
   else if (failed.length || !r.checks.length) problems.push({ id: s.id, why: failed.length ? `checks failed: ${failed.join(', ')}` : 'no check ran', branch: r.branch, sha: r.sha })
-  else ok.push({ id: s.id, branch: r.branch, sha: r.sha, files: r.files_changed, not_checked: r.not_checked })
+  else ok.push({ id: s.id, branch: r.branch, sha: r.sha, files: r.files_changed, not_checked: r.not_checked, ...(old.length ? { not_green: old } : {}) })
 })
 for (const s of dropped) problems.push({ id: s.id, why: 'not built: the token budget ran out' })
 log(`build-slices: ${ok.length} ready to merge, ${problems.length} need attention`)
@@ -93,5 +94,5 @@ return {
   ready: ok,
   merge_order: ok.map((x) => `${x.branch}@${String(x.sha).slice(0, 7)}`),
   problems,
-  next: 'Merge the ready branches one at a time (fetch, rebase on the new tip, re-run checks, fast-forward), then run verify-change on the preview. Nothing here is verified.',
+  next: 'Merge the ready branches one at a time (fetch, rebase on the new tip, re-run checks, fast-forward), then run verify-change on the preview. Nothing here is verified. not_green: checks that were failing before the slice and still are; tell the verifier to judge whether the change made them worse.',
 }

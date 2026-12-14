@@ -8,7 +8,7 @@ import { classify, statusOf } from './parse.mjs';
 import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus } from './mint.mjs';
-import { checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, proofFacts, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
+import { baseWords, checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, proofFacts, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
 import { activityFile, nightWake, planText, wakeFile } from './night.mjs';
 
 // ---------- a builder that stops halfway ----------
@@ -146,8 +146,9 @@ export function cmdStart(ctx, a) {
       st.attempts.push(att); st.legacy = false;
       writeTask(ctx, st);
       ctx.task = taskJson(ctx, st, cls);
-      ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})`;
+      const base = baseWords(ctx, att.base); // read, never run: `start` holds the lock
+      ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
+      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${base[0]}`;
     }
     const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${dayClock(open.started)})${reused ? `; this folder is on branch ${here.branch} now, so that attempt's worktree is gone` : ''}`;
     let why;
@@ -178,8 +179,9 @@ export function cmdStart(ctx, a) {
     const note = cellText(`attempt ${att.n} started · attempt ${open.n}${open.branch ? ` (branch ${open.branch})` : ''} replaced: ${why}`);
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => `${s} · ${note}`));
     ctx.task = taskJson(ctx, st, cls);
-    ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user`;
+    const base = baseWords(ctx, att.base);
+    ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
+    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${base[0]}`;
   });
 }
 // The task's takeovers for this night are used up and its builder stopped again: park it with a question for the user,
@@ -189,7 +191,10 @@ function park(ctx, t, live, N, why) {
   // the builders that stopped this night: the one open now, and each one replaced by a takeover of this night (an
   // attempt started by day and taken over tonight is one of them, though its own start was not at night)
   const stopped = st.attempts.filter((x) => x === open || (x.end === 'superseded' && st.attempts.some((y) => y.n === x.n + 1 && y.takeover && y.night === N.night))), branches = stopped.map((x) => x.branch).filter(Boolean);
-  const question = cellText(`${stopped.length === 2 ? 'Two' : stopped.length} builder${stopped.length === 1 ? '' : 's'} stopped halfway (${branches.length ? `${branches.length === 1 ? 'branch' : 'branches'} ${branches.join(', ')} ${branches.length === 1 ? 'is' : 'are'} left for you` : 'no branch is left'}). Reopen, or split the task?`);
+  // the tool's own run on the commit the last builder stopped at says why, when it is red: the question names the checks
+  let run = null; try { run = proofFacts(ctx, st)?.[3]; } catch { /* git did not answer: the plain question */ }
+  const red = (run?.runs || []).filter((x) => !['ok', 'not-run'].includes(x.state)).map((x) => `${x.name} ${x.state === 'failed' ? `failed (exit ${x.exit})` : x.state === 'timeout' ? 'did not end' : 'stopped'}`);
+  const question = cellText(`${red.length ? `The checks stayed red (${red.join(', ')} on ${run.sha.slice(0, 7)}): ${stopped.length} builder${stopped.length === 1 ? '' : 's'} stopped without a hand-in` : `${stopped.length === 2 ? 'Two' : stopped.length} builder${stopped.length === 1 ? '' : 's'} stopped halfway`} (${branches.length ? `${branches.length === 1 ? 'branch' : 'branches'} ${branches.join(', ')} ${branches.length === 1 ? 'is' : 'are'} left for you` : 'no branch is left'}). Reopen, or split the task?`);
   Object.assign(open, { end: 'stopped', ended: nowIso(), left: leftOf(ctx, open, null, why) });
   st.needsUser = { why: 'builders-stopped', since: nowIso(), question };
   commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, `⏸ PARKED needs the user: ${question}`)));
