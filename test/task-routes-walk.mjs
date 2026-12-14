@@ -117,14 +117,15 @@ export async function walk(name, row, setup, musts, { share = true, depth = Infi
         if (after.open?.proof) assert.equal(after.open.proof.sha, after.sha, `${route}: the checks on record are for another commit than the one on record`);
         // 8. a healthy start: a check that is not ok is never on record or in the row as green. It is handed in without
         //    the user's word only when the run on the commit the attempt started from failed too, in the same lines
-        //    (or neither output names any); the record names that commit and the row says "already failing before"
+        //    (or neither output names any). That commit is where the work left the main branch, never the builder's own
+        //    (in this walk a builder has committed before it runs `start`); the record names it and the row says "already failing before"
         if (after.sha && after.sha !== before.sha) {
           const proof = after.open.proof, red = proof.runs.filter((x) => x.state !== 'ok'), row = p.row('T-1');
           if (red.length) assert.ok(proof.state !== 'green' && !/test ok/.test(row), `${route}: a failed check is on record or in the row as green (${row})`);
           if (red.length && !proof.waived) {
             assert.ok(p.baseRed && proof.state === 'red-before' && red.every((x) => ['same', 'cannot-tell'].includes(x.was)), `${route}: a failed check was handed in without the user's word, and the base's run does not hold the same failure`);
-            assert.deepEqual([proof.before?.sha, proof.before?.runs.find((x) => x.name === 'test')?.state], [after.open.base, 'failed'], `${route}: the record does not name the base's run`);
-            assert.ok(row.includes(`was already failing before this task (base ${after.open.base.slice(0, 7)})`) && row.includes('not green: the verifier judges whether this change made it worse'), `${route}: the row does not say it (${row})`);
+            assert.deepEqual([proof.before?.sha, proof.before?.runs.find((x) => x.name === 'test')?.state], [p.base, 'failed'], `${route}: the record does not name the base's run`);
+            assert.ok(row.includes(`was already failing before this task (base ${p.base.slice(0, 7)})`) && row.includes('not green: the verifier judges whether this change made it worse'), `${route}: the row does not say it (${row})`);
           }
           if (proof.state === 'red-before') assert.ok(red.length && !proof.dirty.length, `${route}: red-before with nothing red, or with uncommitted changes`);
         }

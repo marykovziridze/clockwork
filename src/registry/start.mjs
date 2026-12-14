@@ -8,7 +8,7 @@ import { classify, statusOf } from './parse.mjs';
 import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus } from './mint.mjs';
-import { baseWords, checkCounts, commitTask, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, proofFacts, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
+import { baseWords, checkCounts, commitTask, forkOf, gitTry, headIn, holds, isAncestor, isNightRun, isTaskId, mine, nightNow, nowIso, openAttempt, openTask, placeKey, prepTask, projectPlace, proofFacts, readTask, samePlace, stop, taskFile, whereOf, writeTask } from './attempts.mjs';
 import { activityFile, nightWake, planText, wakeFile } from './night.mjs';
 
 // ---------- a builder that stops halfway ----------
@@ -146,7 +146,7 @@ export function cmdStart(ctx, a) {
       st.attempts.push(att); st.legacy = false;
       writeTask(ctx, st);
       ctx.task = taskJson(ctx, st, cls);
-      const base = baseWords(ctx, att.base); // read, never run: `start` holds the lock
+      const base = baseWords(ctx, forkOf(ctx, att.base) || att.base); // read, never run: `start` holds the lock
       ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
       return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${base[0]}`;
     }
@@ -179,7 +179,7 @@ export function cmdStart(ctx, a) {
     const note = cellText(`attempt ${att.n} started · attempt ${open.n}${open.branch ? ` (branch ${open.branch})` : ''} replaced: ${why}`);
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => `${s} · ${note}`));
     ctx.task = taskJson(ctx, st, cls);
-    const base = baseWords(ctx, att.base);
+    const base = baseWords(ctx, forkOf(ctx, att.base) || att.base);
     ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
     return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${base[0]}`;
   });

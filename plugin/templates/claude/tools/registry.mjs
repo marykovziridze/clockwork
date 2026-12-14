@@ -1121,8 +1121,10 @@ function prepTask(ctx, key, file, to = '') {
 //   env: the variables checks.env of clockwork.json set for the run; left: what the checks themselves left
 //   uncommitted (not counted as dirty). Both are named in the row: what set a run apart is never silent.
 // A healthy start: what was red before the work began is not held against the task, and is never called green.
-//   7. The base is the commit the attempt started from (attempt.base), and what it was is the tool's run on exactly
-//      that commit: anyone's (the night's launch check, another builder, this builder before its first change), with
+//   7. The base is the commit where the work leaves the main branch (forkOf: the merge-base of the main checkout's
+//      HEAD and the commit handed in), never a commit of the work itself: not attempt.base, which is the builder's own
+//      commit when it committed before `start` or starts again after a rework. A hand-in of the main checkout's own
+//      HEAD has no base. What the base was is the tool's run on exactly that commit: anyone's (the night's launch check, another builder, this builder before its first change), with
 //      nothing uncommitted, no program from an odd place, and the command as it is configured now. `start` reads it
 //      and says what it found, or names the one command as NEXT; it never runs a check.
 //   8. A check that is not ok is 'red-before' (handed in without the user's word, by day and overnight) only when it
@@ -1143,6 +1145,7 @@ function runOn(ctx, sha) {
   let r = null; try { if (offloadState(file) === 'local') r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no run on this commit */ }
   return r && r.v === 1 && r.head === sha && Array.isArray(r.runs) ? r : null;
 }
+function forkOf(ctx, head) { const main = projectPlace(ctx)?.head, at = main && head ? gitTry(ctx.root, ['merge-base', main, head]) : null; return at && at !== head ? at : null; }
 // The base's run (point 7), as [name, its run or undefined] per configured check; null: no check, or no such run.
 function baseRun(ctx, base) {
   const want = wantOf(ctx), r = want.length && base ? runOn(ctx, base) : null;
@@ -1196,7 +1199,7 @@ function proofFacts(ctx, st) {
   if (!att) return null;
   const ran = (p) => p.runs.filter((x) => x.cmd).map((x) => `${x.name} = ${x.cmd}`).join(' · ');
   if (att.sha) return [true, att.proof ? proofWords(att.proof) : 'checks not on record (handed in before the tool ran them)', att.proof ? ran(att.proof) : '', att.proof];
-  const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree, att.base) : null;
+  const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree, forkOf(ctx, head)) : null;
   return p?.ranAt ? [false, proofWords(p), ran(p), p] : null;
 }
 
@@ -1281,7 +1284,7 @@ function holderRule(ctx, a, t, id, from, to) {
       const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], [change, printOf(fp)]);
       if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
       // Proof at hand-in (the list at proofOf): the tool's own run on exactly this commit, or by day the user's word.
-      const proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir, open.base);
+      const fork = forkOf(ctx, head), proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir, fork);
       const bent = proof.odd?.length > 0 && isNightRun();
       if (proof !== open.proof && (!['none', 'green', 'red-before'].includes(proof.state) || bent)) {
         if (!byReason) {
@@ -1289,7 +1292,7 @@ function holderRule(ctx, a, t, id, from, to) {
           const own = path.join(dir, path.relative(projectPlace(ctx).worktree, ctx.root), '.claude', 'tools', 'isolate.mjs'), old = exists(own) && !/verb === 'check'/.test(fs.readFileSync(own, 'utf8'));
           ctx.next = `node ${old ? `"${path.join(ctx.root, '.claude', 'tools', 'isolate.mjs')}"` : '.claude/tools/isolate.mjs'} check   (from ${whereOf(ctx, open).split(',')[0]}${old ? ': this worktree\'s own isolate.mjs is older and has no check;' : ','} with everything committed; when it is green: registry.mjs status ${id} "🔧 BUILT")`;
           const tail = isNightRun() ? 'Overnight no exception is made: if they cannot be made green, leave the row as it is and report this line' : 'By day --reason "<what the user said>" hands it in as it is, on record as handed in on the user\'s word';
-          stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof)}${proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : ''}. ${bent && proof.state === 'green' ? 'A program that ran from a temp folder, the project or another place than the launch check found it in is not counted as green overnight: run the checks with the PATH as it was' : proof.state === 'failed' ? `It is not handed in as built: fix it, commit, and run the checks again${proof.runs.some((x) => x.was === 'unknown') ? `. Whether it failed before this task is not on record (no run of the checks on the base ${open.base.slice(0, 7)}): node .claude/tools/isolate.mjs checkout ${open.base.slice(0, 7)} prints a checkout of it, and isolate.mjs check run from that folder records it` : ''}` : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
+          stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof)}${proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : ''}. ${bent && proof.state === 'green' ? 'A program that ran from a temp folder, the project or another place than the launch check found it in is not counted as green overnight: run the checks with the PATH as it was' : proof.state === 'failed' ? `It is not handed in as built: fix it, commit, and run the checks again${fork && proof.runs.some((x) => x.was === 'unknown') ? `. Whether it failed before this task is not on record (no run of the checks on the base ${fork.slice(0, 7)}): node .claude/tools/isolate.mjs checkout ${fork.slice(0, 7)} prints a checkout of it, and isolate.mjs check run from that folder records it` : ''}` : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
         }
         proof.waived = { reason, at: nowIso() };
       }
@@ -1551,7 +1554,7 @@ function cmdStart(ctx, a) {
       st.attempts.push(att); st.legacy = false;
       writeTask(ctx, st);
       ctx.task = taskJson(ctx, st, cls);
-      const base = baseWords(ctx, att.base); // read, never run: `start` holds the lock
+      const base = baseWords(ctx, forkOf(ctx, att.base) || att.base); // read, never run: `start` holds the lock
       ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
       return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${base[0]}`;
     }
@@ -1584,7 +1587,7 @@ function cmdStart(ctx, a) {
     const note = cellText(`attempt ${att.n} started · attempt ${open.n}${open.branch ? ` (branch ${open.branch})` : ''} replaced: ${why}`);
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => `${s} · ${note}`));
     ctx.task = taskJson(ctx, st, cls);
-    const base = baseWords(ctx, att.base);
+    const base = baseWords(ctx, forkOf(ctx, att.base) || att.base);
     ctx.next = `${base[1]}build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
     return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${base[0]}`;
   });

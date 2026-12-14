@@ -150,3 +150,21 @@ test('the morning report says it as the row does: a hand-in on an old failure is
   const out = reg(p.root, ['night']).out;
   assert.match(out, new RegExp(`T-1 .*attempt 1: handed in ${p.s7}, checks: build ok, test failed \\(exit 1\\), was already failing before this task \\(base ${p.b7}\\), the same failing lines \\(tool ran them on ${p.s7}\\) · not green: the verifier judges whether this change made it worse`), out);
 });
+
+test('the base is where the work left the main branch, never the builder\'s own commit: one that commits before start, or starts again after a rework, cannot make its own failure the old one; the main checkout\'s own HEAD has no base', () => {
+  const p = project(['⬜ OPEN'], { config: { commands: CMDS } });
+  p.w1 = p.wt('w1'); p.night();
+  craft(p, record('T-1', []));
+  const broke = p.commit(p.w1, 'one.txt', 'one\n'); ran(p, p.w1, broke, { build: 0, test: red(OLD) }); // red by its own commit, run and all
+  assert.equal(reg(p.w1, ['start', 'T-1']).j.next.startsWith(`node .claude/tools/isolate.mjs check   (now, before your first change: no run of the checks on the base ${p.base.slice(0, 7)} `), true);
+  assert.equal(p.rec('T-1').attempts[0].base, broke);
+  const sha = p.commit(p.w1, 'two.txt', 'two\n'); ran(p, p.w1, sha, { build: 0, test: red(OLD) });
+  for (const night of [false, true]) assert.equal(reg(p.w1, ['status', 'T-1', '🔧 BUILT'], { night }).tag, '1 checks-failed');
+  ran(p, fs.realpathSync(p.root), p.base, { build: 0, test: 0 });
+  assert.match(reg(p.w1, ['status', 'T-1', '🔧 BUILT']).j.error.message, new RegExp(`was ok on the base ${p.base.slice(0, 7)}`));
+  // built in the main checkout, by day: its HEAD is the main branch itself
+  const q = project(['⬜ OPEN'], { config: { commands: CMDS } });
+  ran(q, fs.realpathSync(q.root), q.base, { build: 0, test: red(OLD) });
+  assert.equal(reg(q.root, ['start', 'T-1']).code, 0);
+  assert.equal(reg(q.root, ['status', 'T-1', '🔧 BUILT']).tag, '1 checks-failed');
+});
