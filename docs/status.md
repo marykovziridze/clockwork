@@ -6,7 +6,13 @@
 
 CI (`.github/workflows/test.yml`) runs them on every push: macOS and Linux (Node 22; Linux also Node 24) must pass. Windows runs too but does not fail the build: on 2026-12-08, 101 of 1,344 Windows tests failed, some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
 
-What CI proves on 2026-12-11 (the last run on main, 2026-12-10): every offline test passes on real macOS and Linux machines; on Windows 114 of 1,459 failed. On macOS and Linux the guard gives its recorded answer to each of 3,118 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight). The whole-night harness (`test/night/`) runs scripted nights through the real launcher, hooks and `registry.mjs` and checks each morning report; only `claude` is a fake that follows a script, so it does not prove that a model follows the skills.
+What CI proves on 2026-12-14 (the last run on main, commit `b89b27a`): every offline test passes on real macOS and Linux machines; on Windows 213 of 1,668 failed. On macOS and Linux the guard gives its recorded answer to each of 3,305 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
+
+What the offline tests cover that is new since the last release, all without a model:
+- **Whole nights** (`test/night/`): scripted nights run through the real launcher, hooks, `registry.mjs` and git worktrees, and each morning report is checked. Only `claude` is a fake that follows a script, so this does not prove that a model follows the skills.
+- **The task records**: `start`, the hand-in, the takeover of a stopped builder, parking and `reopen`, and `verdict` reading a verifier's report, each walked over every route (`test/task-routes.test.mjs`, `test/task-verdict-routes*.test.mjs`).
+- **The outcome tasks** (`evals/`): every task's grader is fed known-good and known-bad end states, and the runner is run against a fake `claude`. The tasks themselves have never run on a real model: there is no result.
+- **Work a reused worktree name would lose** (`test/saved-work.test.mjs`): played with plain git, both ways git can overwrite a branch. How Claude Code itself overwrites it was not measured.
 
 ## Acceptance (2026-09-30, Clockwork 2.0; no saved record)
 
@@ -15,7 +21,9 @@ What CI proves on 2026-12-11 (the last run on main, 2026-12-10): every offline t
 **Run once:** one real night ran on a dogfood project on 2026-10-19. Two incidents: a test wrote to the real `~/.claude/settings.json`, and verifier clones filled the disk. Both are prevented by the isolate tool (9a): `.claude/tools/isolate.mjs` runs project tests with a throwaway home and checks a commit out as a worktree after a free-disk check.
 
 **Not run yet:**
-- a real night since the isolate tool, and a usage-limit reset during a night;
+- a real night on this version: none since 2026-10-19, so none with the isolate tool, the task records, `verdict`, the takeover or the morning report; and no usage-limit reset during a night;
+- the outcome tasks in `evals/` on a real model (`evals/run.mjs` bills real sessions; it has not been run);
+- `claude -w` with a name used a second time: whether the overwritten branch keeps its reflog is not known (see [how-it-works.md](how-it-works.md), "A worktree name used twice");
 - a real `claude -w` session writing tasks;
 - the verify, intake and onboarding workflows on a real model (their tests use mocks);
 - pulling mail or calendar items;

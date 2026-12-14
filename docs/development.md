@@ -39,6 +39,10 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **Exit 4 means nothing was written.** `mint` and `reopen` ask git before the lock (`prepTask`), as `status` and `start` do, so a slow git cannot stop them after the row or the record changed.
 - **A refused row write** inside `commitTask` puts the record back as it was; `pending` is left only by a real crash.
 
+## Saved work
+
+`src/registry/saved.mjs` holds `saveWork`: a copy under `refs/clockwork/saved/` of a `worktree-*` branch that has no folder (or is about to lose it) and holds commits not on the default branch, and the one or two lines that say so. `session-start.mjs`, `cleanup.mjs` and `guard-bash.mjs` (before a `git worktree remove` it does not refuse) call it through the built `registry.mjs`. It never throws, changes no guard answer, and never moves or deletes a copy. `test/saved-work.test.mjs` plays a reused name with plain git, both as a reset and as a delete, and names the case that stays uncovered.
+
 ## Checks: `verdict`
 
 `src/registry/verdict.mjs` holds the report reader and the command; the counting helpers (`checkCounts`, `blockedHit`) and the two rules that lean on them (a failed change is refused a second hand-in; VERIFIED by status needs a PASS on record) are in `attempts.mjs`. What must hold on every route is listed at the top of `verdict.mjs`, and the walk in `test/task-verdict-walk.mjs` checks it after every command. The walk is cut into four test files (`test/task-verdict-routes*.test.mjs`: the plain routes, after a reopen, after a takeover, and two other starts) so that none runs long; each takes under half a minute alone. `test/task-verdict.test.mjs` covers the cases one by one.
