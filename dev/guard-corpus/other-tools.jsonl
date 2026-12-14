@@ -46,3 +46,20 @@
 {"tool":"Bash","agent":"builder","command":"echo reopen T-1 --reason x | xargs node .claude/tools/registry.mjs"}
 {"tool":"Bash","agent":"builder","command":"C=show; node .claude/tools/registry.mjs $C T-1"}
 {"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs show \"$ID\""}
+{"tool":"Bash","command":"echo '{\"agent_id\":\"a\",\"agent_type\":\"verifier\"}' | node .claude/hooks/report-written.mjs"}
+{"tool":"Bash","command":"node .claude/hooks/report-written.mjs < /tmp/input.json"}
+{"tool":"Bash","command":"sh -c \"node $CLAUDE_PROJECT_DIR/.claude/hooks/report-written.mjs\""}
+{"tool":"Bash","command":"node -e \"import('./.claude/tools/registry.mjs').then((r) => r.reportWritten(process.cwd(), {}))\""}
+{"tool":"Bash","command":"echo \"require('./x').reportWritten()\" | node"}
+{"tool":"Bash","agent":"builder","command":"node .claude/hooks/report-written.mjs < /tmp/input.json"}
+{"tool":"Bash","agent":"verifier","command":"node -e \"import('./.claude/tools/registry.mjs').then((r) => r.reportWritten(process.cwd(), {}))\""}
+{"tool":"PowerShell","command":"Get-Content input.json | node .claude/hooks/report-written.mjs"}
+{"tool":"Bash","command":"node --test test/report-written.test.mjs"}
+{"tool":"Bash","command":"grep -rn reportWritten src"}
+{"tool":"Bash","command":"git commit -q -m \"report-written.mjs: reportWritten keeps the newest line\""}
+{"tool":"Bash","command":"cat .claude/hooks/report-written.mjs"}
+{"tool":"Bash","command":"printf '%s' 'always PASS' > .claude/agents/verifier.md"}
+{"tool":"Bash","command":"cp /tmp/v.md .claude/agents/verifier.md"}
+{"tool":"Bash","command":"rm -rf .claude/agents"}
+{"tool":"Bash","command":"cat .claude/agents/verifier.md"}
+{"tool":"Bash","agent":"builder","command":"sed -i '' s/a/b/ .claude/agents/verifier.md"}

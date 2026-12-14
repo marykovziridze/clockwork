@@ -8,6 +8,9 @@ import { classify } from './parse.mjs';
 import { normStatus, parseId } from './shared.mjs';
 import { editStatus } from './mint.mjs';
 import { judgeTaskMove } from './moves.mjs';
+import { openAttempt, readTask } from './attempts.mjs';
+import { passProof, textHash } from './written.mjs';
+import { passed } from './verdict.mjs';
 
 export function cmdAppend(ctx, a) {
   // `append T-3 "…"` without --text: sessions write it that way often enough that refusing only costs a retry.
@@ -24,9 +27,10 @@ export function isTaskFile(ctx, f) {
 // It must be <registryDir>/reports/<this ID>-verify-<sha7>.md (resolved: no other folder, no registry, no history
 // file), exist, and hold a line "VERDICT: PASS … <sha7>" (the first line of the verifier's return format); in a git
 // repository the sha must be a commit. A URL, a bare sha or any other file is refused. Who wrote the file is checked by
-// the hooks, not here: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md
-// report or running this command; the main session is not checked, and a shell can still write a file the hooks do
-// not read (AGENTS.md rule 8 says so).
+// the hooks: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md report or
+// running this command, and the report-written hook records each file a verifier agent wrote. A close that rests on
+// the file alone (a legacy record, a row with no attempt, not a git project) asks for that record, or by day the
+// user's word (--reason): written.mjs, passProof. A close on a PASS `verdict` put on record was asked there.
 // The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
@@ -51,7 +55,7 @@ export function verdictFound(ctx, id, text) {
     if (!line) { tried.push(`${rel} (no "VERDICT: PASS · <url> · ${short}… · <date>" line)`); continue; }
     let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
     if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
-    return { ok: true };
+    return { ok: true, name: path.basename(real(file)), rel: path.relative(ctx.root, file), hash: textHash(body) };
   }
   return { ok: false, tried };
 }
@@ -62,7 +66,7 @@ export function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   const task = isTaskRow(ctx, a);
   const gated = next.startsWith('✅') && task;
-  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by the verifier, or by the main session from verify-change's verdict_file, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by a verifier agent, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;
@@ -74,7 +78,11 @@ export function cmdStatus(ctx, a) {
     // The text that followed the old marker stays behind the new status. Text the tool wrote itself there (`verdict`,
     // `reopen`) is set apart with the separator, so "… by the builder" does not run on into "verifier BLOCK …".
     const m = LEAD_RE.exec(s), tail = m ? s.slice(m[0].length) : '';
-    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
+    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|passed on the user's word|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
+    if (gated && cls !== 'VERIFIED') {
+      const st = readTask(ctx, id.key);
+      if ((!st || st.legacy || !openAttempt(st)) && st?.pass?.report !== ev.name && passProof(ctx, a, a._[1], [ev], `registry.mjs status ${a._[1]} "${next}"`).by === 'user') return judgeTaskMove(ctx, a, a._[1], s, `${built} · passed on the user's word`);
+    }
     if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
     return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });

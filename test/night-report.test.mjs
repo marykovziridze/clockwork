@@ -11,6 +11,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifierWrote } from './verifier-wrote.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates', 'claude');
 const TOOL = path.join(KIT, 'tools', 'registry.mjs');
@@ -54,7 +55,7 @@ const journalOf = (root, start) => { try { return fs.readFileSync(state(root, 'n
 // journal lines written by hand, for a night that is over: `ago` seconds before now
 const backdate = (root, start, lines) => { fs.mkdirSync(state(root, 'night'), { recursive: true }); fs.writeFileSync(state(root, 'night', `${start}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n'); };
 const hook = (name, root, input, { night = true, cwd = root } = {}) => spawnSync(process.execPath, [HOOK(name)], { cwd, input: typeof input === 'string' ? input : JSON.stringify({ session_id: 's', cwd, ...input }), encoding: 'utf8', env: { ...ENV, CLAUDE_PROJECT_DIR: root, ...(night ? { OVERNIGHT: '1' } : {}) } });
-const verdictFile = (root, id, sha) => { fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', `${id}-verify-${sha}.md`), `VERDICT: PASS · checks · ${sha} · 2026-12-09\n`); return `.claude/reports/${id}-verify-${sha}.md`; };
+const verdictFile = (root, id, sha) => { fs.mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true }); fs.writeFileSync(path.join(root, '.claude', 'reports', `${id}-verify-${sha}.md`), `VERDICT: PASS · checks · ${sha} · 2026-12-09\n`); verifierWrote(root, `.claude/reports/${id}-verify-${sha}.md`); return `.claude/reports/${id}-verify-${sha}.md`; };
 
 // ---------------------------------------------------------------- the journal
 test('no launch on record: `night` says so, and an overnight command writes no journal', () => {

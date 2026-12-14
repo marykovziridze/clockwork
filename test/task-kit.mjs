@@ -71,4 +71,5 @@ export function silent(p, wt, min, ids = []) {
 export const attempt = (o) => ({ n: 1, started: iso(Date.now()), night: null, host: HOST, worktree: '', branch: 'b', commonDir: '', base: '', sha: null, patches: null, print: null, landed: [], takeover: false, end: null, left: null, ...o });
 export const record = (id, attempts, more = {}) => ({ v: 1, id, legacy: false, attempts, checks: [], floor: 0, pass: null, needsUser: null, pending: null, ...more });
 export function craft(p, st) { fs.mkdirSync(path.dirname(p.file(st.id)), { recursive: true }); fs.writeFileSync(p.file(st.id), JSON.stringify(st, null, 1) + '\n'); fs.writeFileSync(path.join(p.state, 'tasks', '.upgraded'), '{}\n'); }
+export { verifierWrote } from './verifier-wrote.mjs';
 export const common = (p) => fs.realpathSync(path.join(p.root, '.git'));

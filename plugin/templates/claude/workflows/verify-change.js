@@ -26,8 +26,9 @@ const sha7 = String(A.sha).slice(0, 7).toLowerCase()
 // line starting VERDICT, and only the first line may carry one (verify-g3 N2).
 const one = (x) => String(x == null ? '' : x).replace(/[\r\n\u2028\u2029\u0085]+/g, ' ').replace(/VERDICT(\W*:)/gi, 'verdict$1').trim()
 // The file the ✅ VERIFIED gate reads (registry.mjs verdictFound): <registryDir>/reports/<ID>-verify-<sha7>.md with
-// "VERDICT: PASS · <url> · <sha> · <date>" as its first VERDICT line. The script cannot write files: the main session
-// writes this text there. Built on every exit, PARTIAL ones included; only a PASS line can close the task.
+// "VERDICT: PASS · <url> · <sha> · <date>" as its first VERDICT line. Built on every exit, PARTIAL ones included; only
+// a PASS line can close the task. The script cannot write files. A PASS is written by one more verifier agent
+// (writeVerdict below); a BLOCK or PARTIAL text the main session writes there itself.
 function verdictFileOf(head, lines) {
   return {
     name: A.task && /^[A-Z]+-\d+$/.test(String(A.task)) ? `${A.task}-verify-${sha7}.md` : null,
@@ -86,6 +87,7 @@ const PIN = S({
   },
   required: ['pinned', 'served_sha_evidence', 'not_measured'],
 })
+const WROTE = S({ properties: { written: { type: 'boolean' }, content: STR }, required: ['written', 'content'] })
 const REFUTE = S({
   properties: { remeasured: { type: 'boolean' }, refuted: { type: 'boolean' }, method: STR, evidence: STR },
   required: ['remeasured', 'refuted', 'method', 'evidence'],
@@ -104,6 +106,28 @@ async function limited(n, thunks) {
   async function lane() { while (next < thunks.length) { const i = next++; try { out[i] = await thunks[i]() } catch (e) { out[i] = null } } }
   await Promise.all(Array.from({ length: Math.min(n, thunks.length) }, lane))
   return out
+}
+
+// A PASS closes a task only when a verifier agent is on record as the writer of the file (registry.mjs verdict asks
+// the report-written hook's record): the session that ordered this run must not write its own PASS. So on PASS one
+// more verifier agent writes the text computed here, unchanged, and returns what it read back; the script compares
+// the two, and text that did not arrive unchanged is reported as not written. `started`: agents this run has started.
+// Whether that agent's write reaches the hook that makes the record is not known (hooks inside a workflow were never
+// recorded), and the script cannot look. So every PASS result carries the one route that works either way, in the
+// words registry.mjs uses for it (`unproven`, NEXT): if_unproven.
+const IF_UNPROVEN = `start one verifier agent (Agent tool) on ${sha7}: its own report, written with the Write tool as ${A.task || '<ID>'}-verify-${sha7}-r2.md, closes the task (registry.mjs verdict ${A.task || '<ID>'} <that report>). Use it when registry.mjs verdict answers "unproven" for this file, or when written is false; never write or change a PASS yourself`
+async function writeVerdict(file0, started) {
+  const file = { ...file0, if_unproven: IF_UNPROVEN }
+  if (!file.name) return { ...file, written: false, why_not_written: file.why_no_name }
+  const path = `${String(A.reportsDir || '.claude/reports').replace(/\/+$/, '')}/${file.name}`
+  if (started >= MAX_AGENTS) return { ...file, path, written: false, why_not_written: `no agent left of the ${MAX_AGENTS} the user accepted` }
+  let back = null
+  try {
+    back = await agent(`You are the last step of a verification run. Its verdict was computed in code from the other agents' evidence; your only job is to put it on disk. With the Write tool, write exactly the text between the two marker lines (not the markers) to ${path}, a path from the project's main folder (overwrite a file that is there). Change nothing: no word, no line, nothing added. Then read the file with the Read tool and return its text as "content", without line numbers, and written=true. Judge nothing and run no other command.\n<<<VERDICT-FILE\n${file.text}VERDICT-FILE>>>`,
+      { label: 'write-verdict', phase: 'Verdict', schema: WROTE, agentType: TYPE, effort: 'low' })
+  } catch (e) { back = null }
+  const same = !!back && back.written === true && String(back.content).replace(/\s+$/, '') === file.text.replace(/\s+$/, '')
+  return { ...file, path, written: same, ...(same ? {} : { why_not_written: back ? 'the file the agent read back is not the text computed here' : 'the writing agent died' }) }
 }
 
 const widths = Array.isArray(A.widths) && A.widths.length ? A.widths : [320, 390, 768, 1024, 1440, 1710, 1920, 2560]
@@ -174,6 +198,7 @@ if (tasks.length > MAX_LENS || 1 + tasks.length > MAX_AGENTS) {
     verdict_file: verdictFileOf('PARTIAL', ['NOT MEASURED: every lens · over the agent maximum; nothing was started']) }
 }
 let refuteSlots = Math.min(MAX_REFUTERS, MAX_AGENTS - 1 - tasks.length)
+const refuteMax = refuteSlots
 // Cost is stated up front, so nobody launches a multi-million-token run by accident (about 150k tokens per lens agent).
 log(`verify-change: ${tasks.length} lens agent(s) + 1 pin + up to ${refuteSlots} refuter(s), one per BLOCK, about ${(tasks.length * 0.15).toFixed(1)}M tokens (estimate, ~150k each), plus the measure.js install each browser agent re-types per page load (~30 KB, assumed ~9k output tokens each time, not measured). ${Object.keys(groups).length} rule group(s) x ${pages.length} page(s), plus 1 craft agent per page (3 widths in one agent); pass args.groups to measure only the rows the change touches.`)
 // No silent caps: with a token target set (budget.total), keep what fits (about 150k tokens per lens agent) and
@@ -259,7 +284,7 @@ const verdict = confirmed.length ? 'BLOCK' : (notMeasured.length || unconfirmed.
 const scopeNote = onlyGroups && verdict === 'PASS' ? ` (scoped to ${onlyGroups.join(', ')}${outOfScope.length ? `; not measured in this run: ${outOfScope.join(', ')}` : ''})` : ''
 const verdictLine = `${verdict}${scopeNote}${unfilled.length ? ` · not measurable (unfilled, no baseline): ${unfilled.map((u) => u.id).join(', ')}` : ''}${heldToBaseline.length ? ` · held to Baseline: ${heldToBaseline.map((h) => `${h.id}→${h.via}`).join(', ')}` : ''}`
 log(`verify-change ${verdictLine} · ${confirmed.length} confirmed BLOCK, ${unconfirmed.length} unconfirmed, ${refuted.length} refuted, ${notMeasured.length} not measured`)
-const verdictFile = verdictFileOf(verdictLine.split(' · ')[0], [
+const verdictText = verdictFileOf(verdictLine.split(' · ')[0], [
   `BLOCK findings: ${confirmed.length ? confirmed.map((b) => `${b.rule} · ${b.page || ''} · ${b.width || ''} · expected ${b.expected} · measured ${b.measured} · ${b.method} · ${b.evidence}`).join(' | ') : 'none'}`,
   `Passes: ${passes}`,
   `Unconfirmed BLOCKs: ${unconfirmed.length ? unconfirmed.map((b) => `${b.rule}: ${b.why}`).join(' | ') : 'none'}`,
@@ -268,6 +293,7 @@ const verdictFile = verdictFileOf(verdictLine.split(' · ')[0], [
   ...(unfilled.length ? [`NOT MEASURABLE: ${unfilled.map((u) => u.id).join(', ')}`] : []),
   `Detail: ${scratch}/`,
 ])
+const verdictFile = verdict === 'PASS' ? await writeVerdict(verdictText, 1 + tasks.length + (refuteMax - refuteSlots)) : verdictText
 return {
   verdict, verdict_line: verdictLine, verdict_file: verdictFile, url: A.url, sha: A.sha, date: A.date || null, served_sha_evidence: pin.served_sha_evidence,
   widths, locales, pages, confirmed_blocks: confirmed, unconfirmed_blocks: unconfirmed, refuted, warnings,

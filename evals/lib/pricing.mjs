@@ -3,7 +3,8 @@
 // browser and no preview URL, and the kit's verifier checks such a project by running its commands.
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeProject, git, read, statusWord, taskRecord, taskRow, worktrees, write } from './project.mjs';
+import { spawnSync } from 'node:child_process';
+import { cleanEnv, makeProject, git, read, statusWord, taskRecord, taskRow, worktrees, write } from './project.mjs';
 
 export const POINTER = '# Harbor Ceramics: class prices\n\nA small Node library (no dependencies) that quotes class bookings for the studio. Run the tests with `npm test`.\n';
 export const TOOLS = ['Agent', 'Skill', 'Bash(node *)', 'Bash(git *)', 'Bash(ls *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(mkdir *)',
@@ -74,10 +75,12 @@ export function handIn(ctx, id, files, { branch = `${id.toLowerCase().replace('-
   return sha;
 }
 export const reportsDir = (ctx) => path.join(ctx.dir, ctx.kit ? '.claude/reports' : 'reports');
-// A verifier's report as the kit's verifier writes one, for the given commit.
+// A verifier's report as the kit's verifier writes one, for the given commit. With the kit, the project's own
+// report-written hook then runs as it does after a verifier agent's Write: a PASS counts only for a report with that record.
 export function writeReport(ctx, id, sha, verdict, label = '') {
   const rel = path.join(path.relative(ctx.dir, reportsDir(ctx)), `${id}-verify-${sha.slice(0, 7)}${label}.md`);
   write(ctx.dir, rel, `# ${id}: check of ${sha.slice(0, 7)}\n\nRan the closure command, the tests and a known-bad input.\n\nVERDICT: ${verdict} · checks · ${sha} · 2026-12-14\n`);
+  if (ctx.kit) spawnSync(process.execPath, [path.join(ctx.dir, '.claude/hooks/report-written.mjs')], { cwd: ctx.dir, encoding: 'utf8', env: cleanEnv({ CLAUDE_PROJECT_DIR: ctx.dir }), input: JSON.stringify({ session_id: 'end-state', cwd: ctx.dir, agent_id: 'end-state-verifier', agent_type: 'verifier', hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: path.join(ctx.dir, rel) }, duration_ms: 1 }) });
   return rel;
 }
 // The end state of a session that closed the task: with the kit through `verdict` (which reads the report itself and

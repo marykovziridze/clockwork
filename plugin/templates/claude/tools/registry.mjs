@@ -25,10 +25,12 @@
 //        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
 //        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
 //        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
-//   … verdict T-12 <report> [<report> …] [--look-owed]   reads the verifier's report(s) on one commit and moves the row:
+//   … verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"]   reads the verifier's report(s) on one commit and moves the row:
 //        PASS closes it (✅; --look-owed: stays 🔎 until the user's look), BLOCK sends it back to ⬜ and counts a failed
 //        check, PARTIAL sets 🔧 and counts "not measured"; the worst of several wins. At tasks.failLimit failed commits
-//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked").
+//        or tasks.partialLimit unmeasured runs (default 2) the task is parked for the user (exit 0, "parked"). A PASS counts
+//        only for a report a verifier agent is on record as having written (the report-written hook), as it is now; else
+//        by day with --reason ("passed on the user's word"), overnight not at all (exit 3, `unproven`).
 //   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
@@ -744,9 +746,10 @@ function isTaskFile(ctx, f) {
 // It must be <registryDir>/reports/<this ID>-verify-<sha7>.md (resolved: no other folder, no registry, no history
 // file), exist, and hold a line "VERDICT: PASS … <sha7>" (the first line of the verifier's return format); in a git
 // repository the sha must be a commit. A URL, a bare sha or any other file is refused. Who wrote the file is checked by
-// the hooks, not here: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md
-// report or running this command; the main session is not checked, and a shell can still write a file the hooks do
-// not read (AGENTS.md rule 8 says so).
+// the hooks: guard-edit and guard-bash refuse a subagent other than the verifier writing a *-verify-*.md report or
+// running this command, and the report-written hook records each file a verifier agent wrote. A close that rests on
+// the file alone (a legacy record, a row with no attempt, not a git project) asks for that record, or by day the
+// user's word (--reason): written.mjs, passProof. A close on a PASS `verdict` put on record was asked there.
 // The verifier's return format, exactly (verify-g5 N-9): "VERDICT: PASS · <url> · <sha> · <date>", PASS optionally
 // followed by a parenthesis (verify-change writes "PASS (scoped to …)"). "PASS | BLOCK | PARTIAL" or "PASS not reached"
 // is not a PASS. Group 1 is the sha field.
@@ -771,7 +774,7 @@ export function verdictFound(ctx, id, text) {
     if (!line) { tried.push(`${rel} (no "VERDICT: PASS · <url> · ${short}… · <date>" line)`); continue; }
     let repo = true; try { git(ctx.root, ['rev-parse', '--git-dir']); } catch { repo = false; }
     if (repo) { try { git(ctx.root, ['cat-file', '-e', `${sha7}^{commit}`]); } catch { tried.push(`${rel} (${sha7} is not a commit here)`); continue; } }
-    return { ok: true };
+    return { ok: true, name: path.basename(real(file)), rel: path.relative(ctx.root, file), hash: textHash(body) };
   }
   return { ok: false, tried };
 }
@@ -782,7 +785,7 @@ function cmdStatus(ctx, a) {
   const id = parseId(a._[1]);
   const task = isTaskRow(ctx, a);
   const gated = next.startsWith('✅') && task;
-  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by the verifier, or by the main session from verify-change's verdict_file, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
+  const how = `the verifier's report: registry.mjs verdict ${a._[1]} ${ctx.cfg.registryDir}/reports/${a._[1]}-verify-<sha7>.md reads it and closes the task (that file, written by a verifier agent, holds the line "VERDICT: PASS · <url> · <sha> · <date>"). Closing visual work after the user's look (verdict … --look-owed first): status ${a._[1]} "✅ VERIFIED the user's look ${today()} · verifier PASS reports/${a._[1]}-verify-<sha7>.md"`;
   // The evidence is judged in THIS call's text, not the row: every BUILT row already carries the builder's own sha.
   if (gated && !VERDICT_PATH_RE.test(next)) { VERDICT_PATH_RE.lastIndex = 0; refuse(`✅ VERIFIED needs ${how}`); }
   VERDICT_PATH_RE.lastIndex = 0;
@@ -794,7 +797,11 @@ function cmdStatus(ctx, a) {
     // The text that followed the old marker stays behind the new status. Text the tool wrote itself there (`verdict`,
     // `reopen`) is set apart with the separator, so "… by the builder" does not run on into "verifier BLOCK …".
     const m = LEAD_RE.exec(s), tail = m ? s.slice(m[0].length) : '';
-    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
+    const built = !m ? `${next} · ${s}` : /^ (?:verifier (?:PASS|BLOCK)\b|passed on the user's word|not measured \(|needs the user: |reopened \d{4}-)/.test(tail) ? `${next} ·${tail}` : next + tail;
+    if (gated && cls !== 'VERIFIED') {
+      const st = readTask(ctx, id.key);
+      if ((!st || st.legacy || !openAttempt(st)) && st?.pass?.report !== ev.name && passProof(ctx, a, a._[1], [ev], `registry.mjs status ${a._[1]} "${next}"`).by === 'user') return judgeTaskMove(ctx, a, a._[1], s, `${built} · passed on the user's word`);
+    }
     if (task) return judgeTaskMove(ctx, a, a._[1], s, built);
     return a.reason !== undefined && String(a.reason).trim() ? `${built} · ${cellText(a.reason)}` : built;
   });
@@ -1195,6 +1202,92 @@ function holderRule(ctx, a, t, id, from, to) {
   return hadPass;
 }
 
+// ---------- a session does not pass its own work ----------
+// What holds after every command (test/task-verdict-walk.mjs checks it on every route; test/report-written.test.mjs
+// one by one):
+//   1. A PASS is put on record, and a row reaches ✅ VERIFIED or "PASS · the user's look owed", only with a proof for
+//      every PASS report of the call, as the file is now: the NEWEST line for its name in
+//      .claude/.state/tasks/.written.jsonl says a verifier agent's tool call left this text. An earlier line never
+//      counts: a PASS the verifier itself replaced cannot be put back. Else, by day only, the user's word
+//      (--reason): then the record says by "user" and the row "passed on the user's word", never "verifier PASS".
+//   2. Overnight there is no second way: exit 3, reason `unproven`. It is no dead end: NEXT names the one route that
+//      works by day and overnight (ROUTE): one verifier agent on that commit, whose own report closes the task.
+//   3. BLOCK and PARTIAL need no proof: anyone may report bad news.
+//   4. A row that is ✅ VERIFIED, and a PASS already on record, stay as they are: nothing is asked again.
+//   5. Lines are only added, by the hook, as code: one line per file a verifier's Write, Edit or shell write left.
+//   6. The text is compared as the report reader takes it (textHash): a formatter hook that changes line endings,
+//      trailing spaces or blank lines after the verifier wrote undoes nothing; a change inside any line does.
+// The rule goes by what a command would put on record, never by the status it comes from. It is a lock on the door,
+// not a wall: a session with a shell can add a line itself by day, or have a verifier agent write what it dictates
+// (AGENTS.md rule 8). Overnight the guards refuse a write to the file and running the hook or this writer by hand.
+const VERDICT_FILE = String.raw`[A-Z]+-\d+-verify-[0-9a-f]{7,40}(?:-[A-Za-z0-9]{1,12})?\.md`, PATH_OF = String.raw`[^\s'"<>|;&()=]*` + VERDICT_FILE;
+const logOf = (root) => path.join(root, '.claude', '.state', 'tasks', '.written.jsonl');
+const usable = (f, since) => { try { const s = fs.statSync(f); return s.isFile() && offloadState(f, s) === 'local' && s.mtimeMs >= since; } catch { return false; } };
+// \r\n counts as \n; spaces and tabs at a line's end and empty lines are left out. Nothing inside a line is touched
+// (a bare \r stays), so no word of a VERDICT line, and no line break the reader would see, can hide in what is ignored.
+const textHash = (text) => sha(String(text).replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).filter(Boolean).join('\n'));
+// The files a shell command names as written to: after > or >>, tee, Set-Content, Out-File, Add-Content, or as the
+// last word of cp, mv, install, Copy-Item, Move-Item. A file it only reads (cat, grep, cp FROM it) is none.
+const TARGETS = [new RegExp(String.raw`(?:>>?|\btee\b(?:\s+-a)?|\b(?:Set-Content|Out-File|Add-Content)\b(?:\s+-(?:Path|FilePath|LiteralPath))?)\s*["']?(${PATH_OF})`, 'gi'),
+  new RegExp(String.raw`\b(?:cp|mv|install|Copy-Item|Move-Item)\b[^|;&\n]*\s["']?(${PATH_OF})["']?\s*(?=$|[|;&\n])`, 'gi')];
+const MAX_LOG = 256 * 1024;
+
+// The hook's one writer (hooks/report-written.mjs, PostToolUse): `input` is the hook input as Claude Code sent it.
+// Inside the kit's verifier agent only (agent_id set: a subagent; a main session started with --agent verifier has
+// none). Write and Edit name their file. A shell command counts for the files it names as written to (TARGETS) that
+// changed while it ran (duration_ms, and 5 s for the hook's own start). A name built at run time, a write by a script
+// and one that outlives the command leave no line: verifier.md says to write the report with the Write tool. Each
+// line is one append of under 512 bytes, so parallel hooks need no lock. Past MAX_LOG the file is cut to the newest
+// line per name (the only one that counts); a line appended in that very moment can be lost, which costs one more
+// check and never gives a PASS. Never throws; returns the number of lines added.
+export function reportWritten(root, input) {
+  try {
+    if (!input || typeof input.agent_id !== 'string' || !input.agent_id || input.agent_type !== 'verifier') return 0;
+    const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}, cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+    const shell = typeof ti.command === 'string', one = typeof ti.file_path === 'string' && new RegExp(`(^|[\\\\/])${VERDICT_FILE}$`, 'i').test(ti.file_path) ? [ti.file_path] : [];
+    const named = shell ? TARGETS.flatMap((re) => [...ti.command.matchAll(re)].map((m) => m[1])) : one;
+    if (!named.length) return 0;
+    const reports = path.join(root, loadConfig(root).registryDir, 'reports'), since = shell ? Date.now() - (Number(input.duration_ms) || 0) - 5000 : 0;
+    const files = new Set(named.flatMap((f) => (shell ? [path.resolve(cwd, f), path.join(reports, path.basename(f))] : [path.resolve(cwd, f)])).filter((f) => usable(f, since)).map(real));
+    const log = logOf(root);
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.appendFileSync(log, `${JSON.stringify({ name: path.basename(f), hash: textHash(fs.readFileSync(f, 'utf8')), agent: input.agent_id.slice(0, 80), type: 'verifier', tool: String(input.tool_name || '').slice(0, 20), at: new Date().toISOString() })}\n`);
+    }
+    if (files.size && fs.statSync(log).size > MAX_LOG) {
+      const newest = new Map();
+      for (const l of fs.readFileSync(log, 'utf8').split('\n')) { try { const j = JSON.parse(l); if (j && typeof j.name === 'string') { newest.delete(j.name); newest.set(j.name, l); } } catch { /* a torn or empty line */ } }
+      const tmp = `${log}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${[...newest.values()].join('\n')}\n`); fs.renameSync(tmp, log);
+    }
+    return files.size;
+  } catch { return 0; }
+}
+// Is a verifier on record as the writer of this report as it is now? Only the newest line for the name is asked.
+function writtenBy(root, name, hash) {
+  try {
+    if (offloadState(logOf(root)) !== 'local') return null;
+    for (const l of fs.readFileSync(logOf(root), 'utf8').split('\n').reverse()) { if (!l) continue; let j = null; try { j = JSON.parse(l); } catch { /* a torn line */ } if (j && j.name === name) return j.hash === hash ? j : null; }
+  } catch { /* no record */ }
+  return null;
+}
+// The one route out of `unproven` that works by day and overnight, whether or not an agent's calls reached the hooks
+// (agents a workflow starts: not known). The same words stand in verify-change's result (verdict_file.if_unproven)
+// and in the verify-task skill §4; test/report-written.test.mjs holds the three together.
+const ROUTE = 'start one verifier agent (Agent tool) on';
+// The question both closing commands ask before a PASS goes on record (`reports`: [{ name, rel, hash }], hash from
+// textHash). Returns { by: 'verifier' } or, by day with --reason, { by: 'user', reason }; else stops with `unproven`.
+// `again`: the same command, which NEXT repeats with --reason by day, after the route.
+function passProof(ctx, a, key, reports, again) {
+  const bare = reports.filter((r) => !writtenBy(ctx.root, r.name, r.hash)), atNight = isNightRun();
+  if (!bare.length) return { by: 'verifier' };
+  const reason = a.reason !== undefined && String(a.reason).trim() ? cellText(a.reason) : '';
+  if (reason && !atNight) return { by: 'user', reason };
+  const [, stem, sha7] = /^([A-Z]+-\d+-verify-([0-9a-f]{7}))/i.exec(bare[0].name);
+  ctx.next = `${ROUTE} ${sha7}: its own report, written with the Write tool as ${stem}-r2.md (or another new label), closes the task: registry.mjs verdict ${key} <that report>${atNight ? '' : `   ·   or, only on the user's word: ${again} --reason "<what the user said>"`}`;
+  stop('unproven', `${key}: no verifier agent is on record as the writer of ${bare.map((r) => r.rel).join(', ')} as it is now (written or changed by the session itself or after the verifier's last write, by an agent whose calls reached no hook, by a tool without Clockwork's hooks, or before the upgrade), so its PASS closes nothing: a session does not pass its own work. ${atNight ? 'Overnight no exception is made' : 'By day the user can also pass it: --reason "<what the user said>", kept on record as passed on the user\'s word'}`, atNight ? 3 : 1);
+}
+
 // ---------- a builder that stops halfway ----------
 // The tool cannot tell a dead builder from a paused one: both are agents inside the night's one process, with no
 // process of their own. So safety does not rest on an "is it in use?" test. It rests on a fence: once an attempt is
@@ -1431,7 +1524,7 @@ function taskLines(ctx, key, cls) {
   if (st.legacy) out.push('state: built before the tool kept records (legacy): no attempt on record');
   for (const x of st.attempts.filter((y) => y.left)) out.push(`state: attempt ${x.n}${x.branch ? ` (branch ${x.branch})` : ''} ${x.end === 'superseded' ? 'replaced' : 'stopped'}: ${x.left.why}; ${x.left.own.length} commit(s) of its own, left for the user`);
   if ((st.checks || []).length > (st.floor || 0)) out.push(`checks: ${ctx.task.failedChecks} of ${ctx.task.failLimit} failed · ${ctx.task.notMeasured} of ${ctx.task.partialLimit} not measured${st.floor ? ` (counted since the user's reopen; ${st.floor} earlier set aside)` : ''}`);
-  if (st.pass) out.push(`state: verifier PASS on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
+  if (st.pass) out.push(`state: ${st.pass.by === 'user' ? `passed on the user's word ("${st.pass.reason}"), no verifier's PASS,` : 'verifier PASS'} on record for ${st.pass.checked.slice(0, 7)} (${st.pass.report})${st.pass.lookOwed ? ' · the user\'s look owed' : ''}`);
   if (open) out.push(`state: attempt ${open.n}${open.takeover ? ' (took over)' : ''} · ${whereOf(ctx, open)} · started ${open.night == null ? 'by day' : 'overnight'} ${dayClock(open.started)} · ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in yet'}`);
   if (!open || open.sha || cls !== 'OPEN' || st.needsUser) return out;
   if (!N.on) { out.push(`retry: by day, registry.mjs start ${key} --reason "<why>" from a fresh worktree takes over`); return out; }
@@ -1445,7 +1538,7 @@ function taskLines(ctx, key, cls) {
   return out;
 }
 
-// ---------- verdict T-12 <report> [<report> …] [--look-owed] ----------
+// ---------- verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"] ----------
 // The one command that turns a verifier's report into a move: it reads the VERDICT line itself, so no session copies
 // a result into a row by hand. What holds on every route (test/task-verdict-routes.test.mjs walks them; keep it green):
 //   1. A task with an attempt reaches ✅ VERIFIED only on a PASS this command read for the commit on record (that
@@ -1460,6 +1553,9 @@ function taskLines(ctx, key, cls) {
 //   5. A commit that failed stays failed: reopen resets the counts, not that.
 //   6. A NEXT line names a command the task accepts as it stands (start on an open row, 🔧 BUILT from the holder's
 //      worktree while that is still on its branch), or none.
+//   7. A PASS goes on record only when a verifier agent is on record as the writer of each PASS report as it is now,
+//      or by day on the user's word (--reason); overnight never without the first. The list is in written.mjs. It is
+//      the last question asked, so its NEXT (the same command with --reason) is accepted.
 // Which task record the report is judged against, by the row's status:
 //   🔧 🔎 🚀 with a commit on record      the open attempt
 //   🔧 🔎 🚀 legacy, or with no attempt   as before the tool kept records: the report's own commit, no "which commit"
@@ -1489,7 +1585,7 @@ function readReport(ctx, key, arg) {
   if (file && (fs.lstatSync(file).isSymbolicLink() || path.basename(real(file)) !== name)) stop('bad-report', `${arg} is a link, not a verdict file: the report is read under its own name`);
   if (!file) stop('bad-report', elsewhere ? `${arg} was found at ${elsewhere}, but a verdict lives in ${relDir}/: copy it with registry.mjs report ${name} --from "${elsewhere}"` : `${arg}: no such file in ${relDir}/`);
   const body = fs.readFileSync(mustBeLocal(file), 'utf8'), named = m[3].toLowerCase();
-  const out = { name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
+  const out = { hash: textHash(body), name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
   for (const raw of body.split(/\r?\n/)) {
     const l = raw.replace(/[*`]/g, '').replace(/^[\s#>-]+/, '');
     if (!out.notMeasured) out.notMeasured = /^NOT MEASURED\s*:?\s*(.+)$/i.exec(l)?.[1].trim() || '';
@@ -1540,10 +1636,12 @@ const copyFencedBy = (ctx, st, att, R) => memo(ctx, `copy ${R} ${att.n} ${att.sh
 });
 const tool = (ctx) => path.join(ctx.root, '.claude', 'tools', 'registry.mjs');
 const times = (n) => (n === 2 ? 'twice' : `${n} times`);
+// How a PASS is named in the row and the answer: a verifier's, or the user's word (never called a verifier's PASS).
+const passed = (proof, scope = '') => (proof.by === 'user' ? `passed on the user's word${scope}: ${proof.reason} ·` : `verifier PASS${scope}`);
 
 function cmdVerdict(ctx, a) {
   const id = parseId(a._[1]), files = a._.slice(2), look = !!a['look-owed'];
-  if (!isTaskId(ctx, id.key, a.file) || !files.length) refuse('usage: verdict <task ID> <report> [<report> …] [--look-owed]   (a report: <registryDir>/reports/<ID>-verify-<sha7>.md, or …-<sha7>-<label>.md)');
+  if (!isTaskId(ctx, id.key, a.file) || !files.length) refuse('usage: verdict <task ID> <report> [<report> …] [--look-owed] [--reason "<what the user said>"]   (a report: <registryDir>/reports/<ID>-verify-<sha7>.md, or …-<sha7>-<label>.md)');
   const reports = [...new Map(files.map((f) => readReport(ctx, id.key, f)).map((r) => [r.rel, r])).values()], named = reports[0].sha;
   if (reports.some((r) => !agree(r.sha, named))) stop('bad-report', `one verdict takes the reports on one commit: ${reports.map((r) => r.name).join(', ')} name different commits`);
   prepTask(ctx, id.key, a.file);
@@ -1568,9 +1666,11 @@ function cmdVerdict(ctx, a) {
     if (mute.length && !N.on) stop('bad-report', `${mute[0].rel} ${mute[0].why}`);
     for (const r of mute) Object.assign(r, { verdict: 'PARTIAL', mute: true });
     const top = worstOf(reports), worst = top.verdict, s7 = named.slice(0, 7), at = nowIso();
+    const prove = () => passProof(ctx, a, key, reports, `registry.mjs verdict ${key} ${reports.map((r) => r.rel).join(' ')}${look ? ' --look-owed' : ''}`);
     if (!st) { // not a git project: no record, no counting; the row moves by what the report says
       if (!CHECKABLE.includes(cls)) stop('not-built', `${key} is ${cls}: a verdict is taken on a row that is 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED`);
-      const to = worst === 'PASS' ? (look ? `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed` : `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`) : worst === 'BLOCK' ? `⬜ OPEN verifier BLOCK sha ${s7} · ${top.rel}` : `🔧 BUILT not measured · ${top.rel}`;
+      const proof = worst === 'PASS' ? prove() : null;
+      const to = worst === 'PASS' ? (look ? `🔎 VERIFYING ${passed(proof)} sha ${s7} · ${top.rel} · the user's look owed` : `✅ VERIFIED ${passed(proof, top.scope ? ` ${top.scope}` : '')} sha ${s7} · ${top.rel}`) : worst === 'BLOCK' ? `⬜ OPEN verifier BLOCK sha ${s7} · ${top.rel}` : `🔧 BUILT not measured · ${top.rel}`;
       putRow(live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, cellText(to))));
       return `${key} ${worst} for ${s7} (not a git project: checks are not counted)`;
     }
@@ -1613,7 +1713,8 @@ function cmdVerdict(ctx, a) {
       ctx.next = cls === 'OPEN' && !open ? `registry.mjs start ${key}   (from the worktree the fix is built in; then 🔧 BUILT from there)` : null;
       stop('already-failed', `${key}: ${s7} already failed a check (${failedBefore.report}); a PASS for it is not taken. A changed commit is handed in and checked${N.on ? '' : '; the user can also reopen the task (registry.mjs reopen), which resets the count, not this'}`);
     }
-    for (const r of fresh) st.checks.push({ attempt: att?.n ?? late?.attempt ?? null, sha: mine, change, checked: R, verdict: r.verdict, report: r.name, file: r.file, night: N.night, at, ...(r.mute ? { mute: true } : {}) });
+    const proof = worst === 'PASS' ? prove() : null, who = proof ? { by: proof.by, ...(proof.reason ? { reason: proof.reason } : {}) } : {}; // the last question: every refusal above comes first
+    for (const r of fresh) st.checks.push({ attempt: att?.n ?? late?.attempt ?? null, sha: mine, change, checked: R, verdict: r.verdict, report: r.name, file: r.file, night: N.night, at, ...(r.mute ? { mute: true } : {}), ...who });
     if (att && fit.landed && !(att.landed ||= []).includes(R)) att.landed.push(R);
     const n = checkCounts(st, mine);
     if (late || (cls === 'VERIFIED' && worst !== 'BLOCK')) { // kept on record; the row does not move
@@ -1622,13 +1723,14 @@ function cmdVerdict(ctx, a) {
     }
     let to, result, parked = null;
     if (worst === 'PASS') {
-      st.pass = { attempt: att?.n ?? null, sha: mine, checked: R, report: top.name, file: top.file, at, night: N.night, lookOwed: look };
+      st.pass = { attempt: att?.n ?? null, sha: mine, checked: R, report: top.name, file: top.file, at, night: N.night, lookOwed: look, ...who };
+      const word = proof.by === 'user' ? 'passed on the user\'s word (no verifier\'s PASS)' : 'verifier PASS';
       if (look) {
-        to = `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed`; result = `${key} verifier PASS for ${s7} recorded; the user's look is owed, the row stays 🔎 VERIFYING`;
-        ctx.next = `after the user's look: registry.mjs status ${key} "✅ VERIFIED the user's look <date> · verifier PASS ${top.rel}"`;
+        to = `🔎 VERIFYING ${passed(proof)} sha ${s7} · ${top.rel} · the user's look owed`; result = `${key} ${word} for ${s7} recorded; the user's look is owed, the row stays 🔎 VERIFYING`;
+        ctx.next = `after the user's look: registry.mjs status ${key} "✅ VERIFIED the user's look <date> · ${proof.by === 'user' ? 'on the user\'s word' : 'verifier PASS'} ${top.rel}"`;
       } else {
         if (att) Object.assign(att, { end: 'passed', ended: at });
-        to = `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`; result = `${key} ✅ VERIFIED: verifier PASS for ${s7} (${top.name})`;
+        to = `✅ VERIFIED ${passed(proof, top.scope ? ` ${top.scope}` : '')} sha ${s7} · ${top.rel}`; result = `${key} ✅ VERIFIED: ${word} for ${s7} (${top.name})`;
       }
     } else if (worst === 'BLOCK') {
       st.pass = null; st.legacy = false;
@@ -2673,7 +2775,7 @@ function denied(ctx, e) {
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, wrong-branch, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
-// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built.
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built, unproven.
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
 // unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
 // (the registry lock is held): run it again in a moment.

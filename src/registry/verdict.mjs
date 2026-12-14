@@ -8,9 +8,10 @@ import { locked } from './storage.mjs';
 import { parseId } from './shared.mjs';
 import { findRow, planStatus, putRow } from './mint.mjs';
 import { blockedHit, checkCounts, commitTask, fingerprint, gitTry, headIn, isAncestor, isTaskId, nightNow, nowIso, openAttempt, openTask, patchIds, prepTask, printOf, readTask, stop, whereOf, writeTask } from './attempts.mjs';
+import { passProof, textHash } from './written.mjs';
 import { leftOf, restatus, taskJson } from './start.mjs';
 
-// ---------- verdict T-12 <report> [<report> …] [--look-owed] ----------
+// ---------- verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"] ----------
 // The one command that turns a verifier's report into a move: it reads the VERDICT line itself, so no session copies
 // a result into a row by hand. What holds on every route (test/task-verdict-routes.test.mjs walks them; keep it green):
 //   1. A task with an attempt reaches ✅ VERIFIED only on a PASS this command read for the commit on record (that
@@ -25,6 +26,9 @@ import { leftOf, restatus, taskJson } from './start.mjs';
 //   5. A commit that failed stays failed: reopen resets the counts, not that.
 //   6. A NEXT line names a command the task accepts as it stands (start on an open row, 🔧 BUILT from the holder's
 //      worktree while that is still on its branch), or none.
+//   7. A PASS goes on record only when a verifier agent is on record as the writer of each PASS report as it is now,
+//      or by day on the user's word (--reason); overnight never without the first. The list is in written.mjs. It is
+//      the last question asked, so its NEXT (the same command with --reason) is accepted.
 // Which task record the report is judged against, by the row's status:
 //   🔧 🔎 🚀 with a commit on record      the open attempt
 //   🔧 🔎 🚀 legacy, or with no attempt   as before the tool kept records: the report's own commit, no "which commit"
@@ -54,7 +58,7 @@ function readReport(ctx, key, arg) {
   if (file && (fs.lstatSync(file).isSymbolicLink() || path.basename(real(file)) !== name)) stop('bad-report', `${arg} is a link, not a verdict file: the report is read under its own name`);
   if (!file) stop('bad-report', elsewhere ? `${arg} was found at ${elsewhere}, but a verdict lives in ${relDir}/: copy it with registry.mjs report ${name} --from "${elsewhere}"` : `${arg}: no such file in ${relDir}/`);
   const body = fs.readFileSync(mustBeLocal(file), 'utf8'), named = m[3].toLowerCase();
-  const out = { name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
+  const out = { hash: textHash(body), name: path.basename(real(file)), rel: `${relDir}/${path.basename(real(file))}`, sha: named, file: `${relDir}/${path.basename(real(file))}#${sha(body).slice(0, 12)}`, verdict: null, scope: '', why: 'holds no verdict line ("VERDICT: PASS, BLOCK or PARTIAL · …")', notMeasured: '' };
   for (const raw of body.split(/\r?\n/)) {
     const l = raw.replace(/[*`]/g, '').replace(/^[\s#>-]+/, '');
     if (!out.notMeasured) out.notMeasured = /^NOT MEASURED\s*:?\s*(.+)$/i.exec(l)?.[1].trim() || '';
@@ -105,10 +109,12 @@ const copyFencedBy = (ctx, st, att, R) => memo(ctx, `copy ${R} ${att.n} ${att.sh
 });
 export const tool = (ctx) => path.join(ctx.root, '.claude', 'tools', 'registry.mjs');
 const times = (n) => (n === 2 ? 'twice' : `${n} times`);
+// How a PASS is named in the row and the answer: a verifier's, or the user's word (never called a verifier's PASS).
+export const passed = (proof, scope = '') => (proof.by === 'user' ? `passed on the user's word${scope}: ${proof.reason} ·` : `verifier PASS${scope}`);
 
 export function cmdVerdict(ctx, a) {
   const id = parseId(a._[1]), files = a._.slice(2), look = !!a['look-owed'];
-  if (!isTaskId(ctx, id.key, a.file) || !files.length) refuse('usage: verdict <task ID> <report> [<report> …] [--look-owed]   (a report: <registryDir>/reports/<ID>-verify-<sha7>.md, or …-<sha7>-<label>.md)');
+  if (!isTaskId(ctx, id.key, a.file) || !files.length) refuse('usage: verdict <task ID> <report> [<report> …] [--look-owed] [--reason "<what the user said>"]   (a report: <registryDir>/reports/<ID>-verify-<sha7>.md, or …-<sha7>-<label>.md)');
   const reports = [...new Map(files.map((f) => readReport(ctx, id.key, f)).map((r) => [r.rel, r])).values()], named = reports[0].sha;
   if (reports.some((r) => !agree(r.sha, named))) stop('bad-report', `one verdict takes the reports on one commit: ${reports.map((r) => r.name).join(', ')} name different commits`);
   prepTask(ctx, id.key, a.file);
@@ -133,9 +139,11 @@ export function cmdVerdict(ctx, a) {
     if (mute.length && !N.on) stop('bad-report', `${mute[0].rel} ${mute[0].why}`);
     for (const r of mute) Object.assign(r, { verdict: 'PARTIAL', mute: true });
     const top = worstOf(reports), worst = top.verdict, s7 = named.slice(0, 7), at = nowIso();
+    const prove = () => passProof(ctx, a, key, reports, `registry.mjs verdict ${key} ${reports.map((r) => r.rel).join(' ')}${look ? ' --look-owed' : ''}`);
     if (!st) { // not a git project: no record, no counting; the row moves by what the report says
       if (!CHECKABLE.includes(cls)) stop('not-built', `${key} is ${cls}: a verdict is taken on a row that is 🔧 BUILT, 🔎 VERIFYING or 🚀 LIVE-UNVERIFIED`);
-      const to = worst === 'PASS' ? (look ? `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed` : `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`) : worst === 'BLOCK' ? `⬜ OPEN verifier BLOCK sha ${s7} · ${top.rel}` : `🔧 BUILT not measured · ${top.rel}`;
+      const proof = worst === 'PASS' ? prove() : null;
+      const to = worst === 'PASS' ? (look ? `🔎 VERIFYING ${passed(proof)} sha ${s7} · ${top.rel} · the user's look owed` : `✅ VERIFIED ${passed(proof, top.scope ? ` ${top.scope}` : '')} sha ${s7} · ${top.rel}`) : worst === 'BLOCK' ? `⬜ OPEN verifier BLOCK sha ${s7} · ${top.rel}` : `🔧 BUILT not measured · ${top.rel}`;
       putRow(live, row, planStatus(ctx, live, row, row.id, (s) => restatus(s, cellText(to))));
       return `${key} ${worst} for ${s7} (not a git project: checks are not counted)`;
     }
@@ -178,7 +186,8 @@ export function cmdVerdict(ctx, a) {
       ctx.next = cls === 'OPEN' && !open ? `registry.mjs start ${key}   (from the worktree the fix is built in; then 🔧 BUILT from there)` : null;
       stop('already-failed', `${key}: ${s7} already failed a check (${failedBefore.report}); a PASS for it is not taken. A changed commit is handed in and checked${N.on ? '' : '; the user can also reopen the task (registry.mjs reopen), which resets the count, not this'}`);
     }
-    for (const r of fresh) st.checks.push({ attempt: att?.n ?? late?.attempt ?? null, sha: mine, change, checked: R, verdict: r.verdict, report: r.name, file: r.file, night: N.night, at, ...(r.mute ? { mute: true } : {}) });
+    const proof = worst === 'PASS' ? prove() : null, who = proof ? { by: proof.by, ...(proof.reason ? { reason: proof.reason } : {}) } : {}; // the last question: every refusal above comes first
+    for (const r of fresh) st.checks.push({ attempt: att?.n ?? late?.attempt ?? null, sha: mine, change, checked: R, verdict: r.verdict, report: r.name, file: r.file, night: N.night, at, ...(r.mute ? { mute: true } : {}), ...who });
     if (att && fit.landed && !(att.landed ||= []).includes(R)) att.landed.push(R);
     const n = checkCounts(st, mine);
     if (late || (cls === 'VERIFIED' && worst !== 'BLOCK')) { // kept on record; the row does not move
@@ -187,13 +196,14 @@ export function cmdVerdict(ctx, a) {
     }
     let to, result, parked = null;
     if (worst === 'PASS') {
-      st.pass = { attempt: att?.n ?? null, sha: mine, checked: R, report: top.name, file: top.file, at, night: N.night, lookOwed: look };
+      st.pass = { attempt: att?.n ?? null, sha: mine, checked: R, report: top.name, file: top.file, at, night: N.night, lookOwed: look, ...who };
+      const word = proof.by === 'user' ? 'passed on the user\'s word (no verifier\'s PASS)' : 'verifier PASS';
       if (look) {
-        to = `🔎 VERIFYING verifier PASS sha ${s7} · ${top.rel} · the user's look owed`; result = `${key} verifier PASS for ${s7} recorded; the user's look is owed, the row stays 🔎 VERIFYING`;
-        ctx.next = `after the user's look: registry.mjs status ${key} "✅ VERIFIED the user's look <date> · verifier PASS ${top.rel}"`;
+        to = `🔎 VERIFYING ${passed(proof)} sha ${s7} · ${top.rel} · the user's look owed`; result = `${key} ${word} for ${s7} recorded; the user's look is owed, the row stays 🔎 VERIFYING`;
+        ctx.next = `after the user's look: registry.mjs status ${key} "✅ VERIFIED the user's look <date> · ${proof.by === 'user' ? 'on the user\'s word' : 'verifier PASS'} ${top.rel}"`;
       } else {
         if (att) Object.assign(att, { end: 'passed', ended: at });
-        to = `✅ VERIFIED verifier PASS${top.scope ? ` ${top.scope}` : ''} sha ${s7} · ${top.rel}`; result = `${key} ✅ VERIFIED: verifier PASS for ${s7} (${top.name})`;
+        to = `✅ VERIFIED ${passed(proof, top.scope ? ` ${top.scope}` : '')} sha ${s7} · ${top.rel}`; result = `${key} ✅ VERIFIED: ${word} for ${s7} (${top.name})`;
       }
     } else if (worst === 'BLOCK') {
       st.pass = null; st.legacy = false;

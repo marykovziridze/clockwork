@@ -7,12 +7,20 @@
 // The whole walk is cut into parts, one per test file, so that no file runs long: a part starts from its own states
 // (`seeds`: a few commands from the start) and leaves the states of another part alone (`leave`); the command that
 // leads into such a state is still run and checked. Test code only.
+// Who wrote a report: every PASS report of the walk was written by a verifier agent (the hook's record exists), every
+// BLOCK and PARTIAL by the session itself (bad news needs no record). Two more PASS reports on the first builder's
+// commit: `main`, written by the session, and `edited`, written by a verifier and changed afterwards. Each is handed
+// in by day, by day with --reason and overnight. Two more, by day and overnight: `replayed` (the verifier wrote a
+// PASS, then replaced it with a BLOCK, and the session put the PASS bytes back: not the verifier's) and `reformat`
+// (a verifier's PASS whose line endings, trailing spaces and blank lines a formatter changed: still the verifier's).
+// After every `unproven` refusal the route its NEXT names is followed: one verifier agent's own report on that
+// commit, under the name NEXT gives, must close the task, by day and overnight (no dead end, no parking).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { ENV, TOOL, attempt, cleanup, common, craft, project, record, sh } from './task-kit.mjs';
+import { ENV, TOOL, attempt, cleanup, common, craft, project, record, sh, verifierWrote } from './task-kit.mjs';
 
 export { attempt, cleanup, common, craft, record };
 // every copy makes the same commits: with the dates fixed too, a commit has the same id in each
@@ -29,7 +37,7 @@ const run = (cwd, args, night) => new Promise((done) => execFile(process.execPat
 // on the base commit, which is older than anything handed in, and on `both`, a merge that holds both builders' commits
 // (merged forward for either of them, and fenced once one of them was replaced).
 const REPORTS = [['w1', 'PASS', ''], ['w1', 'BLOCK', 'refuter'], ['w1', 'PARTIAL', 'p1'], ['w1', 'PARTIAL', 'p2'], ['w2', 'PASS', ''], ['w2', 'BLOCK', 'refuter'], ['w2', 'PARTIAL', 'p1'], ['w2', 'PARTIAL', 'p2'], ['old', 'PASS', ''], ['old', 'BLOCK', 'refuter'], ['both', 'PASS', ''], ['both', 'BLOCK', 'refuter'],
-  ['w1', 'BLOCK', 'late'], ['copy', 'PASS', '']]; // a third verifier's BLOCK on the first builder's commit; `copy`: that commit rebased onto the second builder's
+  ['w1', 'BLOCK', 'late'], ['copy', 'PASS', ''], ['w1', 'PASS', 'main'], ['w1', 'PASS', 'edited'], ['w1', 'PASS', 'replayed'], ['w1', 'PASS', 'reformat']]; // a third verifier's BLOCK on the first builder's commit; `copy`: that commit rebased onto the second builder's
 
 function copyOf(setup = () => {}) {
   const p = project(['⬜ OPEN']);
@@ -46,12 +54,17 @@ function copyOf(setup = () => {}) {
   p.headOf = { [fs.realpathSync(p.root)]: p.sha.old, [p.w1]: p.sha.w1, [p.w2]: p.sha.w2 };
   p.night();
   fs.mkdirSync(path.join(p.root, '.claude', 'reports'), { recursive: true });
-  p.report = {};
+  p.report = {}; p.proven = new Set(); // proven: the reports a verifier is on record for, as they are
   for (const [who, verdict, label] of REPORTS) {
     const s7 = p.sha[who].slice(0, 7), rel = `.claude/reports/T-1-verify-${s7}${label ? `-${label}` : ''}.md`;
     // the second builder's PASS names its checks in words where a URL would stand (a project with no web surface)
     fs.writeFileSync(path.join(p.root, rel), `VERDICT: ${verdict} · ${who === 'w2' ? 'npm test, lint' : 'checks'} · ${s7} · 2026-12-01\n${verdict === 'PARTIAL' ? `NOT MEASURED: run ${label}\n` : ''}`);
     p.report[`${who} ${verdict} ${label}`.trim()] = rel;
+    if (verdict === 'PASS' && label !== 'main') verifierWrote(p.root, rel);
+    if (label === 'edited') fs.appendFileSync(path.join(p.root, rel), 'a line the session added after the verifier wrote it\n');
+    if (label === 'replayed') { const pass = fs.readFileSync(path.join(p.root, rel), 'utf8'); fs.writeFileSync(path.join(p.root, rel), pass.replace('PASS', 'BLOCK')); verifierWrote(p.root, rel); fs.writeFileSync(path.join(p.root, rel), pass); }
+    if (label === 'reformat') fs.writeFileSync(path.join(p.root, rel), `\r\n${fs.readFileSync(path.join(p.root, rel), 'utf8').replace(/\n/g, ' \t\r\n\r\n')}`);
+    if (verdict === 'PASS' && (!label || label === 'reformat')) p.proven.add(path.basename(rel));
   }
   // a link named as this task's report on the first builder's commit, to another task's PASS for it
   fs.writeFileSync(path.join(p.root, '.claude', 'reports', `T-9-verify-${p.sha.w1.slice(0, 7)}.md`), `VERDICT: PASS · checks · ${p.sha.w1.slice(0, 7)} · 2026-12-01\n`);
@@ -93,6 +106,9 @@ function movesOf() {
   for (const [who, verdict, label] of REPORTS) moves.push({ actor: 'main', when: 'day', cmd: 'verdict', file: `${who} ${verdict} ${label}`.trim() });
   for (const file of ['w1 PASS', 'w1 BLOCK refuter', 'w1 PARTIAL p1']) moves.push({ actor: 'main', when: 'night', cmd: 'verdict', file });
   for (const file of ['w1 PASS', 'w2 PASS']) moves.push({ actor: 'main', when: 'day', cmd: 'verdict', file, look: true });
+  for (const when of ['day', 'reason', 'night']) for (const file of ['w1 PASS main', 'w1 PASS edited']) moves.push({ actor: 'main', when, cmd: 'verdict', file });
+  for (const when of ['day', 'night']) for (const file of ['w1 PASS replayed', 'w1 PASS reformat']) moves.push({ actor: 'main', when, cmd: 'verdict', file });
+  moves.push({ actor: 'main', when: 'reason', cmd: 'verdict', file: 'w1 PASS main', look: true }, { actor: 'main', when: 'reason', cmd: 'verdict', file: 'w1 PASS' }); // the user's word where a verifier's record exists: a verifier's PASS
   return moves;
 }
 
@@ -108,7 +124,7 @@ export async function walk(setup, { depth = 8, musts = [], least = 0, pick = () 
     for (const [actor, ...args] of seed) { const r = await run({ w1: p0.w1, w2: p0.w2, main: p0.root }[actor], args, false); assert.equal(r.code, 0, `seed: ${args.join(' ')} → ${r.tag} ${r.j.error?.message || ''}`); }
     const at = look(p0); seen.set(at.key, 'a seed'); queue.push({ s: snap(p0), route: at.key, n: 0 });
   }
-  let edges = 0;
+  let edges = 0; const tally = { verifier: 0, user: 0, refusedByDay: 0, refusedAtNight: 0, routed: 0, replayRefused: 0, reformatTaken: 0 };
   while (queue.length) {
     const at = queue.shift(), moves = movesOf().filter(pick);
     await Promise.all(copies.map(async (p) => {
@@ -149,6 +165,29 @@ export async function walk(setup, { depth = 8, musts = [], least = 0, pick = () 
           assert.ok(c.checked === p.sha[m.file.split(' ')[0]] && c.report === path.basename(p.report[m.file]) && c.report.startsWith('T-1-verify-'), `${route}: the check is not about the commit, or not from the file, the report's name says`);
           assert.ok(c.verdict !== 'PASS' || !before.blocked.has(c.checked), `${route}: a PASS for a commit that failed was taken`);
         }
+        // 8. who says PASS: a PASS goes on record only for a report a verifier is on record for as it is now, or by
+        //    day on the user's word, and then it is never called a verifier's PASS; overnight never without the record
+        const newPass = after.rec.pass && after.rec.pass.at !== before.rec.pass?.at ? after.rec.pass : null;
+        for (const c of [...after.rec.checks.slice(before.rec.checks.length).filter((x) => x.verdict === 'PASS'), ...(newPass ? [newPass] : [])]) {
+          if (p.proven.has(c.report)) assert.equal(c.by, 'verifier', `${route}: a verifier's PASS is on record as ${c.by}`);
+          else assert.ok(c.by === 'user' && c.reason === 'the user said so' && m.when === 'reason', `${route}: a PASS on record for ${c.report}, which no verifier is on record for (by ${c.by}, ${m.when})`);
+          tally[c.by]++; if (/reformat/.test(c.report)) tally.reformatTaken++;
+        }
+        if (newPass) assert.match(after.row, newPass.by === 'user' ? /\| (✅ VERIFIED|🔎 VERIFYING) passed on the user's word: the user said so · sha / : /\| (✅ VERIFIED|🔎 VERIFYING) verifier PASS /, `${route}: the status does not start with whose PASS it is`);
+        if (after.cls === 'VERIFIED' && after.rec.pass?.by === 'user') assert.match(after.row, /passed on the user's word/, `${route}: closed on the user's word, and the row does not say so`);
+        if (r.j.error?.reason === 'unproven') {
+          assert.ok(m.cmd === 'verdict' && !p.proven.has(path.basename(p.report[m.file])) && m.when !== 'reason', `${route}: refused as unproven`);
+          assert.equal(r.code, night ? 3 : 1, `${route}: unproven is exit 1 by day and 3 overnight`);
+          assert.equal(/--reason/.test(r.j.next || ''), !night, `${route}: by day NEXT names --reason, overnight it does not (${r.j.next})`);
+          // the route NEXT names first, by day and overnight: one verifier agent's own report on that commit closes the task
+          const via = /^start one verifier agent \(Agent tool\) on (\w{7}): its own report, written with the Write tool as (T-1-verify-\w{7}-r2\.md) /.exec(r.j.next || '');
+          assert.ok(via && p.sha.w1.startsWith(via[1]), `${route}: NEXT does not name the route (${r.j.next})`);
+          fs.writeFileSync(path.join(p.root, '.claude', 'reports', via[2]), fs.readFileSync(path.join(p.root, p.report['w1 PASS']), 'utf8')); verifierWrote(p.root, `.claude/reports/${via[2]}`);
+          const routed = await run(p.root, ['verdict', 'T-1', `.claude/reports/${via[2]}`, ...(m.look ? ['--look-owed'] : [])], night), end = look(p);
+          assert.ok(routed.code === 0 && !end.parked && (before.cls === 'VERIFIED' ? end.cls === 'VERIFIED' : end.rec.pass?.by === 'verifier' && end.cls === (m.look ? 'VERIFYING' : 'VERIFIED')), `${route}: the route NEXT names is a dead end (exit ${routed.tag} ${routed.j.error?.message || ''}, ${end.key})`);
+          fs.rmSync(path.join(p.root, '.claude', 'reports', via[2])); put(p, files); tally.routed++;
+          tally[night ? 'refusedAtNight' : 'refusedByDay']++; if (/replayed/.test(m.file)) tally.replayRefused++;
+        }
         if (m.cmd !== 'reopen') assert.equal(after.rec.floor, before.rec.floor, `${route}: the count was reset without the user's reopen`);
         if (r.code === 0 && m.cmd === 'verdict') assert.deepEqual([r.j.task.failedChecks, r.j.task.failLimit], [after.failed, 2], `${route}: the count the tool reports`);
         // 5. parked exactly at a limit, by verdict, with exit 0 and "parked"; then only the user moves the task, by day
@@ -168,9 +207,9 @@ export async function walk(setup, { depth = 8, musts = [], least = 0, pick = () 
         // 7. the command a refusal names as NEXT is accepted: start and ⬜ OPEN by the row they need, the others by running them
         if (r.code !== 0 && /^registry\.mjs start /.test(r.j.next || '')) assert.ok(before.cls === 'OPEN' && !before.parked, `${route}: NEXT names start, which this row refuses (${r.j.next})`);
         if (r.code !== 0 && /^registry\.mjs status T-1 "⬜ OPEN/.test(r.j.next || '')) assert.ok(ALLOWED_TO_OPEN.includes(before.cls) && !before.parked, `${route}: NEXT names ⬜ OPEN, which this row refuses`);
-        const cd = r.code !== 0 && /^cd "([^"]+)" && node "[^"]+" status T-1 "🔧 BUILT"/.exec(r.j.next || ''), vd = r.code !== 0 && /^registry\.mjs verdict T-1 (\S+)/.exec(r.j.next || '');
+        const cd = r.code !== 0 && /^cd "([^"]+)" && node "[^"]+" status T-1 "🔧 BUILT"/.exec(r.j.next || ''), vd = r.code !== 0 && /(?:^| {3}· {3}or, only on the user's word: )registry\.mjs verdict T-1 (\S+)/.exec(r.j.next || '');
         if (cd || vd) {
-          const next = cd ? await run(cd[1], ['status', 'T-1', '🔧 BUILT'], night) : await run(p.root, ['verdict', 'T-1', vd[1]], night);
+          const next = cd ? await run(cd[1], ['status', 'T-1', '🔧 BUILT'], night) : await run(p.root, ['verdict', 'T-1', vd[1], ...(/ --look-owed/.test(r.j.next) ? ['--look-owed'] : []), ...(/ --reason /.test(r.j.next) ? ['--reason', 'the user said so'] : [])], night);
           assert.equal(next.code, 0, `${route}: NEXT (${r.j.next}) is refused in turn: ${next.j.error?.message}`);
           if (cd) assert.equal((await run(cwd, args, night)).code, 0, `${route}: after its NEXT (${r.j.next}) the same command is refused again: a circle`);
           put(p, files);
@@ -182,4 +221,5 @@ export async function walk(setup, { depth = 8, musts = [], least = 0, pick = () 
   }
   for (const m of musts) assert.ok(seen.has(m), `"${m}" is never reached; reached: ${[...seen.keys()].sort().join(' | ')}`);
   assert.ok(edges > least, `${edges} commands`);
+  return tally;
 }

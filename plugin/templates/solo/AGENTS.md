@@ -43,7 +43,7 @@ Binary. Hooks enforce most; a block names the safe path: take it.
 5. Edit code only in your own worktree. Never checkout or switch branches in the main checkout.
 6. A command that needs the last one to succeed is its own call, never after `;`. Use absolute paths or `git -C`.
 7. Fetch before you branch, claim, or say what exists.
-8. The builder never closes its own task: `✅ VERIFIED` needs the fresh verifier's `{{registryDir}}/reports/<ID>-verify-<sha7>.md` with `VERDICT: PASS`; visual work also the user's look. Hooks guard it from subagents only; the main session is on trust.
+8. Nobody passes their own work: `✅ VERIFIED` needs a fresh verifier agent's own `{{registryDir}}/reports/<ID>-verify-<sha7>.md` with `VERDICT: PASS`, or by day the user's word (`--reason`); visual work also their look. A lock, no wall: a shell can forge it.
 9. Never claim a check ran when it did not. Say what you did not check.
 10. Never invent content: no made-up people, quotes, numbers, logos or facts. Placeholders are flagged in the data so they cannot publish, or left empty.
 11. Check a fact at its source before stating it to the user.

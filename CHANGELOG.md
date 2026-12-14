@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+In plain words: a session can no longer pass its own work. Until now the main session was allowed to write the file that closes a task, and after a `verify-change` run it was even told to. Now a PASS counts only when a verifier agent wrote that exact file.
+
+**Upgrade note**
+- Run the upgrade so the new hook is wired (`PostToolUse` → `report-written.mjs` in `.claude/settings.json`; your own hooks are kept). Without it no record is made and every PASS needs the by-day route below.
+- A PASS report written before the upgrade, by the main session, or by a tool without Claude Code's hooks (Codex, Cursor) is refused with `unproven`. The refusal names the one route that works by day and overnight: start one verifier agent (Agent tool) on that commit; its own report closes the task. By day also: `node .claude/tools/registry.mjs verdict T-<n> <report> --reason "<what the user said>"` (the refusal prints it as `NEXT:`). Tasks that are already verified, and a PASS already on record that waits for your look, are not asked again.
+- The new hook starts one more short process after every Write, Edit and shell command; outside a verifier agent it exits at once.
+
+**Added**
+- `report-written.mjs` (PostToolUse): records the name and content hash of each verdict file the kit's verifier agent wrote, in `.claude/.state/tasks/.written.jsonl` (refused to Edit, Write and shell writes overnight, like the task records). Only the newest line for a name counts, so a PASS the verifier itself replaced cannot be put back. The text is compared without line endings, trailing spaces and blank lines, so a formatter hook of your own does not undo a PASS. A shell write counts when the command names the report as written to; the verifier is told to use the Write tool.
+- Guard, overnight only: running or loading `report-written.mjs` or `reportWritten` by hand is refused to the main session and every subagent, and `.claude/agents/` is refused to Edit, Write and shell writes like the other guard files (a file named `verifier` there is the agent whose reports close tasks).
+- `verdict … --reason "<what the user said>"`, by day only: passes a report no verifier is on record for. The record keeps the reason and the row says "passed on the user's word", never "verifier PASS". Overnight there is no such way (exit 3).
+- `verify-change`: on PASS its last step is one more verifier agent that writes the verdict text computed in code to the reports folder, unchanged; the script compares what the agent read back and returns `verdict_file.written` and `verdict_file.path`. It uses a free place within `maxAgents`; with none left the file is reported as not written. Every PASS result carries `verdict_file.if_unproven`, the same route the tool names. `verify-plan.mjs` passes `reportsDir` when the registry folder is not `.claude`.
+
+**Changed**
+- `verdict`, and a VERIFIED status on rows closed by the file alone (built before the records, or not a git project), refuse a PASS from a report no verifier agent is on record for, or one changed since (`unproven`: exit 1 by day, 3 overnight). BLOCK and PARTIAL are taken from anyone, as before.
+- `AGENTS.md` rule 8, the verifier agent and the `verify-task` skill say so: the main session writes a workflow's BLOCK or PARTIAL file, never a PASS.
+
+**What it does not stop.** A lock on the door, not a wall: by day a session with a shell can add the record itself or run the hook by hand; by day or overnight it can have a verifier agent write a text it dictates, or reach the writer through code that builds its name at run time. Whether agents a workflow starts reach the hook was not recorded; if they do not, a `verify-change` PASS is refused and one verifier agent's own report closes it, overnight too.
+
 ## 2.7.0 (2026-12-14)
 
 In plain words: this release makes nights and parallel builders safer. Builders and verifiers are told to run tests with a throwaway home folder, so a test does not overwrite your own Claude settings (this happened on a real night on 2026-10-19); it is an instruction, not a wall. A verifier's checkout is refused when the disk is nearly full. The tool keeps a record per task: a stopped builder is replaced once, a late one cannot overwrite the new one, a task is closed only by a verifier's PASS for that exact commit, and after two failed checks it waits for you. Every night leaves a morning report. The guard reads deploys hidden in pipes, wrappers and variables. Unfinished work on a worktree name that is used again is kept. **Not proven:** no real night and no real-model test has run on this version ([status](docs/status.md)).
