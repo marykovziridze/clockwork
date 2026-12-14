@@ -30,7 +30,7 @@ test('N18 a verify-change PASS whose agents reached no hook is refused, and the 
 test('N19 a project whose tests fail for one task: its 🔧 BUILT is refused without the tool\'s own green run, the task ends ⬜ OPEN with the run on record and a second builder waits; the other task is handed in with its checks and verified', opts, async () => {
   const fx = makeProject({ tasks: TASKS.slice(0, 2), config: { commands: { build: '', lint: '', test: 'test ! -d pages || node scripts/check.mjs pages/*.txt' } } });
   const night = await runNight(fx, 'red-tests.mjs'), f = night.facts, red = f['T-1.builder'], green = f['T-2.builder'];
-  assert.match(night.launch.out, /^PASS {2}the project's checks before the night starts: test ok \(tool ran them on [0-9a-f]{7}\)$/m, 'green before the night: what goes red is the night\'s own work');
+  assert.match(night.launch.out, /^PASS {2}the project's checks before the night starts: test ok(?:, with uncommitted changes)? \(tool ran them on [0-9a-f]{7}\)$/m, 'green before the night: what goes red is the night\'s own work');
   // a builder's own word is not taken: no run of the tool on that commit
   for (const b of [red, green]) { assert.equal(b.typed.code, 1, b.typed.stdout); assert.match(last(b.typed), /^ERR T-\d: checks: test not run \(no run on [0-9a-f]{7}\)\. .*Overnight no exception is made/); assert.match(b.typed.stdout, /^NEXT: node \.claude\/tools\/isolate\.mjs check /m); }
   // T-1: the tool ran the test, short on screen, the details in the log; red is refused, and overnight --reason changes nothing
