@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const TPL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates');
@@ -19,7 +19,10 @@ for (const k of Object.keys(ENV)) if (/^(CLAUDE_|CLAUDECODE$|CLOCKWORK_|OVERNIGH
 const SCRIPTS = {
   'ok.mjs': "console.log('home ' + process.env.HOME); console.log('all fine');\n",
   'fail.mjs': "for (let i = 1; i <= 40; i++) console.log('line ' + i); console.error('AssertionError: expected 2, got 3'); process.exit(7);\n",
-  'forever.mjs': "import fs from 'node:fs'; fs.writeFileSync('.claude/.state/forever.pid', String(process.pid)); console.log('listening on 3000'); setInterval(() => {}, 1000);\n",
+  'forever.mjs': "import fs from 'node:fs'; fs.writeFileSync('.claude/.state/forever.pid', String(process.pid)); fs.writeFileSync('.claude/.state/forever.home', process.env.HOME); console.log('listening on 3000'); setInterval(() => {}, 1000);\n",
+  'env.mjs': "console.log('SKIP_E2E=' + process.env.SKIP_E2E + ' CI=' + process.env.CI + ' TOOL=' + process.env.MY_TOOL_HOME + ' PATH=' + (process.env.PATH ? 'set' : 'none'));\n",
+  'leave.mjs': "import fs from 'node:fs'; fs.mkdirSync('coverage', { recursive: true }); fs.writeFileSync('coverage/out.txt', 'x'); fs.appendFileSync('lock.txt', 'touched\\n');\n",
+  'big.mjs': "const line = 'x'.repeat(1023) + '\\n'; console.log('first line'); for (let i = 0; i < 3072; i++) process.stdout.write(line); console.log('last line');\n",
   'mark.mjs': "import fs from 'node:fs'; fs.writeFileSync('deployed.txt', 'x');\n",
 };
 let n = 0;
@@ -172,4 +175,89 @@ test('not a git project: the checks run and are shown; nothing is recorded, as t
   assert.equal(r.code, 0, r.out);
   assert.match(r.last, /^OK checks: test ok \(not a git checkout: no commit to record\)$/);
   assert.ok(!fs.readdirSync(path.join(p, '.claude', '.state', 'tasks', 'checks')).some((f) => f.endsWith('.json')));
+});
+
+// ---- after review: stopping, the environment, what the checks leave behind, tools kept in the real home
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (what, ms = 15000) => { for (const t0 = Date.now(); Date.now() - t0 < ms;) { if (what()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
+// `check` started and left running; resolves with its exit code and output when it ends.
+function startCheck(pr) {
+  for (const f of ['forever.pid', 'forever.home']) fs.rmSync(path.join(pr.p, '.claude', '.state', f), { force: true });
+  const c = spawn(process.execPath, [path.join(pr.p, '.claude', 'tools', 'isolate.mjs'), 'check'], { cwd: pr.p, env: ENV });
+  let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+  const state = (f) => { try { return fs.readFileSync(path.join(pr.p, '.claude', '.state', f), 'utf8'); } catch { return ''; } };
+  return { c, done: new Promise((r) => c.on('close', (code, signal) => r({ code, signal, out }))), started: () => until(() => state('forever.pid') && state('forever.home')), pid: () => Number(state('forever.pid')), home: () => state('forever.home') };
+}
+
+test('stopped while the second command runs (SIGTERM): that command and what it started are stopped, its temp home is gone, and the record says "stopped"', { skip: process.platform === 'win32' }, async () => {
+  const pr = project({ build: 'node scripts/ok.mjs', test: 'node scripts/forever.mjs && echo never', lint: 'node scripts/ok.mjs' });
+  const run = startCheck(pr);
+  assert.ok(await run.started(), 'the second command is running');
+  const pid = run.pid(), home = run.home();
+  run.c.kill('SIGTERM');
+  const r = await run.done, rec = pr.record();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out.trimEnd().split('\n').at(-1), /^ERR checks: stopped by SIGTERM during test: build ok, lint ok, test stopped \(tool ran them on [0-9a-f]{7}\)\. What it had started was stopped with it/);
+  assert.ok(await until(() => !alive(pid)), 'the program the stopped command had started is gone');
+  assert.ok(!fs.existsSync(home), 'its temp home is gone');
+  assert.deepEqual([rec.stopped, rec.runs.map((x) => [x.name, x.exit === 0, !!x.stopped])], ['SIGTERM', [['build', true, false], ['lint', true, false], ['test', false, true]]]);
+  assert.deepEqual(fs.readdirSync(pr.dir).filter((f) => f.startsWith('.running-')), []);
+});
+
+test('killed outright (SIGKILL): nothing can be cleaned then; the next check in that worktree stops what the killed one had started and removes its temp home, and says so', { skip: process.platform === 'win32' }, async () => {
+  const pr = project({ test: 'node scripts/forever.mjs && echo never' }, { checks: { timeoutMinutes: 0.02 } });
+  const run = startCheck(pr);
+  assert.ok(await run.started());
+  const pid = run.pid(), home = run.home();
+  run.c.kill('SIGKILL'); await run.done;
+  assert.ok(alive(pid) && fs.existsSync(home), 'left behind: no process can act on its own SIGKILL');
+  assert.equal(fs.readdirSync(pr.dir).filter((f) => f.startsWith('.running-')).length, 1);
+  const next = check(pr);
+  assert.match(next.out, /^NOTE cleaned up after a check that was killed here \(test\): what it had started, and its temp home$/m);
+  assert.ok(await until(() => !alive(pid))); assert.ok(!fs.existsSync(home));
+  assert.deepEqual(fs.readdirSync(pr.dir).filter((f) => f.startsWith('.running-')), []);
+});
+
+test('the environment is the tool\'s, not the caller\'s: a variable typed in front of the command does not reach a check; what checks.env names does, with ~ as the real home, and the record and the last line name it', () => {
+  const pr = project({ test: 'node scripts/env.mjs' });
+  const plain = check(pr, { env: { SKIP_E2E: '1', CI: 'true', MY_TOOL_HOME: '/from/the/caller' } });
+  assert.equal(plain.code, 0, plain.out);
+  assert.equal(fs.readFileSync(pr.record().runs[0].log, 'utf8').trim(), 'SKIP_E2E=undefined CI=undefined TOOL=undefined PATH=set');
+  assert.deepEqual(pr.record().env, []);
+  const set = project({ test: 'node scripts/env.mjs' }, { checks: { env: { MY_TOOL_HOME: '~/tools/browsers', CI: 'true' } } });
+  const r = check(set, { env: { SKIP_E2E: '1' } });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(fs.readFileSync(set.record().runs[0].log, 'utf8').trim(), `SKIP_E2E=undefined CI=true TOOL=${path.join(os.homedir(), 'tools', 'browsers')} PATH=set`);
+  assert.deepEqual(set.record().env, ['MY_TOOL_HOME', 'CI']);
+  assert.match(r.last, /^OK checks: test ok \(tool ran them on [0-9a-f]{7}, checks\.env MY_TOOL_HOME, CI\)/);
+  const bad = project({ test: 'node scripts/env.mjs' }, { checks: { env: { 'NOT A NAME': 'x' } } });
+  assert.match(check(bad).last, /^ERR checks\.env in \.claude\/clockwork\.json: "NOT A NAME" must be a variable name with a text value$/);
+});
+
+test('files the checks themselves leave (a coverage folder, a touched lockfile) do not make the commit\'s run dirty, on the first run or the next: they are named, with what to do; an edit of the builder\'s own still counts', () => {
+  const pr = project({ build: 'node scripts/leave.mjs', test: 'node scripts/ok.mjs' });
+  fs.writeFileSync(path.join(pr.p, 'lock.txt'), 'v1\n'); pr.git('add', '--', 'lock.txt'); pr.git('commit', '-q', '-m', 'lock');
+  for (const round of [1, 2]) {
+    const r = check(pr), rec = pr.record();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual([rec.clean, rec.dirty, rec.left], [true, [], [' M lock.txt', '?? coverage/']], `run ${round}`);
+    assert.match(r.out, /^NOTE left behind by the checks:  M lock\.txt, \?\? coverage\/\. They do not count against this commit's run\. Commit them \(git add <path>, git commit\), or undo them \(git restore <path>; delete a new file\)$/m);
+    assert.match(r.last, /^OK checks: build ok, test ok \(tool ran them on [0-9a-f]{7}\) · hand in from here: /, `run ${round}`);
+  }
+  fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'the builder forgot to commit this\n');
+  const r = check(pr);
+  assert.deepEqual([pr.record().clean, pr.record().dirty], [false, ['?? mine.txt']]);
+  assert.match(r.last, /counts for no hand-in \(\?\? mine\.txt\)/);
+});
+
+test('a tool that is not there: the ERROR line is followed by a hint at checks.env; a log over 2 MB is cut in the middle and keeps its first and last lines', () => {
+  const pr = project({ build: 'no-such-tool-clockwork --version', test: 'node scripts/big.mjs' });
+  const r = check(pr), rec = pr.record();
+  assert.equal(r.code, 1, r.out);
+  const lines = r.out.split('\n'), at = lines.findIndex((l) => l.startsWith('ERROR build: exit 127'));
+  assert.match(lines[at + 1], /^HINT the checks run with a throwaway home and a short list of environment variables\. A tool or login kept in the real home .* is named in checks\.env of \.claude\/clockwork\.json/);
+  const log = fs.readFileSync(rec.runs[1].log, 'utf8');
+  assert.ok(log.length < 1.5 * 1024 * 1024, `${log.length} bytes`);
+  assert.match(log, /^first line\n/); assert.match(log, /last line\n$/); assert.match(log, /\n… \d+ bytes cut here by isolate\.mjs check …\n/);
+  assert.doesNotMatch(check(project({ test: 'node scripts/fail.mjs' })).out, /^HINT/m, 'an ordinary failing test gets no hint');
 });
