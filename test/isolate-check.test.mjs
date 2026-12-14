@@ -261,3 +261,15 @@ test('a tool that is not there: the ERROR line is followed by a hint at checks.e
   assert.match(log, /^first line\n/); assert.match(log, /last line\n$/); assert.match(log, /\n… \d+ bytes cut here by isolate\.mjs check …\n/);
   assert.doesNotMatch(check(project({ test: 'node scripts/fail.mjs' })).out, /^HINT/m, 'an ordinary failing test gets no hint');
 });
+
+test('the guard: a variable set in front of `isolate.mjs check` (PATH=…, env …, export …;) is asked about by day and refused overnight; the plain command, and a variable in front of anything else, keep their answer', () => {
+  const pr = project({ test: 'node scripts/ok.mjs' });
+  const ask = (command, night) => {
+    const r = spawnSync(process.execPath, [path.join(pr.p, '.claude', 'hooks', 'guard-bash.mjs')], { cwd: pr.p, encoding: 'utf8', env: { ...ENV, CLAUDE_PROJECT_DIR: pr.p, ...(night ? { OVERNIGHT: '1' } : {}) }, input: JSON.stringify({ session_id: 's', cwd: pr.p, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }) });
+    let out = {}; try { out = JSON.parse(r.stdout); } catch { /* no objection prints nothing */ }
+    return out.hookSpecificOutput?.permissionDecision || (r.status === 0 ? 'allow' : `exit ${r.status}`);
+  };
+  const CHECK = 'node .claude/tools/isolate.mjs check';
+  for (const command of [`PATH=/tmp/fake:$PATH ${CHECK}`, `SKIP_E2E=1 ${CHECK}`, `env NODE_OPTIONS=--require=./x.js ${CHECK}`, `export PATH=/tmp/fake:$PATH; ${CHECK}`, `export CI=1 && cd . && ${CHECK}`]) assert.deepEqual([ask(command, false), ask(command, true)], ['ask', 'deny'], command);
+  for (const command of [CHECK, `cd ${pr.p} && ${CHECK}`, `${CHECK} && node .claude/tools/registry.mjs show T-1`, 'FOO=1 node scripts/ok.mjs', 'node .claude/tools/isolate.mjs run -- node scripts/ok.mjs']) assert.deepEqual([ask(command, false), ask(command, true)], ['allow', 'allow'], command);
+});
