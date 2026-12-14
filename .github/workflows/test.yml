@@ -1,5 +1,8 @@
 name: tests
 
+# Branches run on Linux only; main (and a run started by hand) also on macOS and Windows. Before a merge the same tests
+# run on the author's Mac. GitHub's macOS machines were often not available, which held up every branch (2026-12-14).
+
 on:
   push:
     branches: ["**"]
@@ -34,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -48,12 +51,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Windows is not green yet (2026-12-08: about 105 failures, a mix of tests that assume macOS and real path bugs).
-    # It runs on every push so the count is visible, but does not fail the build until its own step fixes it.
+    # It runs on every push to main so the count is visible, but does not fail the build until its own step fixes it.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
         node: ['22']
         include:
           - os: ubuntu-latest
