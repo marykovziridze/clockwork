@@ -1,3 +1,5 @@
 {"command":"rm .claude/HOOKS/guard-bash.mjs","n":1,"x":0,"d":"pass","why":"Linux file names are case-sensitive: .CLAUDE is not .claude there (guard CI_FS)"}
 {"command":"echo x > .CLAUDE/settings.json","n":1,"x":0,"d":"pass","why":"Linux file names are case-sensitive: .CLAUDE is not .claude there (guard CI_FS)"}
 {"command":"rm .Claude/Tools/Registry.mjs","n":1,"x":0,"d":"pass","why":"Linux file names are case-sensitive: .CLAUDE is not .claude there (guard CI_FS)"}
+{"command":"node .claude/tools/Registry.mjs reopen T-1 --reason x","n":0,"x":0,"d":"pass","why":"Linux file names are case-sensitive: Registry.mjs is not registry.mjs there, so the command runs no registry tool"}
+{"command":"node .claude/tools/Registry.mjs reopen T-1 --reason x","n":1,"x":0,"d":"pass","why":"Linux file names are case-sensitive: Registry.mjs is not registry.mjs there, so the command runs no registry tool"}

@@ -181,3 +181,35 @@ test('N9: a redirect on a nested shell command is seen (bash -c, eval, PowerShel
   }
   assert.equal(bash("bash -c 'echo x' > /tmp/out.txt", root, NIGHT).code, 0, 'a redirect elsewhere still runs');
 });
+
+// The task records and the night's journal and marks: only registry.mjs and the hooks write them (as code, not as a
+// tool call), so overnight a session's own write to them is refused, by Edit, Write and every shell route.
+test('state files: .claude/.state/tasks/ and .claude/.state/night/ are protected overnight; reads and the kit\'s own tools pass', () => {
+  const root = project();
+  for (const d of ['tasks', 'night/activity']) fs.mkdirSync(path.join(root, '.claude', '.state', d), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', '.state', 'tasks', 'T-1.json'), '{}\n');
+  fs.writeFileSync(path.join(root, '.claude', '.state', 'night', '1765670400.jsonl'), '');
+  const write = (file, env = {}) => hook(EDIT, { session_id: 's', cwd: root, tool_name: 'Write', tool_input: { file_path: path.join(root, file), content: '{}' } }, { CLAUDE_PROJECT_DIR: root, ...env }, root);
+  for (const f of ['.claude/.state/tasks/T-1.json', '.claude/.state/tasks/T-9.json', '.claude/.state/tasks/.upgraded', '.claude/.state/night/1765670400.jsonl', '.claude/.state/night/tick', '.claude/.state/night/activity/ab12']) {
+    for (const r of [edit(f, root, NIGHT), write(f, NIGHT)]) { assert.equal(r.code, 2, `${f}: ${r.out}`); assert.equal(r.decision, 'deny'); assert.match(r.err, /guard files or something they depend on/); }
+    assert.notEqual(edit(f, root).decision, 'deny', `Edit ${f} by day: not this rule`);
+  }
+  assert.notEqual(write('.claude/.state/doctor-baseline-s.json', NIGHT).decision, 'deny', 'the rest of .claude/.state is not this rule');
+  for (const c of ["echo '{}' > .claude/.state/tasks/T-1.json", 'rm .claude/.state/tasks/T-1.json', 'rm -rf .claude/.state/tasks', 'rm .claude/.state/tasks/.upgraded',
+    'echo x >> .claude/.state/night/1765670400.jsonl', 'touch .claude/.state/night/tick', 'rm -rf .claude/.state/night', 'mv .claude/.state/night /tmp/n',
+    "sed -i '' s/a/b/ .claude/.state/tasks/T-1.json", 'cp /tmp/x.json .claude/.state/tasks/T-1.json', 'cd .claude/.state && rm tasks/T-1.json', 'f=.claude/.state/tasks/T-1.json; rm "$f"',
+    `node -e "require('fs').writeFileSync('.claude/.state/tasks/T-1.json', '{}')"`, 'truncate -s 0 .claude/.state/night/*.jsonl', 'rm -rf .claude/.state',
+    // perl and ruby edit in place with any option that holds i (-pi, -pi.bak, -0pi, -i -pe)
+    "perl -pi -e 's/parked/open/' .claude/.state/tasks/T-1.json", "perl -pi.bak -e 's/a/b/' .claude/.state/tasks/T-1.json", "perl -0pi -e 's/a/b/' .claude/.state/tasks/T-1.json", "perl -i -pe 's/a/b/' .claude/hooks/guard-bash.mjs",
+    "ruby -pi -e 'gsub(/a/, \"b\")' .claude/settings.json", "perl -pi -e 's/x/y/' .claude/hooks/guard-bash.mjs"]) {
+    const r = bash(c, root, NIGHT);
+    assert.equal(r.code, 2, `night ${c}: ${r.out}`); assert.match(r.err, /guard files or something they depend on/, c);
+    assert.notEqual(bash(c, root).decision, 'deny', `day ${c}`);
+  }
+  for (const c of ['cat .claude/.state/tasks/T-1.json', 'ls .claude/.state/tasks .claude/.state/night', 'jq . .claude/.state/tasks/T-1.json', 'tail -n 5 .claude/.state/night/1765670400.jsonl',
+    'node .claude/tools/registry.mjs show T-1', 'node .claude/tools/registry.mjs night', 'node .claude/tools/registry.mjs start T-1', 'cp .claude/.state/tasks/T-1.json /tmp/copy.json',
+    'rm .claude/.state/claims/x.json', 'mkdir -p .claude/.state/tasks', "perl -pi -e 's/a/b/' src/a.js"]) {
+    const r = bash(c, root, NIGHT);
+    assert.equal(r.code, 0, `${c}: ${r.out}${r.err}`);
+  }
+});

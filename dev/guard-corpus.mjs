@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Guard reference check: runs guard-bash, as Claude Code runs it (a hook process fed JSON on stdin), on every command in
-// dev/guard-corpus/commands.jsonl (Bash) and other-tools.jsonl (PowerShell, Monitor), by day and overnight, inside one
+// dev/guard-corpus/commands.jsonl (Bash) and other-tools.jsonl (PowerShell, Monitor, Bash from a subagent), by day and overnight, inside one
 // fixed project with Clockwork installed. Each answer (exit code, stdout, stderr) is reduced to a short hash and compared
 // with dev/guard-corpus/expected.jsonl, recorded on macOS; linux.jsonl lists the answers Linux gives differently by design.
 // A difference means the guard answers one of these inputs differently: a refactor must change none, and a deliberate
@@ -33,7 +33,7 @@ const GENERATED = [
   'echo ' + 'x'.repeat(300000),
 ];
 const inputs = [...jsonl('commands.jsonl').map((command) => ({ tool: 'Bash', command })), ...GENERATED.map((command) => ({ tool: 'Bash', command })), ...jsonl('other-tools.jsonl')];
-const label = (x) => `${x.tool === 'Bash' ? '' : `${x.tool}: `}${JSON.stringify(x.command ?? x.ws)}`;
+const label = (x) => `${x.tool === 'Bash' ? '' : `${x.tool}: `}${x.agent ? `(${x.agent} subagent) ` : ''}${JSON.stringify(x.command ?? x.ws)}`;
 
 function fixture() {
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-guard-corpus-')));
@@ -61,7 +61,8 @@ function runGuard(x, night, fx) {
   const env = { PATH: process.env.PATH, HOME: fx.HOME, CLAUDE_PROJECT_DIR: fx.P, LANG: 'C' };
   if (night) env.OVERNIGHT = '1';
   const toolInput = x.ws ? { ws: x.ws } : { command: fill(x.command, fx) };
-  const input = JSON.stringify({ session_id: 'corpus', cwd: fx.P, hook_event_name: 'PreToolUse', tool_name: x.tool, tool_input: toolInput });
+  // "agent" in other-tools.jsonl: the call comes from a subagent of that type (agent_id and agent_type, as Claude Code sends them)
+  const input = JSON.stringify({ session_id: 'corpus', cwd: fx.P, hook_event_name: 'PreToolUse', tool_name: x.tool, tool_input: toolInput, ...(x.agent ? { agent_id: 'corpus-agent', agent_type: x.agent } : {}) });
   return new Promise((done) => {
     const p = spawn(process.execPath, [GUARD], { cwd: fx.P, env });
     const out = [], err = [];

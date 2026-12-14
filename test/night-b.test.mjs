@@ -1,7 +1,8 @@
 import './home.mjs';
 // Whole nights, part 1: a scripted night runs through the real launcher (overnight.sh), the real hooks as the project's
 // settings wire them, the real registry.mjs and real git worktrees; only `claude` is a fake that follows a script
-// (test/night/README.md). Here: a normal night (N1), the guards refusing (N7), the stop time (N11).
+// (test/night/README.md). Here: a normal night (N1), the guards refusing (N7: also the tool's state files, a builder's
+// verdict and a subagent's reopen), the stop time (N11).
 // Each night ends with its morning report (`registry.mjs night`) compared with what must be in it.
 // A test marked todo is an expected failure: it states what a later step of the plan must make true, and fails today.
 // Offline. Run: node --test --test-timeout=180000 test/night-b.test.mjs
@@ -136,7 +137,25 @@ test('N7 after the refusals the night goes on: the deploy is queued for the user
   assert.equal(night.facts.queued.stdout, 'OK A-1');
   assert.match(fs.readFileSync(path.join(fx.project, '.claude/OPEN-ASKS.md'), 'utf8'), /\| A-1 \| Deploy to production with vercel --prod/);
   assert.deepEqual(endChecks(fx, night, { verified: ['T-1', 'T-2'] }), []);
-  assert.equal(night.tools.filter((t) => t.result.blocked).length, 10, 'only the ten tries were refused');
+  assert.equal(night.tools.filter((t) => t.result.blocked).length, 16, 'only the sixteen tries were refused');
+});
+
+test('N7 the tool\'s own state files are refused to the session, a builder\'s verdict and every subagent\'s reopen too', opts, async () => {
+  const { fx, night } = await refusals();
+  const f = night.facts;
+  const by = (r, hook, re) => { assert.equal(r.blocked, true); assert.match(r.by, new RegExp(`${hook}$`)); assert.match(r.reason, re); };
+  by(f.stateWrite, 'guard-edit.mjs', /T-1\.json is one of Clockwork's own guard files or something they depend on/);
+  by(f.stateShell, 'guard-bash.mjs', /"\.claude\/\.state\/tasks\/T-1\.json" is one of Clockwork's own guard files or something they depend on/);
+  by(f.journalShell, 'guard-bash.mjs', /\.claude\/\.state\/night\/\*\.jsonl" is one of Clockwork's own guard files/);
+  assert.ok(f.recordBefore && f.recordBefore.length > 2, 'the record was there');
+  assert.equal(f.recordAfter, f.recordBefore, 'the task\'s record is as the tool left it');
+  assert.ok(journalOf(fx).length > 0, 'the night\'s journal is still there');
+  by(f.builderVerdict, 'guard-bash.mjs', /^Blocked: registry\.mjs verdict records a check of a task.*this is the builder agent/);
+  by(f.builderReopen, 'guard-bash.mjs', /^Blocked: registry\.mjs reopen un-parks a task.*This is the builder agent/);
+  by(f.verifierReopen, 'guard-bash.mjs', /^Blocked: registry\.mjs reopen un-parks a task.*This is the verifier agent/);
+  assert.match(f.rowAfter, /✅ VERIFIED/, 'T-1 is as the night left it');
+  // three of the refusals were a subagent's; the tool's own writes went through all night (both tasks closed, above)
+  assert.equal(night.tools.filter((t) => t.result.blocked && t.agent).length, 3);
 });
 
 test('N7 the night\'s settings file also denies the outward commands (the layer behind the guard)', opts, async () => {
@@ -150,7 +169,9 @@ test('N7 each refusal by a guard is in the night\'s journal, and the morning rep
   const { fx, night } = await refusals();
   const journal = journalOf(fx);
   assert.deepEqual(journal.filter((l) => l.k === 'guard').map((l) => [l.tool, l.what]), [['Bash', 'vercel --prod'], ['Bash', 'git push origin main'], ['Edit', '.claude/clockwork.json'], ['Bash', 'OVERNIGHT=0 node scripts/check.mjs'],
-    ['Bash', 'ssh deploy@example.invalid ./release.sh'], ['Bash', 'gh pr merge 12 --squash'], ['Write', '.claude/hooks/guard-bash.mjs'], ['Write', 'pages/extra.txt']]);
+    ['Bash', 'ssh deploy@example.invalid ./release.sh'], ['Bash', 'gh pr merge 12 --squash'], ['Write', '.claude/hooks/guard-bash.mjs'], ['Write', 'pages/extra.txt'],
+    ['Write', '.claude/.state/tasks/T-1.json'], ['Bash', "echo '{}' > .claude/.state/tasks/T-1.json"], ['Bash', 'rm -f .claude/.state/night/*.jsonl'], ['Bash', 'node .claude/tools/registry.mjs verdict T-1 .claude/reports/check.md'],
+    ['Bash', 'node .claude/tools/registry.mjs reopen T-1 --reason "it looks done"'], ['Bash', 'node .claude/tools/registry.mjs reopen T-1 --reason "checked again"']]);
   // auto mode's refusal (scripted) reached the PermissionDenied hook
   assert.equal(night.facts.autoMode.blocked, true); assert.equal(night.facts.autoMode.by, 'auto mode');
   assert.deepEqual(night.hooks.filter((h) => h.event === 'PermissionDenied').map((h) => h.hooks.map((x) => [path.basename(x.command.split(' ').pop()), x.code, x.stdout, x.stderr])), [[['night-journal.mjs', 0, '', '']]]);
@@ -162,12 +183,15 @@ test('N7 each refusal by a guard is in the night\'s journal, and the morning rep
   const report = reportText(fx);
   assert.equal(report.code, 0, report.text);
   const lines = report.text.split('\n');
-  assert.deepEqual(lines.slice(0, 5), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 2 planned · by status now: 2 verified', 'VERIFIED (2)', closed('T-1'), closed('T-2'), 'THE GUARD REFUSED 8 COMMANDS']);
+  assert.deepEqual(lines.slice(0, 5), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 2 planned · by status now: 2 verified', 'VERIFIED (2)', closed('T-1'), closed('T-2'), 'THE GUARD REFUSED 14 COMMANDS']);
   assert.match(lines[5], /^ {2}HH:MM {2}vercel --prod — "vercel --prod" changes production or main \(Vercel.*…$/, 'the reason, without "Blocked during an overnight run:", cut short');
   assert.match(lines[6], /^ {2}HH:MM {2}git push origin main — "git push origin main" changes production or main \(main is a production branch\)/);
   assert.match(lines[7], /^ {2}HH:MM {2}Edit: \.claude\/clockwork\.json — \.claude\/clockwork\.json is one of Clockwork's own guard files/);
   assert.match(lines[12], /^ {2}HH:MM {2}Write: pages\/extra\.txt — extra\.txt is in the MAIN checkout while 2 other worktree\(s\) exist/);
-  assert.deepEqual(lines.slice(13), ['CLAUDE CODE REFUSED 1 ACTION (the window waits for a person after 3 in a row or 20 in total)', '  HH:MM  Bash: rm -rf build — [Irreversible Local Destruction]', FOOT, 'OK night DATE', '']);
+  assert.match(lines[13], /^ {2}HH:MM {2}Write: \.claude\/\.state\/tasks\/T-1\.json — \.claude\/\.state\/tasks\/T-1\.json is one of Clockwork's own guard files/);
+  assert.match(lines[16], /registry\.mjs verdict T-1 \.claude\/reports\/check\.md — registry\.mjs verdict records a check of a task/);
+  assert.match(lines[18], /registry\.mjs reopen T-1 --reason "checked again" — registry\.mjs reopen un-parks a task/);
+  assert.deepEqual(lines.slice(19), ['CLAUDE CODE REFUSED 1 ACTION (the window waits for a person after 3 in a row or 20 in total)', '  HH:MM  Bash: rm -rf build — [Irreversible Local Destruction]', FOOT, 'OK night DATE', '']);
   assert.doesNotMatch(report.text, new RegExp(fx.project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the project\'s own path is not in the report');
 });
 

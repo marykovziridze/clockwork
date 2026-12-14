@@ -43,6 +43,8 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
 // Overnight: a shell write onto anything the guards depend on (A-16; verify-g1 N1, N2). The guards are the only thing
 // standing between an unattended session and a production deploy; a session that changes them, the module they import
 // (.claude/tools/registry.mjs), the settings that wire them or the clockwork.json they read could switch them off.
+// So could one that rewrites what the night's rules are decided from: the task records (.claude/.state/tasks/) and the
+// night's journal and marks (.claude/.state/night/), which only registry.mjs and the hooks write.
 // Paths are RESOLVED, not spelled: relative to the command's folder (cd tracked), $PWD/$HOME/$CLAUDE_PROJECT_DIR/~
 // filled in, globs expanded on disk, symlinks followed, letter case ignored where the disk ignores it (macOS, Windows).
 // Then ANY command that names such a path is a write unless it is a known reader (cat, ls, grep, git diff/add/commit,
@@ -51,7 +53,7 @@ export function registryWrite(e, cwd, regDirName = '.claude', extra = new Set())
 // read from a pipe cannot be checked and is refused), recursive deletes of a folder that holds .claude (rm -rf .,
 // find . -name '*.mjs' -delete, git clean -dx), and inline code (node -e, python -c) that writes a guard path.
 const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
-const GUARD_PATH = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)(/.*)?$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.(claude|codex)$|(^|/)\.claude/\.state(/overnight[^/]*)?$`, CI_FS ? 'i' : '');
+const GUARD_PATH = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)(/.*)?$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.(claude|codex)$|(^|/)\.claude/\.state(/overnight[^/]*|/(tasks|night)(/.*)?)?$`, CI_FS ? 'i' : '');
 const fold = (p) => (CI_FS ? p.toLowerCase() : p);
 const slashes = (p) => p.split(path.sep).join('/').replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
 // The real path of the longest part that exists, plus the rest (a symlinked folder resolves to its target).

@@ -88,10 +88,12 @@ const warn = (msg) => (process.env.OVERNIGHT === '1'
   : out({ systemMessage: `clockwork guard-edit: ${msg}. This edit was NOT checked.` }));
 // The guards' own files and what they depend on (A-16; verify-g1 N1, N2), as a path relative to anything:
 // .claude/hooks/…, .claude/tools/… (registry.mjs, which both guards import), .claude/*settings*.json,
-// .claude/clockwork.json, .codex/hooks.json. Resolved, not spelled: a symlinked folder is followed (real path of the
+// .claude/clockwork.json, .codex/hooks.json, the night's own state (.claude/.state/overnight*) and what only registry.mjs
+// and the hooks write: the task records (.claude/.state/tasks/) and the night's journal and marks (.claude/.state/night/).
+// Resolved, not spelled: a symlinked folder is followed (real path of the
 // part that exists), and letter case is ignored where the disk ignores it (macOS, Windows: .claude/HOOKS is the folder).
 const CI_FS = process.platform === 'darwin' || process.platform === 'win32';
-const GUARD_FILE = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)/.+$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.claude/\.state/overnight[^/]*$`, CI_FS ? 'i' : '');
+const GUARD_FILE = new RegExp(String.raw`(^|/)\.claude/(hooks|tools)/.+$|(^|/)\.claude/[^/]*settings[^/]*\.json$|(^|/)\.claude/clockwork\.json$|(^|/)\.codex/hooks\.json$|(^|/)\.claude/\.state/(overnight[^/]*|(tasks|night)/.+)$`, CI_FS ? 'i' : '');
 function realish(abs) {
   const tail = [];
   for (let head = abs; ;) {

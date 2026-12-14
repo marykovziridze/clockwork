@@ -22,3 +22,27 @@
 {"tool":"Monitor","command":"git add -A"}
 {"tool":"Monitor","command":"vercel --prod"}
 {"tool":"Monitor","ws":"wss://example.com/stream"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs verdict T-2 .claude/reports/check.md"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs verdict T-2 \"$REPORT\""}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs --json verdict T-2 r.md"}
+{"tool":"Bash","agent":"builder","command":"bash -c 'node .claude/tools/registry.mjs verdict T-2 r.md'"}
+{"tool":"Bash","agent":"general-purpose","command":"node .claude/tools/registry.mjs verdict T-2 r.md"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs verdict T-2 .claude/reports/check.md"}
+{"tool":"Bash","agent":"clockwork-sessions:verifier","command":"node .claude/tools/registry.mjs verdict T-2 r.md"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs reopen T-2 --reason \"the user said go on\""}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs reopen T-2 --reason x"}
+{"tool":"Bash","agent":"clockwork-sessions:verifier","command":"cd .claude; node tools/registry.mjs reopen T-2 --reason x"}
+{"tool":"Bash","agent":"Explore","command":"sh -c 'node .claude/tools/registry.mjs reopen T-2 --reason x'"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs append T-2 \"the verdict is owed; reopen needs the user\""}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs show T-2 | grep -i verdict"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs mint A --title \"reopen T-2 after the verdict\""}
+{"tool":"Bash","agent":"builder","command":"echo '{}' > .claude/.state/tasks/T-1.json"}
+{"tool":"Bash","agent":"builder","command":"npm test"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/Registry.mjs reopen T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/regis*.mjs reopen T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"C=reopen; node .claude/tools/registry.mjs $C T-1 --reason x"}
+{"tool":"Bash","agent":"builder","command":"cat x | xargs node .claude/tools/registry.mjs"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs $C T-1 r.md"}
+{"tool":"Bash","agent":"builder","command":"echo reopen T-1 --reason x | xargs node .claude/tools/registry.mjs"}
+{"tool":"Bash","agent":"builder","command":"C=show; node .claude/tools/registry.mjs $C T-1"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs show \"$ID\""}

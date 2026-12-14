@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { parseShell } from './parse-shell.mjs';
 import { PS_NET_WRITE, PS_OPAQUE_TEXT, opaque } from './powershell.mjs';
-import { flatten } from './flatten.mjs';
+import { POSITIONAL, flatten } from './flatten.mjs';
 import { R, effectiveDir, parseGit } from './git.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { INTERP, directUpload, effectWord, inlineDeploy, isDeployScript, offloadedScript, tableVerdict, unknownEffect, uploadingScript } from './production-verdict.mjs';
@@ -104,6 +104,9 @@ export function evaluate(command, ctx) {
         rules.push(`built-in table, ${t.row.tool}: ${what} (overnight: refused; by day: ${w ? 'asked, effect word' : 'no question'})`);
       } else if (t) rules.push(`built-in table, ${t.row.tool}: a preview, dry run or read`);
       if (t && e.viaXargs && ctx.overnight && !certain && !nightOnly) { nightOnly = `${e.prog} takes more arguments from a pipe (xargs), which cannot be read`; rules.push(`xargs (overnight only): ${nightOnly}`); }
+      // By day the same, when no sub-command is written out: xargs's input picks what the tool does (cat list | xargs vercel).
+      if (t && e.viaXargs && !ctx.overnight && !certain && !(e.argw || []).some((w) => !w.dyn && !w.s.startsWith('-') && !POSITIONAL.test(w.s))) { certain = `${e.prog} takes its sub-command from xargs's input, which cannot be read`; rules.push(`xargs: ${certain}`); }
+      if (g && e.viaXargs && !certain && (g.sub === 'push' || !g.sub || (e.argw || []).some((w) => w.dyn && w.s === g.sub))) { certain = `git ${g.sub === 'push' ? 'push takes what it pushes' : 'takes its sub-command'} from xargs's input, which cannot be read`; rules.push(`xargs: ${certain}`); }
       const pat = L().prod.find((re) => re.test(text));
       if (pat && !certain) { certain = `matches clockwork.json productionPatterns or commands.productionDeploy`; rules.push(`clockwork.json: ${pat.source.slice(4, -1)}`); }
       if (e.push && e.push.targetsMain && !certain) { certain = e.push.why; rules.push(`git: ${e.push.why}`); }

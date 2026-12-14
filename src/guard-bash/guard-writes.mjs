@@ -45,6 +45,8 @@ export function guardFileWrite(e, cwd, ctx = { cwd }, k = 0, res = [e], taint = 
   }
   if (bn === 'find') return findReachesGuard(e, ctx, dir);
   if (INTERP.has(lang) || SHELLS.has(lang)) {
+    // perl -pi -e '…' file, ruby -pi.bak, perl -0pi: any option that holds "i" edits the named files in place
+    if ((lang === 'perl' || lang === 'ruby') && args.some((a) => /^-(?![MmIeErx])[A-Za-z0-9]*i/.test(a))) { const h = named(); if (h) return h; }
     const flags = INLINE_FLAG[lang] || [];
     const ci = args.findIndex((x) => flags.includes(x));
     if (ci >= 0) {

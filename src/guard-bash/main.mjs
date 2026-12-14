@@ -32,8 +32,11 @@
 // overnight): registries are written by registry.mjs only (AGENTS.md hard rule 3).
 //
 // Not covered (a seatbelt, not a boundary; the permission system and auto mode are the other layers):
-// `$VAR add -A` (program unknown), git inside `bash script.sh`, `curl ... | sh`, `node -e 'execSync("git ...")'`,
+// `$VAR add -A` (program unknown), git inside `bash script.sh`, `node -e 'execSync("git ...")'`, `echo … | node`,
 // git aliases, shell functions, and what a script run by name does (`./up.sh` is not read; `bash up.sh` is: WHY.md).
+// What a program is handed outside its words (xargs input, a shell's standard input, a variable or BASH_ENV set for an
+// inner shell, `script`) is read where the command line holds it; where it does not (`curl ... | sh`, `cat x | xargs
+// env`) the command is asked about by day and refused overnight (inputs.mjs).
 // Overnight, changing OVERNIGHT is refused in the shell forms (evaluate.mjs changesNight), not through node -e, a script,
 // exec -c, read, printf -v, a for loop or PowerShell.
 // guard-bash source: Hook entry: reads the input, runs evaluate and prints the decision. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
@@ -41,9 +44,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REG, offloadNote } from './context.mjs';
+import { parseShell } from './parse-shell.mjs';
 import { psNormalize } from './powershell.mjs';
+import { flatten } from './flatten.mjs';
 import { R, REGTOOL, realp } from './git.mjs';
 import { S } from './production-helpers.mjs';
+import { spellings } from './guard-paths.mjs';
 import { evaluate } from './evaluate.mjs';
 import { configBroken, configOffloaded, configShapeError, ctxFromConfig, loadConfig, resolveRoot } from './config.mjs';
 export { parseShell } from './parse-shell.mjs';
@@ -176,10 +182,39 @@ function overnightLaunch(input) {
 // time is not seen (AGENTS.md rule 8).
 const VERDICT_NAME = /(?<![\w-])[A-Z]+-\d+-verify-[0-9a-f]{7,40}\b/i;
 const WRITE_HINT = /[^2&]>|^>|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bdd\b|\bln\b|registry\.mjs|\bsed\s+-i|\bperl\b|\bpython3?\b|\bnode\b|\bruby\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bCopy-Item\b|\bMove-Item\b|\bNew-Item\b/i;
-export function verdictCommand(command, agentType) {
-  if (!agentType || /^(?:clockwork-sessions:)?verifier$/.test(agentType)) return null;
+// The same subagents are refused `registry.mjs verdict` by name (it records a check and can close or park the task),
+// and every subagent, the verifier too, is refused `registry.mjs reopen` (un-parking is the user's answer, carried by
+// the main session). By day and overnight. The command is the first word after registry.mjs that is not an option, as
+// registry.mjs reads it, in every nesting the guard reads. The script is known by its resolved name: a glob is
+// expanded on disk, letter case is ignored where the disk ignores it, and (for this check only) a variable the line
+// set is filled in on the outer line too. A command the guard cannot read (a variable the line does not set, xargs
+// input) is refused to every subagent, as it could be either: '?' in the list.
+const REG_BOOLS = new Set(['--dry-run', '--replace-claim', '--json', '--write', '--look-owed']);
+const REG_SCRIPT = /(^|[\\/])registry\.mjs$/i;
+function registryCommands(command, powershell, cwd) {
+  const res = [], out = [], ctx = { cwd: cwd || process.cwd(), powershell };
+  try { flatten(parseShell(command), ctx, res, { vdir: null, fill: true }, 0); } catch { return out; }
+  const isReg = (a, dir) => { try { return spellings(a, dir, ctx).some((p) => REG_SCRIPT.test(p) && (p.endsWith('registry.mjs') || process.platform === 'darwin' || process.platform === 'win32')); } catch { return REG_SCRIPT.test(a); } };
+  for (const e of res) {
+    const all = [e.raw || e.prog || '', ...(e.args || [])], dir = e.vdir || ctx.cwd;
+    const i = all.findIndex((a) => isReg(a, dir));
+    if (i < 0) continue;
+    let word = null;
+    for (let k = i + 1; k < all.length; k++) { if (!all[k].startsWith('--')) { word = all[k]; break; } if (!REG_BOOLS.has(all[k])) k++; }
+    out.push(word === null ? (e.viaXargs ? '?' : '') : /[$`]|[<>]\(…\)/.test(word) && (e.argw || []).some((w) => w.dyn && w.s === word) ? '?' : word);
+  }
+  return out;
+}
+export function verdictCommand(command, agentType, powershell = false, cwd = undefined) {
+  if (!agentType) return null;
+  const verifier = /^(?:clockwork-sessions:)?verifier$/.test(agentType);
+  const words = registryCommands(command, powershell, cwd);
+  if (words.includes('?')) return `Blocked: the guard cannot read which registry.mjs command this runs (it is held in a variable the line does not set, or comes from xargs's input), and a subagent may not run verdict (unless it is the verifier) or reopen. This is the ${agentType} agent. Write the command out in full.`;
+  if (words.includes('reopen')) return `Blocked: registry.mjs reopen un-parks a task, which is the user's answer; the main session runs it on the user's word, never a subagent. This is the ${agentType} agent. Report what you found and leave the task parked.`;
+  if (verifier) return null;
   if (/registry\.mjs\b[\s\S]*\bstatus\b[\s\S]*✅/.test(command)) return `Blocked: only the main session closes a task, after the verifier's PASS; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
   if (VERDICT_NAME.test(command) && WRITE_HINT.test(command)) return `Blocked: this command names a verifier's verdict file (reports/<ID>-verify-<sha7>.md), which closes a task, next to something that can write it. Only the verifier agent writes it; this is the ${agentType} agent (AGENTS.md hard rule 8). Read it with the Read tool if you need its findings.`;
+  if (words.includes('verdict')) return `Blocked: registry.mjs verdict records a check of a task, which can close or park it. Only the verifier agent or the main session runs it; this is the ${agentType} agent (AGENTS.md hard rule 8). Set 🔧 BUILT and report what you did.`;
   return null;
 }
 
@@ -221,7 +256,7 @@ async function main() {
   const off = configOffloaded(cfg);
   if (broken) result.warnings.unshift(`${broken.file} ${broken.shape ? 'holds a wrong value' : 'is not valid JSON'} (${broken.why}): checked with the built-in rules only (registry folder .claude, the built-in production table); fix the file. Overnight every command is blocked until it is fixed`);
   if (off) result.warnings.unshift(`${offloadNote(off)} (checked with the built-in defaults${ctx.overnight ? '; this project\'s own productionPatterns and commands.productionDeploy were NOT matched' : ''})`);
-  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '');
+  const v = verdictCommand(command, typeof input.agent_id === 'string' && input.agent_id ? String(input.agent_type || 'unnamed') : '', powershell, cwd);
   if (v) result.findings.unshift({ deny: v });
   const deny = result.findings.find((f) => f.deny);
   if (deny) emit('deny', deny.deny, result.warnings);
