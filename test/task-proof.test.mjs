@@ -158,3 +158,30 @@ test('the morning report adds the facts to the task: the checks a hand-in rests 
   const green = reg(p.root, ['night']).out;
   assert.match(green, new RegExp(`T-1 .*attempt 1: handed in ${p.s7}, checks: build ok, test ok \\(tool ran them on ${p.s7}\\)`), green);
 });
+
+// ---- after review
+test('what set a run apart is in the row and on record: the variables checks.env named, and the files the checks left behind; show also prints the commands that ran', () => {
+  const p = started(); ran(p, p.w1, p.sha, { build: 0, test: 0 }, { env: ['PLAYWRIGHT_BROWSERS_PATH', 'CI'], left: [' M package-lock.json', '?? coverage/', '?? a', '?? b'] });
+  assert.equal(built(p).code, 0);
+  assert.ok(p.row('T-1').endsWith(`| 🔧 BUILT · checks: build ok, test ok (tool ran them on ${p.s7}, checks.env PLAYWRIGHT_BROWSERS_PATH, CI) · left behind by the checks: M package-lock.json, ?? coverage/, ?? a and 1 more |`), p.row('T-1'));
+  const proof = p.open().proof;
+  assert.deepEqual([proof.state, proof.env, proof.left.length], ['green', ['PLAYWRIGHT_BROWSERS_PATH', 'CI'], 4]);
+  const show = reg(p.root, ['show', 'T-1']).lines;
+  assert.ok(show.includes('ran: build = node build.mjs · test = node test.mjs'), show.join('\n'));
+  // a run that was stopped midway is a failed one, in its own word
+  const q = started(); ran(q, q.w1, q.sha, { build: 0, test: 1 }, { stopped: 'SIGTERM' });
+  const rec = JSON.parse(fs.readFileSync(path.join(q.state, 'tasks', 'checks', `${q.sha}.json`), 'utf8')); rec.runs[1].stopped = true; fs.writeFileSync(path.join(q.state, 'tasks', 'checks', `${q.sha}.json`), JSON.stringify(rec));
+  const r = built(q);
+  assert.equal(r.tag, '1 checks-failed'); assert.match(r.j.error.message, /^T-1: checks: build ok, test stopped \(tool ran them on /);
+});
+
+test('a worktree made before the upgrade has an isolate.mjs without `check`: NEXT names the main checkout\'s copy, which checks the worktree it is run from', () => {
+  const p = started();
+  const rel = path.join('.claude', 'tools', 'isolate.mjs');
+  for (const [root, text] of [[p.root, "if (verb === 'check') return await check(rest);\n"], [p.w1, "throw new Refusal('usage: isolate.mjs checkout <sha> | run | clean');\n"]]) { fs.mkdirSync(path.join(root, '.claude', 'tools'), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); }
+  const r = built(p);
+  assert.equal(r.tag, '1 checks-not-run');
+  assert.ok(r.j.next.startsWith(`node "${path.join(fs.realpathSync(p.root), rel)}" check   (from w1: this worktree's own isolate.mjs is older and has no check;`), r.j.next);
+  fs.writeFileSync(path.join(p.w1, rel), "if (verb === 'check') return await check(rest);\n");
+  assert.ok(built(p).j.next.startsWith(`${CHECK} `));
+});
