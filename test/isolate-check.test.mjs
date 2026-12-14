@@ -28,6 +28,11 @@ const SCRIPTS = {
   'env.mjs': "console.log('SKIP_E2E=' + process.env.SKIP_E2E + ' CI=' + process.env.CI + ' TOOL=' + process.env.MY_TOOL_HOME + ' PATH=' + (process.env.PATH ? 'set' : 'none'));\n",
   'leave.mjs': "import fs from 'node:fs'; fs.mkdirSync('coverage', { recursive: true }); fs.writeFileSync('coverage/out.txt', 'x'); fs.appendFileSync('lock.txt', 'touched\\n');\n",
   'big.mjs': "const line = 'x'.repeat(1023) + '\\n'; console.log('first line'); for (let i = 0; i < 3072; i++) process.stdout.write(line); console.log('last line');\n",
+  // a healthy start: a setup command that counts its runs per checkout, and a suite with one old failure, one more
+  // while broken.txt is there, none once fixed.txt is; the lines are as test runners print them
+  'setup.mjs': "import fs from 'node:fs'; fs.appendFileSync('.claude/.state/setup.log', 'ran\\n'); console.log('installed');\n",
+  'suite.mjs': "import fs from 'node:fs'; const bad = []; if (!fs.existsSync('fixed.txt')) bad.push('not ok 1 - the old one'); if (fs.existsSync('broken.txt')) bad.push('not ok 2 - the page'); console.log('ok 3 - fine'); for (const l of bad) console.log(l); process.exit(bad.length ? 1 : 0);\n",
+  'runners.mjs': "for (const l of ['\\x1b[31m✖ adds numbers (1.234ms)\\x1b[39m', 'not ok 3 - legacy date parser', ' FAIL  src/a.test.ts > suite > name 12ms', '--- FAIL: TestX (0.00s)', 'test foo::bar ... FAILED', '● Suite › renders', 'ok 1 - fine', 'Error: expected 2', '✖ adds numbers (7.5ms)']) console.log(l); process.exit(1);\n",
   'mark.mjs': "import fs from 'node:fs'; fs.writeFileSync('deployed.txt', 'x');\n",
 };
 let n = 0;
@@ -319,4 +324,78 @@ test('`check | head`: a reader that stops listening does not stop the checks or 
   assert.match(r.stdout, /^build ok · \d+ s\n$/);
   assert.doesNotMatch(r.stderr, /EPIPE|Unhandled/);
   assert.deepEqual(pr.record().runs.map((x) => [x.name, x.exit]), [['build', 0], ['lint', 0], ['test', 7]]);
+});
+
+// ---- a healthy start
+const worktree = (pr, name) => { const wt = path.join(TMP, `wt-${name}-${n}`); pr.git('worktree', 'add', '-q', '-b', name, wt); const g = (...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', env: ENV }).trim(); return { wt: fs.realpathSync(wt), g, commit: (file, text) => { if (text === null) g('rm', '-q', '--', file); else { fs.writeFileSync(path.join(wt, file), text); g('add', '--', file); } g('commit', '-q', '-m', file); return g('rev-parse', 'HEAD'); } }; };
+const setupRuns = (dir) => { try { return fs.readFileSync(path.join(dir, '.claude', '.state', 'setup.log'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+
+test('commands.setup runs once per worktree, before the checks, through the same machinery and on record; not again in that worktree, and not at all when it is empty or no check is configured', () => {
+  const pr = project({ setup: 'node scripts/setup.mjs', test: 'node scripts/ok.mjs' });
+  const first = check(pr);
+  assert.equal(first.code, 0, first.out);
+  assert.deepEqual(first.lines.map((l) => l.replace(/\d+ s/, 'N s')).slice(0, 2), ['setup ok · N s', 'test ok · N s']);
+  assert.match(first.last, /^OK checks: setup ok, test ok \(tool ran them on [0-9a-f]{7}\) · hand in from here: /);
+  const rec = pr.record();
+  assert.deepEqual([rec.clean, rec.runs.map((x) => [x.name, x.cmd, x.exit])], [true, [['setup', 'node scripts/setup.mjs', 0], ['test', 'node scripts/ok.mjs', 0]]]);
+  assert.match(fs.readFileSync(rec.runs[0].log, 'utf8'), /^installed$/m);
+  const again = check(pr);
+  assert.match(again.last, /^OK checks: test ok \(/);
+  assert.equal(setupRuns(pr.p), 1, 'once per worktree');
+  const w = worktree(pr, 't1-setup');
+  assert.match(check(pr, { cwd: w.wt }).last, /^OK checks: setup ok, test ok \(/);
+  w.commit('more.txt', 'x\n');
+  assert.match(check(pr, { cwd: w.wt }).last, /^OK checks: test ok \(/);
+  assert.deepEqual([setupRuns(pr.p), setupRuns(w.wt)], [1, 1]);
+  for (const commands of [{ setup: '  ', test: 'node scripts/ok.mjs' }, { setup: 'node scripts/setup.mjs' }]) { const q = project(commands); check(q); assert.equal(setupRuns(q.p), 0, JSON.stringify(commands)); }
+});
+
+test('a setup that fails: the checks are not run on top of it, the ERROR line names it, the run counts for no hand-in, and the next check tries it again', () => {
+  const pr = project({ setup: 'node scripts/gate.mjs', test: 'node scripts/ok.mjs' });
+  const r = check(pr);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^setup FAILED \(exit 1\)/m); assert.match(r.out, /^ERROR setup: exit 1 · full output: /m);
+  assert.match(r.last, /^ERR checks: setup failed \(exit 1\) \(tool ran them on /);
+  assert.deepEqual(pr.record().runs.map((x) => [x.name, x.exit]), [['setup', 1]]);
+  fs.writeFileSync(path.join(pr.p, 'scripts', 'gate.mjs'), '\n'); pr.git('add', '--', 'scripts/gate.mjs'); pr.git('commit', '-q', '-m', 'setup works');
+  assert.match(check(pr).last, /^OK checks: setup ok, test ok \(/);
+});
+
+test('a failed check\'s record holds the lines of its output that name what failed, as test runners print them, without times, colours or counters', () => {
+  const pr = project({ build: 'node scripts/ok.mjs', test: 'node scripts/runners.mjs' });
+  assert.equal(check(pr).code, 1);
+  const runs = pr.record().runs;
+  assert.deepEqual(runs[1].fails, ['--- FAIL: TestX', 'FAIL src/a.test.ts > suite > name', 'not ok - legacy date parser', 'test foo::bar ... FAILED', '● Suite › renders', '✖ adds numbers']);
+  assert.equal(runs[0].fails, undefined, 'a check that passed names nothing');
+});
+
+test('end to end, one old red test: the launch check\'s run is the base, start says so, an unrelated change is handed in labelled and never green, a new failure on top is refused, and the fix is green', () => {
+  const pr = project({ test: 'node scripts/suite.mjs' });
+  assert.match(reg(pr, pr.p, ['mint', 'T', '--title', 'a task']).last, /^OK T-1$/);
+  assert.equal(check(pr).code, 1, 'red before any work'); // as the night's launch runs it
+  const base = pr.head().slice(0, 7), w = worktree(pr, 't1-old');
+  assert.equal(reg(pr, w.wt, ['start', 'T-1']).last, `OK T-1 attempt 1 started (${path.basename(w.wt)}, branch t1-old) · on the base ${base} test was already failing: not held against this task, never called green`);
+  let sha = w.commit('page.txt', 'done\n');
+  assert.match(check(pr, { cwd: w.wt }).last, /^ERR checks: test failed \(exit 1\) \(tool ran them on /, 'the check itself never calls it anything but failed');
+  const old = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(old.code, 0, old.out);
+  assert.ok(reg(pr, pr.p, ['show', 'T-1']).out.includes(`checks: test failed (exit 1), was already failing before this task (base ${base}), the same failing lines (tool ran them on ${sha.slice(0, 7)}) · not green: the verifier judges whether this change made it worse`));
+  sha = w.commit('broken.txt', 'x\n'); check(pr, { cwd: w.wt });
+  const worse = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(worse.code, 1); assert.match(worse.last, new RegExp(`^ERR T-1: checks: test failed \\(exit 1\\), fails differently than on the base ${base} \\(new: not ok - the page\\) \\(tool ran them on ${sha.slice(0, 7)}\\)\\. It is not handed in as built`));
+  w.commit('broken.txt', null); sha = w.commit('fixed.txt', 'x\n');
+  assert.equal(check(pr, { cwd: w.wt }).code, 0);
+  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  assert.match(reg(pr, pr.p, ['show', 'T-1']).out, new RegExp(`^built: checks: test ok \\(tool ran them on ${sha.slice(0, 7)}\\)$`, 'm'));
+});
+
+test('no run on the base: the builder\'s own run before its first change is the base, for it and for the next builder', () => {
+  const pr = project({ test: 'node scripts/suite.mjs' });
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
+  const w = worktree(pr, 't1-own'), start = reg(pr, w.wt, ['start', 'T-1']);
+  assert.match(start.out, /^NEXT: node \.claude\/tools\/isolate\.mjs check {3}\(now, before your first change: no run of the checks on the base [0-9a-f]{7} is on record/m);
+  assert.equal(check(pr, { cwd: w.wt }).code, 1);
+  w.commit('page.txt', 'done\n'); check(pr, { cwd: w.wt });
+  assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+  assert.match(reg(pr, pr.p, ['show', 'T-1']).out, /was already failing before this task \(base [0-9a-f]{7}\), the same failing lines/);
 });

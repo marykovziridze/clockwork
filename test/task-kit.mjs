@@ -73,12 +73,13 @@ export const record = (id, attempts, more = {}) => ({ v: 1, id, legacy: false, a
 export function craft(p, st) { fs.mkdirSync(path.dirname(p.file(st.id)), { recursive: true }); fs.writeFileSync(p.file(st.id), JSON.stringify(st, null, 1) + '\n'); fs.writeFileSync(path.join(p.state, 'tasks', '.upgraded'), '{}\n'); }
 export { verifierWrote } from './verifier-wrote.mjs';
 // The project's checks as a test configures them (never run: the tests craft the tool's record), and one run of them as
-// `isolate.mjs check` records it: .claude/.state/tasks/checks/<sha>.json. exits: { build: 0, test: 1 }.
+// `isolate.mjs check` records it: .claude/.state/tasks/checks/<sha>.json. exits: { build: 0, test: 1 }; a failed one
+// with the failing lines its output named: { test: { exit: 1, fails: ['not ok - old'] } }.
 export const CMDS = { build: 'node build.mjs', test: 'node test.mjs' };
 export function ran(p, wt, sha, exits = { build: 0, test: 0 }, more = {}) {
   const dir = path.join(p.state, 'tasks', 'checks');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${sha}.json`), JSON.stringify({ v: 1, head: sha, worktree: wt, clean: true, dirty: [], at: iso(Date.now()),
-    runs: Object.entries(exits).map(([name, exit]) => ({ name, cmd: CMDS[name], exit, secs: 1, timedOut: false, log: path.join(dir, `${sha.slice(0, 12)}-${name}.log`) })), ...more }) + '\n');
+    runs: Object.entries(exits).map(([name, e]) => ({ name, cmd: CMDS[name], exit: e?.exit ?? e, ...(e?.fails ? { fails: e.fails } : {}), secs: 1, timedOut: false, log: path.join(dir, `${sha.slice(0, 12)}-${name}.log`) })), ...more }) + '\n');
 }
 export const common = (p) => fs.realpathSync(path.join(p.root, '.git'));

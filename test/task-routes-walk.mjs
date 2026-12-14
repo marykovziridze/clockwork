@@ -23,15 +23,22 @@ const run = (cwd, args, night) => new Promise((done) => execFile(process.execPat
 
 // One copy of the project: two builders' worktrees, each with a commit of its own, a night, and a verdict file for ✅.
 // `checks`: what the tool's own run of the project's checks says about each builder's commit: null (no check is
-// configured), 'green', 'red', 'other commit' (the run was on the commit before) or 'dirty' (uncommitted changes).
-const PROOF = { green: 'green', red: 'failed', 'other commit': 'not-run', dirty: 'dirty' };
-function copyOf(row, setup, checks) {
+// configured), 'green', 'red', 'other commit' (the run was on the commit before), 'dirty' (uncommitted changes) or
+// 'red more' (red, and its output names a failing line more than the base's run did).
+// `base`: what a run on the commit the work starts from (the main checkout's, as the night's launch makes it) says:
+// null (no such run on record), 'green' or 'red'.
+const PROOF = { green: 'green', red: 'failed', 'red more': 'failed', 'other commit': 'not-run', dirty: 'dirty' };
+const OLD = ['not ok - the old one'], RED = { red: { exit: 1, fails: OLD }, 'red more': { exit: 1, fails: [...OLD, 'not ok - a new one'] } };
+function copyOf(row, setup, checks, base) {
   const p = project([row], { config: checks ? { commands: CMDS } : {} });
   p.w1 = p.wt('w1'); p.w2 = p.wt('w2');
   p.head = { [fs.realpathSync(p.root)]: p.base, [p.w1]: p.commit(p.w1, 'one.txt', 'one\n'), [p.w2]: p.commit(p.w2, 'two.txt', 'two\n') };
-  for (const w of checks ? [p.w1, p.w2] : []) ran(p, w, checks === 'other commit' ? p.base : p.head[w], { build: 0, test: checks === 'red' ? 1 : 0 }, { clean: checks !== 'dirty' });
-  // the state a hand-in of `sha` must go on record with
-  p.want = (sha) => (!checks ? 'none' : [p.head[p.w1], p.head[p.w2]].includes(sha) ? PROOF[checks] : 'not-run');
+  for (const w of checks ? [p.w1, p.w2] : []) ran(p, w, checks === 'other commit' ? p.base : p.head[w], { build: 0, test: RED[checks] ?? 0 }, { clean: checks !== 'dirty' });
+  if (base) ran(p, path.join(p.dir, 'an-earlier-builder'), p.base, { build: 0, test: base === 'red' ? RED.red : 0 }); // anyone's run says what the base was
+  // the state a hand-in of `sha` must go on record with: a builder's commit as the tool found it, and red is
+  // 'red-before' only when the base's run failed in the same lines
+  p.want = (sha) => (!checks ? 'none' : [p.head[p.w1], p.head[p.w2]].includes(sha) ? (checks === 'red' && base === 'red' ? 'red-before' : PROOF[checks]) : 'not-run');
+  p.baseRed = base === 'red';
   p.night();
   fs.mkdirSync(path.join(p.root, '.claude', 'reports'), { recursive: true });
   p.verdict = `.claude/reports/T-1-verify-${p.base.slice(0, 7)}.md`;
@@ -55,8 +62,8 @@ function look(p) {
 // A task held by the main checkout (a `start` there, by day) is reached and checked, but not walked on from: it is the
 // same as one held by a worktree, and a third of the states.
 const WALKED = new Set();
-export async function walk(name, row, setup, musts, { share = true, depth = Infinity, cap = 45, checks = null } = {}) {
-  const copies = Array.from({ length: COPIES }, () => copyOf(row, setup, checks)), p0 = copies[0], handIns = { day: 0, reason: 0, night: 0 };
+export async function walk(name, row, setup, musts, { share = true, depth = Infinity, cap = 45, checks = null, base = null } = {}) {
+  const copies = Array.from({ length: COPIES }, () => copyOf(row, setup, checks, base)), p0 = copies[0], handIns = { day: 0, reason: 0, night: 0 };
   const snap = (p) => ({ md: fs.readFileSync(p.md, 'utf8'), rec: fs.readFileSync(p.file('T-1'), 'utf8').split(p.esc).join(p0.esc) });
   const put = (p, s) => { fs.writeFileSync(p.md, s.md); fs.writeFileSync(p.file('T-1'), s.rec.split(p0.esc).join(p.esc)); };
   const start = look(p0), seen = new Map([[start.key, 'the start']]), queue = [{ s: snap(p0), route: start.key, n: 0 }];
@@ -103,11 +110,24 @@ export async function walk(name, row, setup, musts, { share = true, depth = Infi
           const proof = after.open.proof, want = p.want(after.sha);
           handIns[m.when]++;
           assert.deepEqual([proof?.sha, proof?.state], [after.sha, want], `${route}: the hand-in's checks are not on record as the tool found them`);
-          assert.equal(!!proof.waived, !['none', 'green'].includes(want), `${route}: ${want} and ${proof.waived ? 'on the user\'s word' : 'not on the user\'s word'}`);
+          assert.equal(!!proof.waived, !['none', 'green', 'red-before'].includes(want), `${route}: ${want} and ${proof.waived ? 'on the user\'s word' : 'not on the user\'s word'}`);
           if (proof.waived) assert.equal(m.when, 'reason', `${route}: checks that are not green were handed in without the user's word by day`);
           assert.ok(p.row('T-1').includes(want === 'none' ? 'checks: none set up' : `on ${after.sha.slice(0, 7)})${proof.waived ? ' · handed in on the user\'s word' : ''}`), `${route}: the row does not say it (${p.row('T-1')})`);
         }
         if (after.open?.proof) assert.equal(after.open.proof.sha, after.sha, `${route}: the checks on record are for another commit than the one on record`);
+        // 8. a healthy start: a check that is not ok is never on record or in the row as green. It is handed in without
+        //    the user's word only when the run on the commit the attempt started from failed too, in the same lines
+        //    (or neither output names any); the record names that commit and the row says "already failing before"
+        if (after.sha && after.sha !== before.sha) {
+          const proof = after.open.proof, red = proof.runs.filter((x) => x.state !== 'ok'), row = p.row('T-1');
+          if (red.length) assert.ok(proof.state !== 'green' && !/test ok/.test(row), `${route}: a failed check is on record or in the row as green (${row})`);
+          if (red.length && !proof.waived) {
+            assert.ok(p.baseRed && proof.state === 'red-before' && red.every((x) => ['same', 'cannot-tell'].includes(x.was)), `${route}: a failed check was handed in without the user's word, and the base's run does not hold the same failure`);
+            assert.deepEqual([proof.before?.sha, proof.before?.runs.find((x) => x.name === 'test')?.state], [after.open.base, 'failed'], `${route}: the record does not name the base's run`);
+            assert.ok(row.includes(`was already failing before this task (base ${after.open.base.slice(0, 7)})`) && row.includes('not green: the verifier judges whether this change made it worse'), `${route}: the row does not say it (${row})`);
+          }
+          if (proof.state === 'red-before') assert.ok(red.length && !proof.dirty.length, `${route}: red-before with nothing red, or with uncommitted changes`);
+        }
         if (r.code === 0 && !seen.has(after.key)) { seen.set(after.key, route); if (!(share && WALKED.has(after.key)) && at.n + 1 < depth && !after.key.includes('· main ')) queue.push({ s: snap(p), route: after.key, n: at.n + 1 }); }
       }
     }));

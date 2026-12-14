@@ -1,0 +1,152 @@
+import './home.mjs';
+// A healthy start: what was already red on the commit the work starts from is not held against the task, and is never
+// called green (the list of what must hold is at proofOf in src/registry/attempts.mjs). Each case once, with the runs'
+// records crafted as `isolate.mjs check` writes them (test/isolate-check.test.mjs runs the real command, setup included;
+// test/task-routes-base.test.mjs walks every route). Offline.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CMDS, attempt, cleanup, common, craft, project, ran, record, reg, silent } from './task-kit.mjs';
+
+after(cleanup);
+const OLD = 'not ok - the old one', NEW = 'not ok - a new one';
+// A task started in worktree w1 with one commit there; `base`: the test's exit (and failing lines) in a run on the
+// commit it started from, made elsewhere (the night's launch check, another builder); undefined: no such run.
+function started(base, more = {}) {
+  const p = project(['⬜ OPEN'], { config: { commands: CMDS } });
+  p.w1 = p.wt('w1'); p.night();
+  craft(p, record('T-1', [attempt({ worktree: p.w1, branch: 'w1', commonDir: common(p), base: p.base })]));
+  p.sha = p.commit(p.w1, 'one.txt', 'one\n'); p.s7 = p.sha.slice(0, 7); p.b7 = p.base.slice(0, 7);
+  if (base !== undefined) ran(p, fs.realpathSync(p.root), p.base, { build: 0, test: base }, more);
+  p.files = () => [fs.readFileSync(path.join(p.root, '.claude', 'TASKS.md'), 'utf8'), fs.readFileSync(p.file('T-1'), 'utf8')];
+  p.open = () => p.rec('T-1').attempts.at(-1);
+  return p;
+}
+const built = (p, opts = {}, ...more) => reg(p.w1, ['status', 'T-1', '🔧 BUILT', ...more], opts);
+const red = (...fails) => ({ exit: 1, fails });
+
+test('red on the base and red now in the same lines: handed in by day and overnight, labelled in the row, the record and show, never green', () => {
+  for (const night of [false, true]) {
+    const p = started(red(OLD, 'not ok - another old one')); ran(p, p.w1, p.sha, { build: 0, test: red(OLD) });
+    const r = built(p, { night });
+    assert.equal(r.code, 0, r.out);
+    const words = `checks: build ok, test failed (exit 1), was already failing before this task (base ${p.b7}), the same failing lines (tool ran them on ${p.s7}) · not green: the verifier judges whether this change made it worse`;
+    assert.ok(p.row('T-1').endsWith(`| 🔧 BUILT · ${words} |`), p.row('T-1'));
+    const proof = p.open().proof;
+    assert.deepEqual([proof.state, proof.waived ?? null, proof.runs.map((x) => [x.name, x.state, x.was ?? null]), proof.before.sha, proof.before.runs], ['red-before', null, [['build', 'ok', null], ['test', 'failed', 'same']], p.base, [{ name: 'build', state: 'ok' }, { name: 'test', state: 'failed' }]]);
+    assert.ok(reg(p.root, ['show', 'T-1']).lines.includes(`built: ${words}`));
+  }
+});
+
+test('"cannot tell": neither output names a failing line and the exit code is the same: handed in with that label, by day and overnight', () => {
+  for (const night of [false, true]) {
+    const p = started(1); ran(p, p.w1, p.sha, { build: 0, test: 1 });
+    assert.equal(built(p, { night }).code, 0);
+    assert.match(p.row('T-1'), new RegExp(`test failed \\(exit 1\\), was already failing before this task \\(base ${p.b7}\\), cannot tell whether it is the same failure \\(tool ran them on ${p.s7}\\) · not green: the verifier judges`));
+    assert.deepEqual([p.open().proof.state, p.open().proof.runs[1].was], ['red-before', 'cannot-tell']);
+  }
+});
+
+test('refused as today, with the reason: green on the base, no run on the base, a failing line the base did not have, another exit code, no failing line where the base named some, a check that did not end', () => {
+  const cases = {
+    'green on the base': [0, red(OLD), `test failed \\(exit 1\\), was ok on the base B7 \\(`],
+    'no run on the base': [undefined, red(OLD), `test failed \\(exit 1\\) \\(tool ran them on .*Whether it failed before this task is not on record \\(no run of the checks on the base B7\\)`],
+    'one failing line more': [red(OLD), red(OLD, NEW), `test failed \\(exit 1\\), fails differently than on the base B7 \\(new: not ok - a new one\\) \\(`],
+    'another exit code': [red(OLD), { exit: 2, fails: [OLD] }, `test failed \\(exit 2\\), fails differently than on the base B7 \\(`],
+    'the output names nothing now': [red(OLD), 1, `fails differently than on the base B7 \\(`],
+    'the output named nothing on the base': [1, red(OLD), `fails differently than on the base B7 \\(new: not ok - the old one\\)`],
+  };
+  for (const [name, [base, now, words]] of Object.entries(cases)) for (const night of [false, true]) {
+    const p = started(base); ran(p, p.w1, p.sha, { build: 0, test: now });
+    const before = p.files(), r = built(p, { night });
+    assert.equal(r.tag, '1 checks-failed', `${name}: ${r.out}`);
+    assert.match(r.j.error.message, new RegExp(words.replace(/B7/g, p.b7)), name);
+    assert.deepEqual(p.files(), before, name);
+  }
+  // by day the user's word still hands it in, on record as such, with what the base said
+  const p = started(0); ran(p, p.w1, p.sha, { build: 0, test: red(OLD) });
+  assert.equal(built(p, {}, '--reason', 'known').code, 0);
+  assert.match(p.row('T-1'), new RegExp(`test failed \\(exit 1\\), was ok on the base ${p.b7} \\(tool ran them on ${p.s7}\\) · handed in on the user's word \\|$`));
+  assert.deepEqual([p.open().proof.state, p.open().proof.runs[1].was, !!p.open().proof.waived], ['failed', 'ok', true]);
+  // a check stopped on the base and now is no result twice
+  const q = started(1); ran(q, q.w1, q.sha, { build: 0, test: 1 });
+  for (const sha of [q.base, q.sha]) { const f = path.join(q.state, 'tasks', 'checks', `${sha}.json`), rec = JSON.parse(fs.readFileSync(f, 'utf8')); rec.runs[1].stopped = true; fs.writeFileSync(f, JSON.stringify(rec)); }
+  assert.equal(built(q).tag, '1 checks-failed');
+});
+
+test('red on the base, green now (the change fixed it): green as usual, with no label', () => {
+  for (const night of [false, true]) {
+    const p = started(red(OLD)); ran(p, p.w1, p.sha);
+    assert.equal(built(p, { night }).code, 0);
+    assert.match(p.row('T-1'), new RegExp(`\\| 🔧 BUILT · checks: build ok, test ok \\(tool ran them on ${p.s7}\\) \\|$`));
+    assert.equal(p.open().proof.state, 'green');
+  }
+});
+
+test('a run on the base counts only as a statement about that commit: not with uncommitted changes, a program from an odd place, or another command than the one configured', () => {
+  const odd = (rec) => { rec.runs[1].prog = [{ name: 'node', path: '/tmp/x/node', odd: 'a temp folder' }]; };
+  const cases = { 'uncommitted changes': (rec) => { rec.clean = false; rec.dirty = [' M app.txt']; }, 'an odd program': odd, 'another command': (rec) => { rec.runs[1].cmd = 'node other.mjs'; } };
+  for (const [name, bend] of Object.entries(cases)) {
+    const p = started(red(OLD)); ran(p, p.w1, p.sha, { build: 0, test: red(OLD) });
+    const f = path.join(p.state, 'tasks', 'checks', `${p.base}.json`), rec = JSON.parse(fs.readFileSync(f, 'utf8')); bend(rec); fs.writeFileSync(f, JSON.stringify(rec));
+    const r = built(p, { night: true });
+    assert.equal(r.tag, '1 checks-failed', `${name}: ${r.out}`);
+    assert.match(r.j.error.message, new RegExp(`no run of the checks on the base ${p.b7}\\)`), name);
+  }
+  // red-before is not a way round the other rules: uncommitted changes, and overnight an odd program, still refuse
+  const p = started(red(OLD)); ran(p, p.w1, p.sha, { build: 0, test: red(OLD) }, { clean: false, dirty: [' M one.txt'] });
+  assert.equal(built(p, { night: true }).tag, '1 checks-not-run');
+  const q = started(red(OLD)); ran(q, q.w1, q.sha, { build: 0, test: red(OLD) });
+  const f = path.join(q.state, 'tasks', 'checks', `${q.sha}.json`), rec = JSON.parse(fs.readFileSync(f, 'utf8')); odd(rec); fs.writeFileSync(f, JSON.stringify(rec));
+  assert.equal(built(q, { night: true }).tag, '1 checks-not-run');
+});
+
+test('start reads the base\'s run and never runs anything: red there is said at once; with no run on record its NEXT is the one command, before the first change; with no check configured nothing changes', () => {
+  const fresh = (config, base) => { const p = project(['⬜ OPEN'], { config }); p.w1 = p.wt('w1'); p.night(); if (base !== undefined) ran(p, fs.realpathSync(p.root), p.base, { build: 0, test: base }); return p; };
+  for (const night of [false, true]) {
+    const known = fresh({ commands: CMDS }, red(OLD)), r = reg(known.w1, ['start', 'T-1'], { night });
+    assert.equal(r.result, `T-1 attempt 1 started (w1, branch w1) · on the base ${known.base.slice(0, 7)} test was already failing: not held against this task, never called green`, r.out);
+    assert.ok(r.j.next.startsWith('build, commit by path'), r.j.next);
+    const green = fresh({ commands: CMDS }, 0), g = reg(green.w1, ['start', 'T-1'], { night });
+    assert.equal(g.result, 'T-1 attempt 1 started (w1, branch w1)'); assert.ok(g.j.next.startsWith('build, commit by path'));
+    const none = fresh({ commands: CMDS }), n = reg(none.w1, ['start', 'T-1'], { night });
+    assert.equal(n.result, 'T-1 attempt 1 started (w1, branch w1)');
+    assert.ok(n.j.next.startsWith(`node .claude/tools/isolate.mjs check   (now, before your first change: no run of the checks on the base ${none.base.slice(0, 7)} is on record`), n.j.next);
+    assert.ok(n.j.next.endsWith('registry.mjs status T-1 "🔧 BUILT"'), n.j.next);
+    const plain = fresh({}), q = reg(plain.w1, ['start', 'T-1'], { night });
+    assert.equal(q.result, 'T-1 attempt 1 started (w1, branch w1)'); assert.ok(q.j.next.startsWith('build, commit by path'), q.j.next);
+  }
+});
+
+test('parked because the checks stayed red: the question names the checks, not "builders stopped halfway"', () => {
+  // attempt 1 stopped, attempt 2 took over (the night's one takeover), went quiet too; `red`: the tool ran its commit's checks, red
+  const twice = (red) => {
+    const p = project(['⬜ OPEN'], { config: { commands: CMDS } });
+    for (const w of ['w1', 'w2', 'w3']) p[w] = p.wt(w);
+    const N = p.night();
+    craft(p, record('T-1', [attempt({ worktree: p.w1, branch: 'w1', commonDir: common(p), base: p.base, night: N })]));
+    silent(p, p.w1, 40, ['T-1']);
+    assert.equal(reg(p.w2, ['start', 'T-1'], { night: true }).code, 0);
+    p.sha = p.commit(p.w2, 'two.txt', 'two\n');
+    if (red) ran(p, p.w2, p.sha, { build: 0, test: 1 });
+    silent(p, p.w2, 40, ['T-1']);
+    assert.equal(reg(p.w3, ['start', 'T-1'], { night: true }).tag, '3 parked');
+    return p;
+  };
+  const p = twice(true), q = `The checks stayed red (test failed (exit 1) on ${p.sha.slice(0, 7)}): 2 builders stopped without a hand-in (branches w1, w2 are left for you). Reopen, or split the task?`;
+  assert.equal(p.rec('T-1').needsUser.question, q);
+  assert.ok(p.row('T-1').includes(`⏸ PARKED needs the user: ${q}`), p.row('T-1'));
+  assert.match(reg(p.root, ['night']).out, /The checks stayed red \(test failed \(exit 1\) on [0-9a-f]{7}\)/);
+  // no run of the tool on its commit: the question is the one it was
+  assert.equal(twice(false).rec('T-1').needsUser.question, 'Two builders stopped halfway (branches w1, w2 are left for you). Reopen, or split the task?');
+});
+
+test('the morning report says it as the row does: a hand-in on an old failure is not counted as green', () => {
+  const p = started(red(OLD)); const N = p.night();
+  const st = p.rec('T-1'); st.attempts[0].night = N; fs.writeFileSync(p.file('T-1'), JSON.stringify(st));
+  ran(p, p.w1, p.sha, { build: 0, test: red(OLD) });
+  assert.equal(built(p, { night: true }).code, 0);
+  const out = reg(p.root, ['night']).out;
+  assert.match(out, new RegExp(`T-1 .*attempt 1: handed in ${p.s7}, checks: build ok, test failed \\(exit 1\\), was already failing before this task \\(base ${p.b7}\\), the same failing lines \\(tool ran them on ${p.s7}\\) · not green: the verifier judges whether this change made it worse`), out);
+});
