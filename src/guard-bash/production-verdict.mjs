@@ -30,7 +30,7 @@ const EFFECT_WORD = /^(deploy|publish|release|promote|rollback|apply|destroy|upl
 export const effectIn = (w) => w.split(/[:-]/).some((part) => EFFECT_WORD.test(part));
 const RUNNER_LOCAL = new Set(['run', 'run-script', 'test', 't', 'install', 'i', 'add', 'ci', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'exec', 'x', 'dlx',
   'create', 'init', 'build', 'start', 'dev', 'why', 'ls', 'list', 'outdated', 'audit', 'link', 'pack', 'version', 'view', 'info', 'config', 'cache', 'help']);
-const NO_EFFECT = new Set(['git', 'make', 'just', 'find', 'touch', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'ln', 'chmod', 'chown', 'open', 'code', 'vim', 'vi', 'nano', 'emacs',
+export const NO_EFFECT = new Set(['git', 'make', 'just', 'find', 'touch', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'ln', 'chmod', 'chown', 'open', 'code', 'vim', 'vi', 'nano', 'emacs',
   'sed', 'awk', 'tee', 'curl', 'wget', 'http', 'https', 'xh', 'ssh', 'scp', 'rsync', 'sleep', 'kill', 'pkill', 'ps', 'lsof', 'man', 'help', 'claude', 'brctl', 'xargs',
   'node', 'python', 'python3', 'ruby', 'perl', 'php', 'deno', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd', 'write-output', 'write-host', 'select-string', 'pytest', 'jest', 'vitest', 'mocha', 'tsc', 'eslint', 'prettier']);
 export function effectWord(e) {

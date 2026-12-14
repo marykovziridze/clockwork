@@ -32,8 +32,11 @@
 // overnight): registries are written by registry.mjs only (AGENTS.md hard rule 3).
 //
 // Not covered (a seatbelt, not a boundary; the permission system and auto mode are the other layers):
-// `$VAR add -A` (program unknown), git inside `bash script.sh`, `curl ... | sh`, `node -e 'execSync("git ...")'`,
+// `$VAR add -A` (program unknown), git inside `bash script.sh`, `node -e 'execSync("git ...")'`, `echo … | node`,
 // git aliases, shell functions, and what a script run by name does (`./up.sh` is not read; `bash up.sh` is: WHY.md).
+// What a program is handed outside its words (xargs input, a shell's standard input, a variable or BASH_ENV set for an
+// inner shell, `script`) is read where the command line holds it; where it does not (`curl ... | sh`, `cat x | xargs
+// env`) the command is asked about by day and refused overnight (inputs.mjs).
 // Overnight, changing OVERNIGHT is refused in the shell forms (evaluate.mjs changesNight), not through node -e, a script,
 // exec -c, read, printf -v, a for loop or PowerShell.
 // guard-bash source: Hook entry: reads the input, runs evaluate and prints the decision. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.

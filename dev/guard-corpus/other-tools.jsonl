@@ -22,3 +22,19 @@
 {"tool":"Monitor","command":"git add -A"}
 {"tool":"Monitor","command":"vercel --prod"}
 {"tool":"Monitor","ws":"wss://example.com/stream"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs verdict T-2 .claude/reports/check.md"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs verdict T-2 \"$REPORT\""}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs --json verdict T-2 r.md"}
+{"tool":"Bash","agent":"builder","command":"bash -c 'node .claude/tools/registry.mjs verdict T-2 r.md'"}
+{"tool":"Bash","agent":"general-purpose","command":"node .claude/tools/registry.mjs verdict T-2 r.md"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs verdict T-2 .claude/reports/check.md"}
+{"tool":"Bash","agent":"clockwork-sessions:verifier","command":"node .claude/tools/registry.mjs verdict T-2 r.md"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs reopen T-2 --reason \"the user said go on\""}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs reopen T-2 --reason x"}
+{"tool":"Bash","agent":"clockwork-sessions:verifier","command":"cd .claude; node tools/registry.mjs reopen T-2 --reason x"}
+{"tool":"Bash","agent":"Explore","command":"sh -c 'node .claude/tools/registry.mjs reopen T-2 --reason x'"}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs append T-2 \"the verdict is owed; reopen needs the user\""}
+{"tool":"Bash","agent":"builder","command":"node .claude/tools/registry.mjs show T-2 | grep -i verdict"}
+{"tool":"Bash","agent":"verifier","command":"node .claude/tools/registry.mjs mint A --title \"reopen T-2 after the verdict\""}
+{"tool":"Bash","agent":"builder","command":"echo '{}' > .claude/.state/tasks/T-1.json"}
+{"tool":"Bash","agent":"builder","command":"npm test"}

@@ -3,7 +3,8 @@ import { MAX_DEPTH } from './context.mjs';
 
 // ---------------------------------------------------------------- shell parser
 // parseShell(src) -> flat list of simple commands in execution order:
-//   { words:[{s,dyn,quoted}], assigns:[string], redirs:[{op,target,body,quoted}], sep }
+//   { words:[{s,dyn,quoted,br}], assigns:[string], redirs:[{op,target,body,quoted}], sep }
+// br: what stood inside each "${…}" of the word, in order (the word's text keeps the marker only).
 // sep = the operator that came before the command (null | '&&' | '||' | ';' | '\n' | '|' | '&').
 export function parseShell(src, initSep = null, depth = 0) {
   const out = [];
@@ -111,7 +112,7 @@ function parseInto(src, start, closer, out, initSep, depth) {
       }
       if (d === '{') {
         ensureWord(); w.dyn = true; w.s += '${…}';
-        i = skipBraces(src, i + 2); continue;
+        const j = skipBraces(src, i + 2); (w.br ||= []).push(src.slice(i + 2, j - 1)); i = j; continue;
       }
       if (d !== undefined && /[A-Za-z_0-9@*#?!$-]/.test(d)) {
         ensureWord(); w.dyn = true;
@@ -205,7 +206,7 @@ function readDouble(src, i, w, out, sep, depth) {
         i = parseInto(src, i + 2, ')', out, sep, depth + 1);
         continue;
       }
-      if (d === '{') { w.dyn = true; w.s += '${…}'; i = skipBraces(src, i + 2); continue; }
+      if (d === '{') { w.dyn = true; w.s += '${…}'; const j = skipBraces(src, i + 2); (w.br ||= []).push(src.slice(i + 2, j - 1)); i = j; continue; }
       if (d !== undefined && /[A-Za-z_]/.test(d)) {
         w.dyn = true;
         let j = i + 1;

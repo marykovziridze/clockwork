@@ -44,7 +44,20 @@ export function unwrap(prog, words, assigns) {
     case 'ionice': return skipFlags(words, new Set(['-c', '-n', '-p']));
     case 'stdbuf': return skipFlags(words, new Set(['-i', '-o', '-e']));
     case 'watch': return skipFlags(words, new Set(['-n', '-d']));
-    case 'xargs': return skipFlags(words, new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a']));
+    // script [-adkpqr] [-F pipe] [-t time] [file [command …]] (BSD, macOS) and script [options] -c '<command>' [file]
+    // (util-linux): the command is run in a pseudo-terminal. With no command it starts a shell: not a wrapper.
+    case 'script': {
+      let k = 0, text = null;
+      for (; k < words.length && words[k].s.startsWith('-') && words[k].s.length > 1; k++) {
+        const f = words[k].s;
+        if (f === '--') { k++; break; }
+        if (f.startsWith('--command=')) text = { ...words[k], s: f.slice(10) };
+        else if (f === '--command' || /^-[A-Za-z]*c$/.test(f)) text = words[++k] || null;
+        else if (['-F', '-t', '-T', '-I', '-O', '-B', '-m', '-E', '-o'].includes(f)) k++;
+      }
+      if (text) return [{ s: 'sh', dyn: false, quoted: false }, { s: '-c', dyn: false, quoted: false }, text];
+      return words.length > k + 1 ? words.slice(k + 1) : undefined;
+    }
     case 'timeout': { const r = skipFlags(words, new Set(['-s', '-k'])); return r.slice(1); }
     case 'env': {
       // env's OWN options only (before the program): -u NAME / -uNAME / --unset[=]NAME removes a variable and -i / - removes
