@@ -22,7 +22,8 @@
 //        .claude/.state/reports/NIGHT-<date>.md (git-ignored: it quotes refused commands). A settled report is never replaced; a provisional one (saved while the night
 //        still ran) is replaced by the first settled save. Overnight, every command on a task is journalled for it.
 //   … start T-12 [--reason "<why>"]   a builder takes the task, from the worktree it builds in; 🔧 BUILT is then set
-//        from there and the tool records that worktree's HEAD. Overnight a stopped builder's task is taken over once
+//        from there and the tool records that worktree's HEAD, with the project's checks as `isolate.mjs check` ran
+//        them on that commit (not green: refused; by day --reason hands it in on the user's word). Overnight a stopped builder's task is taken over once
 //        per night by a fresh worktree (worktree gone, or quiet for tasks.quietMinutes); past that the task is parked.
 //        show T-12 prints the record and `retry:` (may start now · from HH:MM · used up).
 //   … verdict T-12 <report> [<report> …] [--look-owed] [--reason "<what the user said>"]   reads the verifier's report(s) on one commit and moves the row:
@@ -134,7 +135,8 @@ function denied(ctx, e) {
 // parked, question, retryFrom, legacy }; a verdict that parked the task adds parked: true. error.reason is a
 // word a caller can act on: no-attempt, held, quiet-wait, not-fresh, not-holder, wrong-branch, holder-gone, replaced, parked, built,
 // not-open, main-checkout, no-place, day-started, other-host, night-over, overnight, state-corrupt, state-offloaded,
-// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built, unproven.
+// no-hand-in, no-verdict, already-failed, stale-sha, bad-report, report-changed, not-built, unproven, checks-failed,
+// checks-not-run (🔧 BUILT without the tool's own green run of the project's checks: NEXT names isolate.mjs check).
 // Exit 0 ok (also when a verdict parked the task: the answer says so) · 1 refused · 2 crash · 3 only the user can
 // unblock it (a move outside the table overnight, a parked task; `start` may have parked the task with it) · 4 busy
 // (the registry lock is held): run it again in a moment.

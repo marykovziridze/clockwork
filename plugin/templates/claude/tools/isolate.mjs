@@ -314,7 +314,7 @@ async function check(args) {
   const head = at.top ? git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() || null : null;
   const dirty = head ? git(['status', '--porcelain'], at.top).stdout.split('\n').filter(Boolean) : [];
   const dir = path.join(at.main, '.claude', '.state', 'tasks', 'checks'), night = nightOn(), runs = [];
-  fs.mkdirSync(dir, { recursive: true });
+  try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch (e) { throw new Refusal(`cannot write ${dir} (${e.code}): the checks' record and logs go to the main checkout. With Claude Code's sandbox on, add that folder to sandbox.filesystem.allowWrite in .claude/settings.local.json, or run this from a session that may write there`); }
   for (const f of fs.readdirSync(dir)) { try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > KEEP_CHECKS_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* another run removed it */ } }
   let exit = 0;
   for (const [name, cmd] of todo) {

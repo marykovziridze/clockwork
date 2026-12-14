@@ -184,7 +184,7 @@ test('N10 the morning report: `registry.mjs night` lists verified, built and nev
   const { report } = morning.done.facts;
   assert.equal(report.code, 0, report.stdout);
   assert.equal(plain(report.stdout), ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 1 verified, 1 built, 1 no registry command tonight', 'VERIFIED (1)', closed('T-1'),
-    'BUILT (1)', '  T-2  planned · touched tonight, last accepted: status "🔧 BUILT sha SHA, check not run by the builder" · attempt 1: handed in SHA', 'NO REGISTRY COMMAND TONIGHT (1)', '  T-3  planned', FOOT, 'OK night DATE'].join('\n'));
+    'BUILT (1)', '  T-2  planned · touched tonight, last accepted: status "🔧 BUILT sha SHA, check not run by the builder" · attempt 1: handed in SHA, checks: none set up', 'NO REGISTRY COMMAND TONIGHT (1)', '  T-3  planned', FOOT, 'OK night DATE'].join('\n'));
 });
 
 test('N10 the morning report: with no handover, the next session start names what the night left and saves the report', opts, async () => {
@@ -193,7 +193,7 @@ test('N10 the morning report: with no handover, the next session start names wha
   assert.ok(ctx.includes('The last night (launched DATE HH:MM, stop time HH:MM), tasks by their status now: 1 verified (T-1) · 1 built (T-2) · 1 no registry command tonight (T-3) · 0 flagged by the night · the guard refused 0, Claude Code 0.\nFull report: node .claude/tools/registry.mjs night (saved: .claude/.state/reports/NIGHT-DATE.md)'), ctx);
   const saved = fs.readdirSync(path.join(fx.project, '.claude/.state/reports')).filter((f) => /^NIGHT-\d{4}-\d\d-\d\d\.md$/.test(f));
   assert.equal(saved.length, 1);
-  assert.match(fs.readFileSync(path.join(fx.project, '.claude/.state/reports', saved[0]), 'utf8'), /BUILT \(1\)\n {2}T-2 {2}planned · touched tonight, last accepted: status "🔧 BUILT sha [0-9a-f]{7}, check not run by the builder" · attempt 1: handed in [0-9a-f]{7}\n/);
+  assert.match(fs.readFileSync(path.join(fx.project, '.claude/.state/reports', saved[0]), 'utf8'), /BUILT \(1\)\n {2}T-2 {2}planned · touched tonight, last accepted: status "🔧 BUILT sha [0-9a-f]{7}, check not run by the builder" · attempt 1: handed in [0-9a-f]{7}, checks: none set up\n/);
   assert.deepEqual(morning.done.stops.filter((x) => x.blocked), [], 'the saved report does not make the doctor block the day session\'s turn end');
   // the saved report quotes refused commands and may hold absolute paths: it is in the folder the installer git-ignores
   assert.equal(fx.git('check-ignore', `.claude/.state/reports/${saved[0]}`), `.claude/.state/reports/${saved[0]}`);

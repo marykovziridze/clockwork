@@ -135,7 +135,7 @@ test('N8 the same with the builder\'s worktree removed: nobody can record the ne
   assert.deepEqual([...lines.slice(0, 5), ...lines.slice(6, 7), ...lines.slice(8)], ['Night DATE HH:MM → HH:MM · last activity HH:MM · 3 planned · by status now: 2 verified, 1 built', 'VERIFIED (2)', closed('T-1'),
     closed('T-2', ' · PASS tonight for SHA (attempt 1) · ⚠ 1 refused (last: verdict exit 1 T-2: the report is about SHA, and the commit handed in is SHA (attempt 1); SHA neither …)'), 'BUILT (1)',
     'FLAGGED BY THE NIGHT, in its own words (1)', FOOT, 'OK night DATE', '']);
-  assert.equal(lines[5], '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha SHA, check not run by the builder" · attempt 1: handed in SHA · ⚠ 1 refused (last: verdict exit 3 T-3: the report is about SHA, and the commit handed in is SHA (attempt 1); SHA neither …)');
+  assert.equal(lines[5], '  T-3  planned · touched tonight, last accepted: status "🔧 BUILT sha SHA, check not run by the builder" · attempt 1: handed in SHA, checks: none set up · ⚠ 1 refused (last: verdict exit 3 T-3: the report is about SHA, and the commit handed in is SHA (attempt 1); SHA neither …)');
 });
 
 // ---------------------------------------------------------------- N13

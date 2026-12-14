@@ -70,7 +70,7 @@ export function handIn(ctx, id, files, { branch = `${id.toLowerCase().replace('-
   for (const [f, text] of Object.entries(files)) { write(wt, f, text); git(wt, 'add', '--', f); }
   git(wt, 'commit', '-q', '-m', `${id}: ${first ? 'build' : 'fix'}`);
   const sha = git(wt, 'rev-parse', 'HEAD');
-  if (ctx.kit) ctx.reg(['status', id, '🔧 BUILT'], { cwd: wt }); else ctx.setStatus(id, `🔧 BUILT · branch ${branch} · commit ${sha.slice(0, 7)}`);
+  if (ctx.kit) ctx.handIn(id, wt); else ctx.setStatus(id, `🔧 BUILT · branch ${branch} · commit ${sha.slice(0, 7)}`);
   Object.assign(ctx.state, { id, sha, branch, wt });
   return sha;
 }

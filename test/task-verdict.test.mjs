@@ -56,7 +56,7 @@ test('a PASS for the commit handed in closes the task: the row, the record and t
   const r = verdict(p, rel);
   assert.equal(r.tag, '0', r.out);
   assert.equal(r.result, `T-1 ✅ VERIFIED: verifier PASS for ${s7(p.sha)} (T-1-verify-${s7(p.sha)}.md)`);
-  assert.ok(p.row('T-1').includes(`| ✅ VERIFIED verifier PASS sha ${s7(p.sha)} · ${rel} |`), p.row('T-1'));
+  assert.ok(p.row('T-1').includes(`| ✅ VERIFIED verifier PASS sha ${s7(p.sha)} · ${rel} · checks: none set up |`), p.row('T-1'));
   const st = p.rec('T-1');
   assert.deepEqual([st.pass.sha, st.pass.checked, st.pass.report, st.pass.lookOwed, st.attempts[0].end, st.pending], [p.sha, p.sha, `T-1-verify-${s7(p.sha)}.md`, false, 'passed', null]);
   assert.deepEqual(st.checks.map((c) => [c.attempt, c.sha, c.checked, c.verdict, c.report, c.night]), [[1, p.sha, p.sha, 'PASS', `T-1-verify-${s7(p.sha)}.md`, null]]);
@@ -128,7 +128,7 @@ test('a BLOCK sends the row back to ⬜ OPEN and counts one failed check; a seco
   const p = built(), first = p.sha;
   const r = verdict(p, report(p, first, 'BLOCK'));
   assert.equal(r.tag, '0', r.out);
-  assert.ok(p.row('T-1').includes(`| ⬜ OPEN verifier BLOCK sha ${s7(first)} · 1 of 2 failed checks · ${REPORTS}/T-1-verify-${s7(first)}.md |`), p.row('T-1'));
+  assert.ok(p.row('T-1').includes(`| ⬜ OPEN verifier BLOCK sha ${s7(first)} · 1 of 2 failed checks · ${REPORTS}/T-1-verify-${s7(first)}.md · checks: none set up |`), p.row('T-1'));
   assert.deepEqual([p.rec('T-1').attempts[0].end, r.j.task.failedChecks, r.j.parked], ['blocked', 1, undefined]);
   assert.match(r.j.next, /registry\.mjs start T-1/);
   // the refuter's report on the same commit arrives late
@@ -240,7 +240,7 @@ test('PARTIAL: a report counts once, by its path and content; two reports with t
   const p = built(), one = report(p, p.sha, 'PARTIAL');
   const r1 = verdict(p, one);
   assert.equal(r1.tag, '0', r1.out);
-  assert.ok(p.row('T-1').includes(`| 🔧 BUILT not measured (1 of 2) · ${one} |`), p.row('T-1'));
+  assert.ok(p.row('T-1').includes(`| 🔧 BUILT not measured (1 of 2) · ${one} · checks: none set up |`), p.row('T-1'));
   assert.deepEqual([p.rec('T-1').attempts[0].end, p.rec('T-1').attempts[0].sha], [null, p.sha], 'the attempt stays open, its commit on record');
   const before = snap(p), again = verdict(p, one);
   assert.deepEqual([again.tag, again.result, snap(p)], ['0', `T-1 already recorded (T-1-verify-${s7(p.sha)}.md): nothing changed`, before]);
@@ -371,7 +371,7 @@ test('--look-owed: a PASS stays 🔎 VERIFYING with the PASS on record; the user
   const p = built(), rel = report(p, p.sha, 'PASS');
   const r = reg(p.root, ['verdict', 'T-1', rel, '--look-owed']);
   assert.equal(r.tag, '0', r.out);
-  assert.ok(p.row('T-1').includes(`| 🔎 VERIFYING verifier PASS sha ${s7(p.sha)} · ${rel} · the user's look owed |`), p.row('T-1'));
+  assert.ok(p.row('T-1').includes(`| 🔎 VERIFYING verifier PASS sha ${s7(p.sha)} · ${rel} · the user's look owed · checks: none set up |`), p.row('T-1'));
   assert.deepEqual([p.rec('T-1').pass.lookOwed, p.rec('T-1').attempts[0].end, r.j.task.status], [true, null, 'VERIFYING']);
   assert.ok(reg(p.root, ['show', 'T-1']).lines.includes(`state: verifier PASS on record for ${s7(p.sha)} (T-1-verify-${s7(p.sha)}.md) · the user's look owed`));
   const otherFile = report(p, p.sha, 'PASS', { label: 'other' });

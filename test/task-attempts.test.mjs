@@ -40,8 +40,9 @@ test('start, build, hand in: the attempt is recorded with its place, and BUILT r
   // times are the machine's local time, and say so (the night's stop time and the retry time are local too)
   const show = reg(p.root, ['show', 'T-1'], { env: { TZ: 'Asia/Tokyo' } });
   const tokyo = new Date(Date.parse(rebased.started) + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
-  assert.match(show.lines.at(-1), /^state: attempt 1 · .*t1-a, branch t1-a · started by day \d{4}-\d\d-\d\d \d\d:\d\d local time · handed in [0-9a-f]{7}$/);
-  assert.ok(show.lines.at(-1).includes(`started by day ${tokyo} local time`), show.lines.at(-1));
+  assert.match(show.lines.at(-2), /^state: attempt 1 · .*t1-a, branch t1-a · started by day \d{4}-\d\d-\d\d \d\d:\d\d local time · handed in [0-9a-f]{7}$/);
+  assert.ok(show.lines.at(-2).includes(`started by day ${tokyo} local time`), show.lines.at(-2));
+  assert.equal(show.lines.at(-1), 'built: checks: none set up');
   assert.doesNotMatch(show.out.split('\n').slice(0, -2).join('\n'), /UTC/);
   assert.deepEqual({ ...show.j.task, holder: show.j.task.holder.branch }, { id: 'T-1', status: 'BUILT', attempt: 1, holder: 't1-a', sha: rebased.sha, failedChecks: 0, failLimit: 2, notMeasured: 0, partialLimit: 2, parked: false, question: null, retryFrom: null, legacy: false });
 });
@@ -209,7 +210,7 @@ test('who may write, by table: move × who × by day, with --reason, overnight',
     else if (to === 'BUILT') assert.deepEqual([open.sha, st.pending], [c.w === 0 || !handedIn ? head : p.base, null], `${c.move} by ${c.who} (${c.when}): a hand-in records the holder's worktree HEAD, whoever wrote; a plain write by someone else keeps the commit on record`);
     else if (c.move === 'BUILT→OPEN') assert.equal(open.end, 'returned', `${c.move} by ${c.who} (${c.when})`);
     else assert.equal(fs.readFileSync(p.file(c.id), 'utf8'), before[1], `${c.move} by ${c.who} (${c.when}): the record is untouched`);
-    if (r.code === 0 && c.when === 'reason' && c.move !== 'append') assert.match(p.row(c.id), /· the user said so \|$/);
+    if (r.code === 0 && c.when === 'reason' && c.move !== 'append') assert.match(p.row(c.id), /· the user said so(?: · checks: none set up)? \|$/);
   }
   assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((x) => x.join(' '))])), HOLDER);
 });
@@ -292,7 +293,7 @@ test('a builder stops after its first commit: wait with a time, then one takeove
   p.commit(b, 'app.txt', 'done\n');
   assert.equal(reg(b, ['status', 'T-1', '🔧 BUILT'], { night: true }).code, 0);
   assert.deepEqual(reg(p.root, ['show', 'T-1'], { night: true }).lines.slice(1).map((l) => l.replace(/started overnight .* local time/, 'started overnight').replace(/[0-9a-f]{7}$/, 'SHA')),
-    ['state: attempt 1 (branch t1-a) replaced: quiet 34 min; 1 commit(s) of its own, left for the user', 'state: attempt 2 (took over) · t1-b, branch t1-b · started overnight · handed in SHA']);
+    ['state: attempt 1 (branch t1-a) replaced: quiet 34 min; 1 commit(s) of its own, left for the user', 'state: attempt 2 (took over) · t1-b, branch t1-b · started overnight · handed in SHA', 'built: checks: none set up']);
 });
 
 // left.own: what a replaced attempt made itself. Rows: what the old branch held; expected: its own commits.
@@ -499,16 +500,16 @@ test('a crash between the two writes is finished by the next command on that tas
   const head = p.commit(a, 'app.txt', 'done\n');
   const crash = reg(a, ['status', 'T-1', '🔧 BUILT handed in'], { env: { CLOCKWORK_REGISTRY_FAULT: 'task-after-state' } });
   assert.equal(crash.code, 2, crash.out);
-  assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/); assert.deepEqual([p.rec('T-1').attempts[0].sha, p.rec('T-1').pending], [head, { from: '⬜ OPEN', to: '🔧 BUILT handed in' }]);
+  assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/); assert.deepEqual([p.rec('T-1').attempts[0].sha, p.rec('T-1').pending], [head, { from: '⬜ OPEN', to: '🔧 BUILT handed in · checks: none set up' }]);
   assert.equal(reg(p.root, ['show', 'T-1']).code, 0, 'a read finishes nothing');
   assert.match(p.row('T-1'), /\| ⬜ OPEN \|$/);
   assert.equal(reg(p.root, ['append', 'T-1', '--text', 'the next command']).code, 0);
-  assert.match(p.row('T-1'), /\| 🔧 BUILT handed in · the next command \|$/); assert.equal(p.rec('T-1').pending, null);
+  assert.match(p.row('T-1'), /\| 🔧 BUILT handed in · checks: none set up · the next command \|$/); assert.equal(p.rec('T-1').pending, null);
   // the row is written, the record not settled: nothing is written twice
   assert.equal(reg(a, ['status', 'T-2', '🔧 BUILT handed in'], { env: { CLOCKWORK_REGISTRY_FAULT: 'task-after-row' } }).code, 2);
-  assert.match(p.row('T-2'), /\| 🔧 BUILT handed in \|$/); assert.notEqual(p.rec('T-2').pending, null);
+  assert.match(p.row('T-2'), /\| 🔧 BUILT handed in · checks: none set up \|$/); assert.notEqual(p.rec('T-2').pending, null);
   assert.equal(reg(a, ['status', 'T-2', '🔧 BUILT once more']).code, 0);
-  assert.match(p.row('T-2'), /\| 🔧 BUILT once more handed in \|$/); assert.equal(p.rec('T-2').pending, null);
+  assert.match(p.row('T-2'), /\| 🔧 BUILT once more handed in · checks: none set up \|$/); assert.equal(p.rec('T-2').pending, null);
   // a takeover that crashed: the row gets its segment from the next command, and the new builder holds the task
   silent(p, a, 40, ['T-3']); p.night({ plan: 'Continue overnight (tasks started by day): T-3\n' });
   assert.equal(reg(b, ['start', 'T-3'], { night: true, env: { CLOCKWORK_REGISTRY_FAULT: 'task-after-state' } }).code, 2);
