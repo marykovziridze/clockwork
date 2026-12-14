@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+In plain words, second change: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.
+
+**Upgrade note (proof at hand-in)**
+- In a git project with `commands.build`, `lint` or `test` set in `.claude/clockwork.json`, `status T-<n> "🔧 BUILT"` from the builder's worktree is refused (exit 1, `checks-not-run` or `checks-failed`) until `node .claude/tools/isolate.mjs check` has run green there on the commit handed in, with nothing uncommitted. The refusal prints that command as `NEXT:`. By day `--reason "<what the user said>"` hands it in as it is; the row and the record then say "handed in on the user's word". Overnight there is no such way.
+- A project with tests that are already red cannot hand in overnight until they are green (telling "red before the work" from "broken by the work" is the next step, not in this release). By day use `--reason`, or empty the command.
+- No command set: nothing changes, except that every new hand-in's row says `checks: none set up`. Tasks handed in before the upgrade are not asked again; `show` says their checks are not on record.
+- A worktree made before the upgrade has the old `isolate.mjs`: run the main checkout's copy by its path from that worktree, or merge the upgrade into the branch.
+
+**Added (proof at hand-in)**
+- `isolate.mjs check`: runs `commands.build`, `lint` and `test` (never `previewDeploy` or `productionDeploy`) in the checkout it is called from, each through the project's guard and with a throwaway home, as `isolate.mjs run` does. On screen: one line per command; for a failure its last 12 lines and a line `ERROR <name>: <why> · full output: <log>`. The whole output goes to a log, and the commit, whether anything was uncommitted, each exit code and the seconds to `.claude/.state/tasks/checks/<commit>.json` in the main checkout (git-ignored; files older than 7 days are deleted at the next run). Exit 0 green, 1 a failed check, 3 a guard refusal overnight.
+- `checks.timeoutMinutes` in `clockwork.json` (default 15, per command): a command that never ends, such as a dev server, is stopped with everything it started, and the `ERROR` line says so.
+- `registry.mjs show T-<n>` prints `built: checks: …` for a hand-in and `not handed in: checks: …` for a run on a commit that was not handed in; the morning report adds the same to the task's attempt.
+
+**Changed (proof at hand-in)**
+- A hand-in (`🔧 BUILT` from the holder, or by day with `--reason` on its behalf) goes on record only with the tool's own run for exactly that commit: every configured command, as configured now, exit 0, in that worktree, nothing uncommitted. A note on a commit already handed in, `🔎 VERIFYING`, `🚀 LIVE-UNVERIFIED`, the verifier's `🔧 BUILT`, rows built before the records and projects that are not in git are not asked.
+- Overnight a task whose checks stay red is never `🔧 BUILT`: it stays `⬜ OPEN` with its attempt, the report shows the tool's run, and the limits that were there end it (a second builder waits, takes over once per night, then the task is parked).
+- The builder agent, `build-slices`, `AGENTS.md` step 8 and the overnight skill name the one command instead of three; the builder no longer appends "build ok · lint ok".
+- A verifier that files its own draft with `registry.mjs report <NAME> --from <draft>` is now on record as that report's writer (it left no record before, so its PASS was refused as `unproven`).
+
+**What it does not prove.** That the tests test the change, that a red check is the builder's fault, or that the record is genuine by day: a session with a shell can write the record file itself (overnight both guards refuse that write, as for the task records). The verifier still runs its own checks and never counts these.
+
 In plain words: a session can no longer pass its own work. Until now the main session was allowed to write the file that closes a task, and after a `verify-change` run it was even told to. Now a PASS counts only when a verifier agent wrote that exact file.
 
 **Upgrade note**

@@ -39,6 +39,17 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **Exit 4 means nothing was written.** `mint` and `reopen` ask git before the lock (`prepTask`), as `status` and `start` do, so a slow git cannot stop them after the row or the record changed.
 - **A refused row write** inside `commitTask` puts the record back as it was; `pending` is left only by a real crash.
 
+## Proof at hand-in
+
+`isolate.mjs check` (in `plugin/templates/claude/tools/isolate.mjs`, a file of its own, not built from modules) runs `commands.build`, `lint` and `test` and writes one record per commit, `<main checkout>/.claude/.state/tasks/checks/<commit>.json`, with the logs next to it; files there older than 7 days are deleted at the next run. `proofOf` in `src/registry/attempts.mjs` reads the record of exactly the commit a hand-in puts on record; the list of what must hold is in the comment above it.
+
+- **The rule is part of the holder rule**: it goes by the status a write lands on (BUILT) and the record (a commit goes on record), never by the status it comes from. The walk checks it after every command (point 7 in `test/task-routes-walk.mjs`): with no check configured in `test/task-routes.test.mjs`, with checks green, red, run on another commit and run with uncommitted changes in `test/task-routes-checks.test.mjs` (about 50 seconds). `test/task-proof.test.mjs` shows each case once with a crafted record (`ran` in `test/task-kit.mjs`), and `test/isolate-check.test.mjs` runs the real command.
+- **A record counts** when its commit, its worktree and each configured command's text are the ones asked about and nothing was uncommitted. A command changed in `clockwork.json` since the run is "not run".
+- **The refusal is exit 1 by day and overnight** (`checks-failed`, `checks-not-run`): the builder can act on it. Overnight `--reason` is ignored, as everywhere. Nothing new ends a task that stays red: the attempt stays open with no hand-in, and `start` from the next builder goes through `retryDecision`.
+- **The row text** is added by `editStatus` (`ctx.rowAdd`), once per commit handed in. `proofFacts` gives `show` (`built:` / `not handed in:`) and the morning report their line; nothing reads it back.
+- **No guard answer changed**: `isolate.mjs check` is a plain `node` call to the guard, and the record sits under `.claude/.state/tasks/`, which both guards already refuse to a tool call overnight.
+- **The next feature** (what was red before the work started) has its place: the same record for the attempt's `base`, and `proof.before`, which is `null` today.
+
 ## Saved work
 
 `src/registry/saved.mjs` holds `saveWork`: a copy under `refs/clockwork/saved/` of a `worktree-*` branch that has no folder (or is about to lose it) and holds commits not on the default branch, and the one or two lines that say so. `session-start.mjs`, `cleanup.mjs` and `guard-bash.mjs` (before a `git worktree remove` it does not refuse) call it through the built `registry.mjs`. It never throws, changes no guard answer, and never moves or deletes a copy. Its cost must not grow with the number of branches: one `for-each-ref --no-merged`, reflogs read as files, one `rev-list` for all copies, and everything inside one deadline (the tests count git calls). What was told how often, and what was judged merged, is in `<git common dir>/clockwork-saved.json`. `test/saved-work.test.mjs` plays a reused name with plain git, both as a reset and as a delete, and names the case that stays uncovered.

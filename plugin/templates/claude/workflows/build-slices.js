@@ -68,9 +68,9 @@ phase('Build')
 const built = await limited(BUILDERS, todo.map((s) => () => agent(`Build task ${s.id}: ${s.goal}
 Closes when: ${s.closes_when || 'see the row'}. Base sha: ${A.base}. Branch: ${String(s.id).toLowerCase().replace('-', '')}-<slug>.
 Write-list (the ONLY files you may create or edit): ${s.files.join(', ')}. A needed file outside it: stop and put the reason in "blocked".
-Checks to run and report with their real output: ${s.check || 'the build, lint and test commands in .claude/clockwork.json'}. Run each as: node .claude/tools/isolate.mjs run -- <command> (a throwaway home folder, so no test writes to the real one).
+Checks, after your last commit, with one command: node .claude/tools/isolate.mjs check (the tool runs the build, lint and test of .claude/clockwork.json itself, each in a throwaway home folder, and records the result for your commit).${s.check ? ` This slice's own check: node .claude/tools/isolate.mjs run -- ${s.check}` : ''} Report the last line of each.
 First make that branch (git switch -c), then, on it, from your worktree, before your first commit: node .claude/tools/registry.mjs start ${s.id} (the task is handed in from the branch it was started on). A registry.mjs command that exits 4 ("busy": another builder holds the lock) is not a refusal: wait a few seconds and run it again, up to 3 times. One that exits 1 or 3: stop and put its last line in "blocked".
-Commit by explicit path. After your last commit set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. Other slices run at the same time in other worktrees: never touch their files.
+Commit by explicit path. Then set the row to 🔧 BUILT with registry.mjs, from your worktree; never to VERIFIED. 🔧 BUILT refused for the checks (exit 1, checks-failed or checks-not-run): run the command on its NEXT line, fix, commit, run it again; if they cannot be made green, leave the row and put that ERR line in "blocked". Other slices run at the same time in other worktrees: never touch their files.
 Return your branch, the sha you committed, every file you changed (git diff --name-only ${A.base}..HEAD) and what you did not check.`,
   { label: `build-${s.id}`, phase: 'Build', agentType: 'builder', isolation: 'worktree', schema: RESULT })))
 
