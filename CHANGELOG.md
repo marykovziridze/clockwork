@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 (2026-12-14)
+
+In plain words: this release makes nights and parallel builders safer. Builders and verifiers are told to run tests with a throwaway home folder, so a test does not overwrite your own Claude settings (this happened on a real night on 2026-10-19); it is an instruction, not a wall. A verifier's checkout is refused when the disk is nearly full. The tool keeps a record per task: a stopped builder is replaced once, a late one cannot overwrite the new one, a task is closed only by a verifier's PASS for that exact commit, and after two failed checks it waits for you. Every night leaves a morning report. The guard reads deploys hidden in pipes, wrappers and variables. Unfinished work on a worktree name that is used again is kept. **Not proven:** no real night and no real-model test has run on this version ([status](docs/status.md)).
 
 **Upgrade note** (two things you will notice in a git project):
 - `status T-<n> "🔧 BUILT"` on an open task is refused until someone has taken the task: run `node .claude/tools/registry.mjs start T-<n>` from the checkout the task is built in (a builder: its worktree), build, commit, then set `🔧 BUILT` from there. The refusal prints that command as its `NEXT:` line. Rows that were already built before the upgrade are not affected: they are checked and closed as before.
