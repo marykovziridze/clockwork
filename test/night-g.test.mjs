@@ -22,7 +22,7 @@ test('N20 one old red test: the night still gets work done. An unrelated task is
   const fx = makeProject({ tasks: TASKS, files: { 'scripts/suite.mjs': SUITE }, planLines: 'Red checks at launch: allowed (the legacy page test is red on main, known)\n', config: { commands: { build: '', lint: '', test: 'node scripts/suite.mjs' } } });
   assert.match(fx.git('status', '--porcelain'), /TASKS\.md/, 'as at a real launch: the minted rows are uncommitted, and the launch run still counts');
   const night = await runNight(fx, 'old-red.mjs'), f = night.facts, [old, worse, fix] = ['T-1', 'T-2', 'T-3'].map((id) => f[`${id}.builder`]);
-  assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: a task that fails nothing else is handed in, labelled, never green$/m);
+  assert.match(night.launch.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\), with uncommitted changes \(tool ran them on [0-9a-f]{7}\)\); the plan allows it: a task that fails nothing else is handed in, labelled, never green$/m);
   // the base's run is the launch check's, in the main checkout: no builder is asked for one or makes one
   for (const b of [old, worse, fix]) assert.doesNotMatch(b.start.stdout, /isolate\.mjs check/);
   assert.match(last(worse.start), /^OK T-2 attempt 1 started \(.*\) · on the base [0-9a-f]{7} test was already failing: not held against this task, never called green$/);

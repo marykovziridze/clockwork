@@ -37,10 +37,10 @@ test('N19 a project whose tests fail for one task: its 🔧 BUILT is refused wit
   assert.equal(red.check.code, 1, red.check.stdout);
   assert.match(red.check.stdout, /^test FAILED \(exit 1\) · \d+ s\n {2}FAIL\nERROR test: exit 1 · full output: .+\/\.claude\/\.state\/tasks\/checks\/[0-9a-f]{12}-test\.log\nERR checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)$/);
   assert.equal(red.log.stdout, 'FAIL', 'the builder reads the log the ERROR line names');
-  for (const r of [red.built, red.withReason]) { assert.equal(r.code, 1, r.stdout); assert.match(last(r), /^ERR T-1: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built/); }
+  for (const r of [red.built, red.withReason]) { assert.equal(r.code, 1, r.stdout); assert.match(last(r), /^ERR T-1: checks: test failed \(exit 1\), was ok on the base [0-9a-f]{7} \(tool ran them on [0-9a-f]{7}\)\. It is not handed in as built/); }
   assert.match(f.report, /^blocked: ERR T-1: checks: test failed/);
   assert.match(fx.row('T-1'), /\| ⬜ OPEN /, 'never built, never parked by a red test alone');
-  assert.match(f.show, /^not handed in: checks: test failed \(exit 1\) \(tool ran them on [0-9a-f]{7}\)$/m);
+  assert.match(f.show, /^not handed in: checks: test failed \(exit 1\), was ok on the base [0-9a-f]{7} \(tool ran them on [0-9a-f]{7}\)$/m);
   assert.deepEqual([f.record.attempts.length, f.record.attempts[0].sha, f.record.attempts[0].proof ?? null, f.record.needsUser], [1, null, null, null]);
   // the limits that were there keep the night from looping: a second builder sent at once is told to wait
   assert.match(f.second, /^blocked: ERR T-1 is held by attempt 1 .*builder 1 may still be working\. A retry may start at \d\d:\d\d/);
@@ -53,7 +53,7 @@ test('N19 a project whose tests fail for one task: its 🔧 BUILT is refused wit
   assert.deepEqual(endChecks(fx, night, { verified: ['T-2'] }), []);
   const report = reportText(fx).text;
   assert.match(report, /by status now: 1 verified, 1 open\n/);
-  assert.match(report, /OPEN \(1\)\n {2}T-1 {2}planned · touched tonight, last accepted: start · attempt 1: no hand-in, checks: test failed \(exit 1\) \(tool ran them on SHA\) · ⚠ 4 refused \(last: start exit 1 T-1 is held by attempt 1 /, report);
+  assert.match(report, /OPEN \(1\)\n {2}T-1 {2}planned · touched tonight, last accepted: start · attempt 1: no hand-in, checks: test failed \(exit 1\), was ok on the base SHA \(tool ran them on SHA\) · ⚠ 4 refused \(last: start exit 1 T-1 is held by attempt 1 /, report);
   assert.match(report, /FLAGGED BY THE NIGHT, in its own words \(1\)\n {2}T-1 {2}HH:MM FLAGGED: blocked: ERR T-1: checks: test failed/, report);
   assert.doesNotMatch(report, /PARKED|parked/);
 });

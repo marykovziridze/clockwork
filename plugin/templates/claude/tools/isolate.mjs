@@ -279,7 +279,7 @@ function run(args) {
 //     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, fails, total, prog: [{ name, path, odd }], log }] }
 // A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. What was red before the work
 // began is a second file, base-<commit>.json: the same record, kept only for a run in the main checkout with nothing
-// uncommitted (the night's launch check), plus disagree: [check names] when the run before it there ended the other
+// uncommitted but the kit's own records (the night's launch check), plus disagree: [check names] when the run before it there ended the other
 // way. A worktree's run never writes it: a worktree may lack what the main checkout has. runs[].fails and total are
 // what a hand-in's run and the base's are compared by.
 // commands.setup (npm ci) is run first, as one more command (guard, time limit, log, record), once per worktree: its
@@ -415,6 +415,11 @@ async function check(args) {
   const latest = records.filter((r) => r && r.worktree === at.top && Array.isArray(r.left)).sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1);
   const known = (latest?.left || []).filter((x) => x && hashOf(at.top, String(x.s)) === x.h).map((x) => x.s);
   const dirty = status().filter((l) => !known.includes(l));
+  // In the main checkout the kit's own records are uncommitted at every launch (registry rows and reports, PM/, .claude/.state):
+  // they do not void a run as the base. Any other uncommitted file does, and is named. A hand-in's own run is not touched by this.
+  const relTop = path.relative(at.top || ROOT, at.run).split(path.sep).join('/'), regDir = `${relTop ? `${relTop}/` : ''}${String(cfg.registryDir || '.claude').replace(/^\.\/|\/+$/g, '')}/`;
+  const ownRecord = (f) => [`${relTop ? `${relTop}/` : ''}PM/`, `${relTop ? `${relTop}/` : ''}.claude/.state/`, `${regDir}reports/`].some((d) => f.startsWith(d)) || (f.startsWith(regDir) && /^[^/]+\.md$/.test(f.slice(regDir.length)));
+  const other = at.top === (at.trees[0] && fs.realpathSync(at.trees[0])) ? dirty.map((l) => l.slice(3).split(' -> ').pop().replace(/^"|"$/g, '')).filter((f) => !ownRecord(f)) : [];
   const refFile = path.join(dir, 'programs.json'), roots = at.trees.map((t) => { try { return fs.realpathSync(t); } catch { return t; } });
   let ref = {}; try { ref = JSON.parse(fs.readFileSync(refFile, 'utf8')) || {}; } catch { /* no launch check yet */ }
   process.stdout.on('error', () => {}); // `check | head`: the reader left; the checks and the record go on
@@ -450,18 +455,18 @@ async function check(args) {
     const tmp = `${file}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
     // the main checkout's own run of a clean commit is also what "red before the work" is read from, till the next such run
-    if (at.top === roots[0] && !dirty.length && !stopped) {
+    if (at.top === roots[0] && !other.length && !stopped) {
       const base = path.join(dir, `base-${head}.json`), was = (() => { try { return JSON.parse(fs.readFileSync(base, 'utf8')).runs; } catch { return []; } })();
       const disagree = runs.filter((x) => was.some((y) => y.name === x.name && y.cmd === x.cmd && (y.exit === 0) !== (x.exit === 0))).map((x) => x.name);
       for (const x of runs.filter((y) => disagree.includes(y.name))) console.log(`NOTE ${x.name}: the last run here on this commit ended the other way (${x.exit === 0 ? 'failed then, ok now' : 'ok then, failed now'}). Until two runs agree, it is not counted as "already failing" for any task`);
-      fs.writeFileSync(`${base}.tmp-${process.pid}`, JSON.stringify({ ...JSON.parse(fs.readFileSync(tmp, 'utf8')), ...(disagree.length ? { disagree } : {}) }) + '\n');
+      fs.writeFileSync(`${base}.tmp-${process.pid}`, JSON.stringify({ ...JSON.parse(fs.readFileSync(tmp, 'utf8')), clean: true, dirty: [], ...(disagree.length ? { disagree } : {}) }) + '\n');
       fs.renameSync(`${base}.tmp-${process.pid}`, base);
     }
     fs.renameSync(tmp, file);
   }
   if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).map((x) => x.s).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
   const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');
-  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''}${odd})`;
+  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? `, with uncommitted changes${other.length ? ` in ${other.slice(0, 3).join(', ')}` : ''}` : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''}${odd})`;
   if (stopped) { console.log(`ERR checks: stopped by ${stopped} during ${on.name}${words ? `: ${words}` : ''}${where}. What it had started was stopped with it, and the record says so`); return 1; }
   console.log(exit ? `ERR checks: ${words}${where}` : `OK checks: ${words}${where}${!head ? '' : dirty.length ? ` · counts for no hand-in (${dirty.slice(0, 3).join(', ')}): commit by path, then run it again` : ' · hand in from here: node .claude/tools/registry.mjs status <ID> "🔧 BUILT"'}`);
   return exit;

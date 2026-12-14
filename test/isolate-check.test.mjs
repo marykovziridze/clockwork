@@ -98,7 +98,7 @@ test('uncommitted changes: the checks run, the record says the tree was not clea
   const r = check(pr), rec = pr.record();
   assert.equal(r.code, 0, r.out);
   assert.deepEqual([rec.clean, rec.dirty], [false, ['?? new.txt']]);
-  assert.match(r.last, /^OK checks: test ok, with uncommitted changes \(tool ran them on [0-9a-f]{7}\) · counts for no hand-in \(\?\? new\.txt\): commit by path, then run it again$/);
+  assert.match(r.last, /^OK checks: test ok, with uncommitted changes in new\.txt \(tool ran them on [0-9a-f]{7}\) · counts for no hand-in \(\?\? new\.txt\): commit by path, then run it again$/);
 });
 
 test('a command that never ends is stopped at checks.timeoutMinutes, with its children, and the message says what the limit is', () => {
