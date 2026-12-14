@@ -32,7 +32,9 @@ const SCRIPTS = {
   // while broken.txt is there, none once fixed.txt is; the lines are as test runners print them
   'setup.mjs': "import fs from 'node:fs'; fs.mkdirSync('.claude/.state', { recursive: true }); fs.appendFileSync('.claude/.state/setup.log', 'ran\\n'); console.log('installed');\n",
   'suite.mjs': "import fs from 'node:fs'; const bad = []; if (!fs.existsSync('fixed.txt')) bad.push('not ok 1 - the old one'); if (fs.existsSync('broken.txt')) bad.push('not ok 2 - the page'); console.log('ok 3 - fine'); for (const l of bad) console.log(l); process.exit(bad.length ? 1 : 0);\n",
-  'runners.mjs': "for (const l of ['\\x1b[31m✖ adds numbers (1.234ms)\\x1b[39m', 'not ok 3 - legacy date parser', ' FAIL  src/a.test.ts > suite > name 12ms', '--- FAIL: TestX (0.00s)', 'test foo::bar ... FAILED', '● Suite › renders', 'ok 1 - fine', 'Error: expected 2', '✖ adds numbers (7.5ms)']) console.log(l); process.exit(1);\n",
+  'runners.mjs': "for (const l of ['\\x1b[31m✖ adds numbers (1.234ms)\\x1b[39m', 'not ok 3 - legacy date parser', ' FAIL  src/a.test.ts > suite > name 12ms', '--- FAIL: TestX (0.00s)', 'test foo::bar ... FAILED', '● Suite › renders', 'ok 1 - fine', 'Error: expected 2', '✖ adds numbers (7.5ms)', '✖ waits 100ms (3ms)', '✖ waits 200ms (3ms)', 'FAILED tests/a.py::test_x - AssertionError: <Obj at 0x7f3a1c> in /tmp/pytest-12/x.txt', 'ERROR tests/b.py::test_y - fixture failed', 'ERROR 12:00 a log line', 'Tests: 2 failed, 5 passed', '=== 7 failed, 1 passed in 0.5s ===']) console.log(l); process.exit(1);\n",
+  'long.mjs': "console.log('not ok 1 - early'); const line = 'x'.repeat(1023) + '\\n'; for (let i = 0; i < 1024; i++) process.stdout.write(line); console.log('not ok 2 - in the middle'); for (let i = 0; i < 2048; i++) process.stdout.write(line); console.log('not ok 3 - late'); process.exit(1);\n",
+  'dep.mjs': "import fs from 'node:fs'; if (!fs.existsSync('.claude/.state/dep')) { console.log('not ok 1 - the page'); process.exit(1); }\n",
   'mark.mjs': "import fs from 'node:fs'; fs.writeFileSync('deployed.txt', 'x');\n",
 };
 let n = 0;
@@ -365,7 +367,9 @@ test('a failed check\'s record holds the lines of its output that name what fail
   const pr = project({ build: 'node scripts/ok.mjs', test: 'node scripts/runners.mjs' });
   assert.equal(check(pr).code, 1);
   const runs = pr.record().runs;
-  assert.deepEqual(runs[1].fails, ['--- FAIL: TestX', 'FAIL src/a.test.ts > suite > name', 'not ok - legacy date parser', 'test foo::bar ... FAILED', '● Suite › renders', '✖ adds numbers']);
+  // each line as often as it was printed; only a time at the end of a line is dropped ("waits 100ms" and "waits 200ms" are two tests); addresses and temp paths are not what failed; a log line that starts ERROR is no test
+  assert.deepEqual(runs[1].fails, ['--- FAIL: TestX', 'ERROR tests/b.py::test_y - fixture failed', 'FAIL src/a.test.ts > suite > name', 'FAILED tests/a.py::test_x - AssertionError: <Obj at 0x> in <tmp>', 'not ok - legacy date parser', 'test foo::bar ... FAILED', '● Suite › renders', '✖ adds numbers', '✖ adds numbers', '✖ waits 100ms', '✖ waits 200ms']);
+  assert.deepEqual([runs[1].total, runs[1].missing ?? null], [7, null], 'the largest total the output printed');
   assert.equal(runs[0].fails, undefined, 'a check that passed names nothing');
 });
 
@@ -413,4 +417,32 @@ test('the base\'s run can be made afterwards: a builder that skipped it runs the
   const co = /^OK (.+)$/.exec(iso(w.wt, 'checkout', base))[1];
   try { assert.equal(check(pr, { cwd: co }).code, 1); } finally { iso(w.wt, 'clean', co); }
   assert.equal(reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']).code, 0);
+});
+
+// ---- after review
+test('failing lines are read before a long log is cut; a check that failed on a missing program or module is marked as such', () => {
+  const pr = project({ build: 'node scripts/long.mjs', lint: 'node scripts/not-there.mjs', test: 'nosuchprogram-xyz --run' });
+  assert.equal(check(pr).code, 1);
+  const runs = pr.record().runs;
+  assert.deepEqual([runs[0].fails, runs[0].missing ?? null], [['not ok - early', 'not ok - in the middle', 'not ok - late'], null]);
+  assert.doesNotMatch(fs.readFileSync(runs[0].log, 'utf8'), /in the middle/, 'the log itself was cut');
+  assert.deepEqual([runs[1].missing, runs[2].missing], [true, true]);
+});
+
+test('two runs of one commit that disagree: green in the main checkout, red in a worktree without a git-ignored dependency. The record says so, the screen says so, and a real break is not handed in as "already failing"', () => {
+  const pr = project({ test: 'node scripts/dep.mjs' });
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']); pr.git('commit', '-q', '-am', 'the task');
+  fs.writeFileSync(path.join(pr.p, '.claude', '.state', 'dep'), 'x');
+  assert.equal(check(pr).code, 0, 'green where the dependency is');
+  const w = worktree(pr, 't1-dep'), base = pr.head();
+  reg(pr, w.wt, ['start', 'T-1']);
+  const first = check(pr, { cwd: w.wt });
+  assert.equal(first.code, 1);
+  assert.match(first.out, /^NOTE test: an earlier run on this commit ended the other way \(ok there, failed here\)\. Runs that disagree are not counted as "already failing"/m);
+  assert.deepEqual(pr.record(base).disagree, ['test']);
+  const sha = w.commit('page.txt', 'x\n'); check(pr, { cwd: w.wt });
+  const r = reg(pr, w.wt, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(r.code, 1); assert.match(r.last, new RegExp(`^ERR T-1: checks: test failed \\(exit 1\\), runs of the checks on the base ${base.slice(0, 7)} disagree \\(tool ran them on ${sha.slice(0, 7)}\\)`));
+  assert.equal(check(pr).code, 0); // the main checkout again: the mark stays
+  assert.deepEqual(pr.record(base).disagree, ['test']);
 });

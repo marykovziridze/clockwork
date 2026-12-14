@@ -168,3 +168,52 @@ test('the base is where the work left the main branch, never the builder\'s own 
   assert.equal(reg(q.root, ['start', 'T-1']).code, 0);
   assert.equal(reg(q.root, ['status', 'T-1', '🔧 BUILT']).tag, '1 checks-failed');
 });
+
+// ---- after review
+test('not the same failure, so refused: a failing line more often than on the base, a printed total that rose, a check that did not end both times', () => {
+  const cases = {
+    'the same line twice': [red(OLD, 'not ok - renders'), red(OLD, 'not ok - renders', 'not ok - renders'), 'fails differently than on the base B7 \\(new: not ok - renders\\)'],
+    'the total rose': [{ exit: 1, fails: [OLD], total: 3 }, { exit: 1, fails: [OLD], total: 4 }, 'fails differently than on the base B7 \\(4 failed, 3 on the base\\)'],
+    'the total rose, no line named': [{ exit: 1, total: 2 }, { exit: 1, total: 5 }, 'fails differently than on the base B7 \\(5 failed, 2 on the base\\)'],
+    'did not end, twice': [{ exit: 124, timedOut: true }, { exit: 124, timedOut: true }, 'test did not end, fails differently than on the base B7'],
+  };
+  for (const [name, [base, now, words]] of Object.entries(cases)) for (const night of [false, true]) {
+    const p = started(base); ran(p, p.w1, p.sha, { build: 0, test: now });
+    const r = built(p, { night });
+    assert.equal(r.tag, '1 checks-failed', `${name}: ${r.out}`);
+    assert.match(r.j.error.message, new RegExp(words.replace(/B7/g, p.b7)), name);
+  }
+  // the same total, the same lines as often: still the old failure
+  const p = started({ exit: 1, fails: [OLD, OLD], total: 2 }); ran(p, p.w1, p.sha, { build: 0, test: { exit: 1, fails: [OLD, OLD], total: 2 } });
+  assert.equal(built(p, { night: true }).code, 0);
+});
+
+test('a run on the base that says nothing about the code is no base: it failed on a missing program or module (a worktree without its dependencies), or two runs of that commit disagree; start does not call it "already failing"', () => {
+  const cases = {
+    'a missing module': [{ exit: 1, missing: true }, {}, 'the run on the base B7 failed on a missing program or module'],
+    'runs disagree': [red(OLD), { disagree: ['test'] }, 'runs of the checks on the base B7 disagree'],
+  };
+  for (const [name, [base, more, words]] of Object.entries(cases)) for (const night of [false, true]) {
+    const p = started(base, more); ran(p, p.w1, p.sha, { build: 0, test: base });
+    const r = built(p, { night });
+    assert.equal(r.tag, '1 checks-failed', `${name}: ${r.out}`);
+    assert.match(r.j.error.message, new RegExp(`test failed \\(exit 1\\), ${words.replace(/B7/g, p.b7)}`), name);
+    const q = project(['⬜ OPEN'], { config: { commands: CMDS } }); q.w1 = q.wt('w1'); ran(q, fs.realpathSync(q.root), q.base, { build: 0, test: base }, more);
+    assert.equal(reg(q.w1, ['start', 'T-1']).result, 'T-1 attempt 1 started (w1, branch w1)', name);
+  }
+});
+
+test('a setup that failed or did not end is named in the refusal, show and the morning report, not only "not run"', () => {
+  const p = started(); const N = p.night();
+  const st = p.rec('T-1'); st.attempts[0].night = N; fs.writeFileSync(p.file('T-1'), JSON.stringify(st));
+  const f = path.join(p.state, 'tasks', 'checks', `${p.sha}.json`);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ v: 1, head: p.sha, worktree: p.w1, clean: true, dirty: [], at: new Date().toISOString(), runs: [{ name: 'setup', cmd: 'npm ci', exit: 1, secs: 3 }] }));
+  const words = `checks: setup failed (exit 1), build not run, test not run (tool ran them on ${p.s7})`;
+  const r = built(p, { night: true });
+  assert.equal(r.tag, '1 checks-not-run'); assert.ok(r.j.error.message.startsWith(`T-1: ${words}`), r.j.error.message);
+  assert.ok(reg(p.root, ['show', 'T-1']).lines.includes(`not handed in: ${words}`));
+  assert.ok(reg(p.root, ['night']).out.includes(`attempt 1: no hand-in, ${words}`));
+  const rec = JSON.parse(fs.readFileSync(f, 'utf8')); Object.assign(rec.runs[0], { exit: 124, timedOut: true }); fs.writeFileSync(f, JSON.stringify(rec));
+  assert.match(built(p).j.error.message, /^T-1: checks: setup did not end, build not run/);
+});
