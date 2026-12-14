@@ -2,11 +2,33 @@
 
 ## Unreleased
 
+In plain words, third change: a builder now starts from a known state. A project with one old red test no longer stops every task overnight: what was already failing on the commit the work started from is not held against the task, and is never called green.
+
+**Upgrade note (a healthy start)**
+- Nothing changes for a project whose checks are green, or that sets none. `commands.setup` is new and empty.
+- A hand-in whose check is red is now taken without `--reason`, by day and overnight, when the tool's own run on the commit the task started from failed the same check with the same exit code and no failing line is new. The row then says `test failed (exit 1), was already failing before this task (base abc1234), the same failing lines … · not green: the verifier judges whether this change made it worse`. When neither output names a failing line it says `cannot tell whether it is the same failure` instead.
+- Builders are asked to run `node .claude/tools/isolate.mjs check` once before their first change when no run on their base is on record (`start` prints it as `NEXT:`). The launch check's run counts when the main checkout had nothing uncommitted.
+
+**Added (a healthy start)**
+- `commands.setup` in `clockwork.json` (such as `npm ci`): `isolate.mjs check` runs it once per worktree before the checks, through the guard, with the same time limit, log and record. While it fails, no check runs and the run counts for no hand-in. It is not run again in that worktree when dependencies change later: run it yourself then (`node .claude/tools/isolate.mjs run -- npm ci`). The launch check runs it once in the main checkout too.
+- `isolate.mjs check` records, for a failed check, the lines of its output that name what failed (node:test, TAP, jest, vitest, pytest, go, cargo).
+- `registry.mjs start` says what the base was (`· on the base abc1234 test was already failing: not held against this task, never called green`), or names the check as `NEXT:`. It reads a record; it never runs a check.
+- A refusal says which it was: `was ok on the base abc1234`, `fails differently than on the base abc1234 (new: …)`, or that no run on the base is on record, with the way to make one afterwards (`isolate.mjs checkout <base>`, then `check` from that folder).
+- The morning report adds the checks to a task that was closed tonight on a hand-in that was not green.
+- A task parked after its builders stopped says why when the tool knows: `The checks stayed red (test failed (exit 1) on abc1234): 2 builders stopped without a hand-in …`.
+- `build-slices`: a check reported with `red_before` on a slice whose hand-in the tool took is listed under `not_green` of a ready slice, not as a problem.
+
+**Changed (a healthy start)**
+- The launch check's messages for red checks: the night now hands in tasks that fail nothing else; `Red checks at launch: allowed` is still needed to launch.
+- The builder agent, `build-slices`, the overnight skill and the verifier agent say it: run the check when `start` names it, hand in on an old failure, never count it as green, and the verifier runs that check on the base too.
+
+**What it does not prove.** That an old failure is the same failure: the same failing lines can fail for a new reason, and with "cannot tell" a new failure can hide behind the old one. That is why such a hand-in is never green and the verifier is told to compare. A base's run is believed as the tool recorded it; a builder that breaks a git-ignored file before its base run would be believed too.
+
 In plain words, second change: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.
 
 **Upgrade note (proof at hand-in)**
 - In a git project with `commands.build`, `lint` or `test` set in `.claude/clockwork.json`, `status T-<n> "🔧 BUILT"` from the builder's worktree is refused (exit 1, `checks-not-run` or `checks-failed`) until `node .claude/tools/isolate.mjs check` has run green there on the commit handed in, with nothing uncommitted. The refusal prints that command as `NEXT:`. By day `--reason "<what the user said>"` hands it in as it is; the row and the record then say "handed in on the user's word". Overnight there is no such way.
-- A project with tests that are already red cannot hand in overnight until they are green (telling "red before the work" from "broken by the work" is the next step, not in this release). By day use `--reason`, or empty the command.
+- A project with tests that are already red: see "a healthy start" above. A check that was red before the work and fails the same way is handed in labelled; anything else red needs `--reason` by day.
 - No command set: nothing changes, except that every new hand-in's row says `checks: none set up`. Tasks handed in before the upgrade are not asked again; `show` says their checks are not on record.
 - A worktree made before the upgrade has the old `isolate.mjs`: run the main checkout's copy by its path from that worktree, or merge the upgrade into the branch.
 

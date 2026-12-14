@@ -13,7 +13,7 @@ Checks CI runs on every push (`.github/workflows/test.yml`), each also runnable 
 
 ## The whole-night test
 
-`test/night-b.test.mjs` to `test/night-f.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
+`test/night-b.test.mjs` to `test/night-g.test.mjs` replay scripted nights: the real `overnight.sh` launches a fake `claude` (`test/night/fake-claude.mjs`) that follows a script, and every scripted tool call goes through the installed project's real hooks, the real `registry.mjs` and real git worktrees. `test/night-a.test.mjs` checks the fake against recordings of real Claude Code sessions (`test/night/fixtures/`). Each night ends with its morning report compared with what must be in it. A test marked todo there is an expected failure that names the step which must make it pass. How it works, what was recorded and what is not emulated: `test/night/README.md`.
 
 ## The night's journal and the morning report
 
@@ -54,7 +54,19 @@ Two limits to keep in mind. The report sorts by each task's status in the mornin
 - **Which program ran** (`programsOf`, `oddPlace`): each command's first word, and the first after `&&`, `||`, `;`, `|`, is found with the PATH the check uses and recorded by real path. One in a temp folder, in the project or a worktree, or not where a run in the main checkout found it (`programs.json`, which the preflight's run writes) is `odd`: named on screen, in the record, the row, `show` and the report; by day the run still counts, overnight it is not green. Not seen: a program started further inside a script, and `node_modules/.bin` through npm scripts, which is normal.
 - **`check | head`**: an error on stdout is ignored, so the checks finish and the record is written.
 - **The preflight** in `overnight.sh` (9c, one line: the file may not grow) runs the command in the main checkout and reads its last line; with commands set, this writes the record of that commit also on `--dry-run`.
-- **The next feature** (what was red before the work started) has its place: the same record for the attempt's `base`, and `proof.before`, which is `null` today.
+
+## A healthy start
+
+What was red before a task's work began is not held against it, and is never called green. The rule is points 7 to 9 of the list at `proofOf`; `test/task-base.test.mjs` shows each case once, the walk checks it after every command (point 8 in `test/task-routes-walk.mjs`, with a run on the base green and red in `test/task-routes-base.test.mjs`, with none in `test/task-routes-checks.test.mjs`), and `test/night-g.test.mjs` plays a night with one old red test.
+
+- **The base** is `attempt.base`, the commit `start` recorded. What it was is `checks/<base>.json`, whoever ran it: the launch check in the main checkout, another builder, this builder before its first change, or afterwards in a checkout made by `isolate.mjs checkout <base>`. It counts with nothing uncommitted, no program from an odd place, and each command as configured now (`baseRun`). One clean run serves every later builder on that commit; a launch check made with uncommitted changes in the main checkout does not count, so the first builder makes one.
+- **`start` reads, never runs** (`baseWords`): it adds "on the base <sha7> test was already failing", or puts the one command in front of its `NEXT:`. No check runs inside the registry lock.
+- **The comparison** is by `runs[].fails` in both records, written by `failsOf` in `isolate.mjs`: the lines of a failed check's output that a test runner marks as failed (`not ok`, `✖`, `×`, `●`, `FAIL`, `--- FAIL`, `... FAILED`), without colours, times and TAP's counter; none when there are over 100. `was`: `same` (every line now was there then), `cannot-tell` (neither output names one, same exit code), `other` (a line more, another exit code, a stopped run, lines on one side only), `ok`, `unknown` (no run on the base).
+- **`same` and `cannot-tell` are handed in** as `proof.state: 'red-before'`, by day and overnight, with no waiver; the words come from `proofWords`, so the row, `show` and the morning report say the same. Everything else is refused as before. Why `cannot-tell` is taken: refusing it would stop every project whose output the pattern does not read, which is the problem this solves; the hand-in is a claim for a verifier, never a close, and the label tells the verifier to run that check on the base.
+- **Not seen**: the same lines failing for a new reason; with `cannot-tell`, a new failure behind the old one; a base made red on purpose through a git-ignored file.
+- **`commands.setup`** is one more command at the front of `check` (guard, time limit, log, record), run while `<the worktree's git dir>/clockwork-setup` does not hold its text; that file goes with the worktree. While it fails no check runs. Never run with no check configured.
+- **Parked with red checks** (`park` in `start.mjs`): the question names the checks of the tool's run on the commit the last builder stopped at; with no such run it is the question it was.
+- **No recorded guard answer changed.**
 
 ## Saved work
 
