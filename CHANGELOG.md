@@ -20,6 +20,8 @@ In plain words, second change: a builder's "build ok · test ok" is no longer it
 - Files the checks themselves leave uncommitted (a coverage folder, a touched lockfile) do not make the run count as dirty, on the first run or the next; they are named in the output, the record and the row, with what to do (commit, or `git restore` / delete).
 - A check that is stopped (SIGINT, SIGTERM, SIGHUP) stops the running command with everything it started, removes its temp home and records "stopped". After a SIGKILL the next `check` in that worktree does that clean-up (macOS and Linux). Logs over 2 MB keep their first 256 KB and last 1 MB.
 - `overnight.sh` preflight (also `--dry-run`): runs the checks once in the main checkout. Red is a FAIL that names the check; with the plan line `Red checks at launch: allowed` it is a WARN. With commands set this takes as long as the checks do.
+- Each check's program is found with the PATH the check really uses and recorded by its real path. One that ran from a temp folder, from inside the project, or from another place than the launch check found it in is named ("npm ran from /tmp/x/npm") on screen, in the row, `show` and the morning report; by day the run still counts, overnight it is not green.
+- What the checks left behind is forgiven across commits too, as long as the file still has the content they left; a real edit to such a file counts as uncommitted. `check | head` no longer loses the record.
 - `show` prints the command text of each check that ran (`ran: build = … · test = …`). A worktree whose own `isolate.mjs` is older gets the main checkout's copy named in `NEXT:`.
 
 **Changed (proof at hand-in)**

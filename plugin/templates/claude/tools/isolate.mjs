@@ -45,6 +45,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -273,7 +274,8 @@ function run(args) {
 // Why: a builder that types "build ok · test ok" is believed by nobody; the tool that ran them can say it. One record
 // per commit (<main checkout>/.claude/.state/tasks/checks/<commit>.json, written only here; overnight the guards refuse
 // any other write under .claude/.state/tasks/):
-//   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], at, runs: [{ name, cmd, exit, secs, timedOut, log }] }
+//   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], left: [{ s: status line, h: content hash }], env,
+//     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, prog: [{ name, path, odd }], log }] }
 // A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. A later feature's run at `start`
 // writes the same record for the commit an attempt starts from: what was red before the work began.
 const CHECKS = ['build', 'lint', 'test']; // never commands.previewDeploy or commands.productionDeploy
@@ -284,10 +286,10 @@ const DEFAULT_CHECK_MINUTES = 15, KEEP_CHECKS_MS = 7 * STALE_MS;
 function checkPlaces() {
   const ask = (dir) => { const r = git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], dir); return r.status === 0 ? r.stdout.trim().split('\n').map((p) => fs.realpathSync(p)) : null; };
   const own = ask(ROOT), here = ask(process.cwd());
-  if (!own) return { top: null, run: ROOT, main: ROOT };
+  if (!own) return { top: null, run: ROOT, main: ROOT, trees: [ROOT] };
   const rel = path.relative(own[0], ROOT), top = here && here[1] === own[1] ? here[0] : own[0];
-  const main = /^worktree (.+)$/m.exec(git(['worktree', 'list', '--porcelain'], ROOT).stdout || '')?.[1];
-  return { top, run: path.join(top, rel), main: main ? path.join(fs.realpathSync(main), rel) : ROOT };
+  const list = git(['worktree', 'list', '--porcelain'], ROOT).stdout || '', main = /^worktree (.+)$/m.exec(list)?.[1];
+  return { top, run: path.join(top, rel), main: main ? path.join(fs.realpathSync(main), rel) : ROOT, trees: [...list.matchAll(/^worktree (.+)$/gm)].map((m) => m[1]) };
 }
 // The environment of a check: a short list of the caller's variables (never the whole environment: SKIP_E2E=1 or
 // CI=1 typed in front of the command must not turn a check green), the throwaway home, then checks.env of
@@ -303,6 +305,24 @@ function checkEnv(cfg) {
   }
   return { base: Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_PASS.test(k))), extra };
 }
+// The programs a command line starts (its first word, and the first after && || ; |), found with the PATH the check
+// really uses, by their real path: a PATH bent earlier on the line or in the session shows here, at the point of
+// execution. A word with a slash is the project's own script and is not looked up; npm scripts' node_modules/.bin
+// is npm's business. Odd, and named everywhere: a temp folder, the project or one of its worktrees, or another place
+// than the one the launch check found (a run in the main checkout, as overnight.sh makes one, keeps programs.json).
+function programsOf(cmd, env, cwd) {
+  const names = cmd.split(/&&|\|\||[;|\n]/).map((part) => part.trim().split(/\s+/).find((w) => !/^[A-Za-z_]\w*=/.test(w)) || '').filter((w) => /^[\w.+-]+$/.test(w));
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const find = (name) => { for (const d of String(env.PATH || '').split(path.delimiter)) for (const x of exts) { try { const f = path.resolve(cwd, d || '.', name + x); if (fs.statSync(f).isFile()) return fs.realpathSync(f); } catch { /* not here */ } } return ''; };
+  return [...new Set(names)].map((name) => ({ name, path: find(name) })).filter((x) => x.path);
+}
+export function oddPlace(file, roots, ref) {
+  const inside = (root) => file.startsWith(root + path.sep);
+  if (ref === file) return '';
+  return [tmpRoot(), '/tmp', '/private/tmp', '/var/tmp'].some(inside) ? 'a temp folder' : roots.some(inside) ? 'inside the project' : ref ? `not where the launch check found it: ${ref}` : '';
+}
+// What a status line's file holds now: forgiven as "left by the checks" only while this stays what they left.
+const hashOf = (top, line) => { try { const f = path.join(top, line.slice(3).split(' -> ').pop().replace(/^"|"$/g, '')); return fs.statSync(f).isDirectory() ? 'dir' : crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 16); } catch { return 'gone'; } };
 // When a process started, as ps prints it: with the pid, enough to know a process again. null: not known (Windows).
 const startOf = (pid) => { if (process.platform === 'win32') return null; const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }); return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null; };
 const killGroup = (pid) => { try { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F']); else process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } };
@@ -366,11 +386,16 @@ async function check(args) {
   try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch (e) { throw new Refusal(`cannot write ${dir} (${e.code}): the checks' record and logs go to the main checkout. With Claude Code's sandbox on, add that folder to sandbox.filesystem.allowWrite in .claude/settings.local.json, or run this from a session that may write there`); }
   for (const f of fs.readdirSync(dir)) { try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > KEEP_CHECKS_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* another run removed it */ } }
   sweepKilled(dir, at.top);
-  // Uncommitted changes make a run count for no hand-in; what an earlier run of the checks on this very commit left
-  // behind (a coverage folder, a touched lockfile) does not: it is named instead.
-  let prev = null; try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no earlier run on this commit */ }
-  const known = prev && prev.head === head && prev.worktree === at.top && Array.isArray(prev.left) ? prev.left : [];
+  // Uncommitted changes make a run count for no hand-in. What the checks themselves left in this worktree (a coverage
+  // folder, a touched lockfile; `left` of its latest record, on this commit or an earlier one) does not, while the
+  // file still holds what they left: it is named instead.
+  const records = fs.readdirSync(dir).filter((f) => /^[0-9a-f]{40,}\.json$/.test(f)).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } });
+  const latest = records.filter((r) => r && r.worktree === at.top && Array.isArray(r.left)).sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1);
+  const known = (latest?.left || []).filter((x) => x && hashOf(at.top, String(x.s)) === x.h).map((x) => x.s);
   const dirty = status().filter((l) => !known.includes(l));
+  const refFile = path.join(dir, 'programs.json'), roots = at.trees.map((t) => { try { return fs.realpathSync(t); } catch { return t; } });
+  let ref = {}; try { ref = JSON.parse(fs.readFileSync(refFile, 'utf8')) || {}; } catch { /* no launch check yet */ }
+  process.stdout.on('error', () => {}); // `check | head`: the reader left; the checks and the record go on
   const on = { stop: null, mark: path.join(dir, `.running-${process.pid}.json`), worktree: at.top, name: '' };
   let exit = 0, stopped = '';
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopped ||= sig; on.stop?.(); }); // one handler: it stops the command running now
@@ -380,10 +405,12 @@ async function check(args) {
     const refused = STREAM_FILE.test(cmd) ? 'it names an input or output stream as a file' : guardSays(`cd ${shellWord(at.run)} && ${cmd}`, night);
     if (refused) fs.writeFileSync(log, `the guard refused it: ${refused}\n`);
     on.name = name;
+    const prog = refused ? [] : programsOf(cmd, { ...env.base, ...env.extra }, at.run).map((x) => { const odd = oddPlace(x.path, roots, ref[x.name] || ''); return odd ? { ...x, odd } : x; });
+    for (const x of prog.filter((y) => y.odd)) console.log(`NOTE ${name}: ${x.name} ran from ${x.path} (${x.odd})`);
     const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000, env, on);
     const secs = Math.round((Date.now() - t0) / 1000);
     capLog(log);
-    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), log });
+    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), prog, log });
     if (stopped) break;
     if (r.exit === 0) { console.log(`${name} ok · ${secs} s`); continue; }
     exit = Math.max(exit, refused && night ? 3 : 1);
@@ -393,15 +420,16 @@ async function check(args) {
     console.log(`ERROR ${name}: ${r.timedOut ? `no end after ${mins} min (checks.timeoutMinutes in .claude/clockwork.json), stopped. A command that never ends (a dev server, a watcher) is not a check` : r.why || `exit ${r.exit}`} · full output: ${log}`);
     if (!refused && !r.timedOut && (r.exit === 127 || HOME_HINT.test(tail.join('\n')))) console.log('HINT the checks run with a throwaway home and a short list of environment variables. A tool or login kept in the real home (~/.npmrc, Playwright\'s browsers, rustup, gradle) is named in checks.env of .claude/clockwork.json, such as "checks": { "env": { "PLAYWRIGHT_BROWSERS_PATH": "~/Library/Caches/ms-playwright" } } (a value may start with ~)');
   }
-  const left = status().filter((l) => !dirty.includes(l));
+  const left = status().filter((l) => !dirty.includes(l)).slice(0, 50).map((l) => ({ s: l, h: hashOf(at.top, l) })), odd = [...new Set(runs.flatMap((x) => x.prog.filter((y) => y.odd).map((y) => `, ${y.name} ran from ${y.path}`)))].join('');
+  if (head && at.top === roots[0] && !odd) { try { fs.writeFileSync(refFile, JSON.stringify({ ...ref, ...Object.fromEntries(runs.flatMap((x) => x.prog.map((y) => [y.name, y.path]))) })); } catch { /* no reference */ } }
   if (head) {
     const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left: left.slice(0, 50), env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
     fs.renameSync(tmp, file);
   }
-  if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
+  if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).map((x) => x.s).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
   const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');
-  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''})`;
+  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''}${odd})`;
   if (stopped) { console.log(`ERR checks: stopped by ${stopped} during ${on.name}${words ? `: ${words}` : ''}${where}. What it had started was stopped with it, and the record says so`); return 1; }
   console.log(exit ? `ERR checks: ${words}${where}` : `OK checks: ${words}${where}${!head ? '' : dirty.length ? ` · counts for no hand-in (${dirty.slice(0, 3).join(', ')}): commit by path, then run it again` : ' · hand in from here: node .claude/tools/registry.mjs status <ID> "🔧 BUILT"'}`);
   return exit;

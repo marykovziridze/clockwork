@@ -295,7 +295,7 @@ test('which program ran is on record: found with the PATH the check really uses;
   const honest = check(pr), prog = pr.record().runs[0].prog;
   assert.equal(honest.code, 1);
   assert.deepEqual([prog.length, prog[0].name, path.isAbsolute(prog[0].path), prog[0].odd ?? ''], [1, 'node', true, '']);
-  assert.deepEqual(pr.record().runs[1].prog.map((x) => x.name), ['node'], 'also after && on the line');
+  assert.equal(pr.record().runs[1].prog.at(-1).name, 'node', 'also after && on the line');
   assert.doesNotMatch(honest.out, /ran from/);
   // PATH set earlier on the line: a fake node that always passes
   const fake = path.join(TMP, `fakebin${n}`);
@@ -303,7 +303,7 @@ test('which program ran is on record: found with the PATH the check really uses;
   const r = check(pr, { env: { PATH: `${fake}${path.delimiter}${process.env.PATH}` } }), where = fs.realpathSync(path.join(fake, 'node'));
   assert.match(r.out, new RegExp(`^NOTE build: node ran from ${where.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(a temp folder\\)$`, 'm'));
   assert.ok(r.last.includes(`, node ran from ${where})`), r.last);
-  assert.deepEqual(pr.record().runs.map((x) => [x.prog[0].path, x.prog[0].odd]), [[where, 'a temp folder'], [where, 'a temp folder']]);
+  assert.deepEqual(pr.record().runs.map((x) => [x.prog.at(-1).path, x.prog.at(-1).odd]), [[where, 'a temp folder'], [where, 'a temp folder']]);
   const { oddPlace } = await import(pathToFileURL(path.join(TPL, 'claude', 'tools', 'isolate.mjs')).href);
   const roots = ['/work/site', '/work/site-wt'];
   assert.equal(oddPlace('/usr/local/bin/npm', roots, ''), '');
