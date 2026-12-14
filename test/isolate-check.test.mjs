@@ -99,7 +99,7 @@ test('a command that never ends is stopped at checks.timeoutMinutes, with its ch
   const pid = Number(fs.readFileSync(path.join(pr.p, '.claude', '.state', 'forever.pid'), 'utf8'));
   assert.throws(() => process.kill(pid, 0), 'the program the command started (a child of its shell) is gone too');
   // anything but a positive number is the default: 15 minutes
-  assert.match(fs.readFileSync(path.join(TPL, 'clockwork.json'), 'utf8'), /"checks": \{ "timeoutMinutes": 15 \}/);
+  assert.match(fs.readFileSync(path.join(TPL, 'clockwork.json'), 'utf8'), /"checks": \{ "timeoutMinutes": 15, "env": \{\} \}/);
 });
 
 test('the deploy commands are never run, and nothing is run or recorded when no check is configured', () => {
