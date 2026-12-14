@@ -28,7 +28,8 @@
 //   node isolate.mjs check                     the project's own checks, as the hand-in asks for them: runs commands.build,
 //                                              lint and test of .claude/clockwork.json (never the deploy commands) in
 //                                              the checkout it is called from, each as `run` does (guard, throwaway
-//                                              home) and for at most checks.timeoutMinutes (default 15). On screen:
+//                                              home, and only a short list of the caller's environment variables plus
+//                                              checks.env) and for at most checks.timeoutMinutes (default 15). On screen:
 //                                              one line per command; for a failure its last lines and a line "ERROR
 //                                              <name>: <why> · full output: <log>". Each command's whole output goes
 //                                              to a log, and what happened (the commit, whether anything was
@@ -234,11 +235,11 @@ function guardSays(command, night) {
 }
 
 // A fresh home for one command, with the folders its environment names; drop() deletes it.
-function tempHome() {
-  const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX)), env = isolatedEnv(home);
+function tempHome(base = process.env) {
+  const home = fs.mkdtempSync(path.join(tmpRoot(), HOME_PREFIX)), env = isolatedEnv(home, base);
   for (const d of [env.CLAUDE_CONFIG_DIR, env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.APPDATA, env.LOCALAPPDATA]) if (d) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
-  return { env, drop: () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } } };
+  return { env, dir: home, drop: () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next checkout removes it after 24 hours */ } } };
 }
 
 function run(args) {
@@ -288,21 +289,68 @@ function checkPlaces() {
   const main = /^worktree (.+)$/m.exec(git(['worktree', 'list', '--porcelain'], ROOT).stdout || '')?.[1];
   return { top, run: path.join(top, rel), main: main ? path.join(fs.realpathSync(main), rel) : ROOT };
 }
+// The environment of a check: a short list of the caller's variables (never the whole environment: SKIP_E2E=1 or
+// CI=1 typed in front of the command must not turn a check green), the throwaway home, then checks.env of
+// clockwork.json: what the project sets on purpose, named in the record and the row. A value may start with ~ for the
+// real home (a tool kept there: ~/.npmrc, Playwright's browsers, rustup, gradle); the checks can then write there.
+// PATH is passed on as it is: the guard asks about (overnight: refuses) a variable set in front of this command.
+const ENV_PASS = /^(PATH|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|TEMP|TMP|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|SystemRoot|SYSTEMROOT|SystemDrive|windir|ComSpec|COMSPEC|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|npm_config_cache|NPM_CONFIG_CACHE)$/;
+function checkEnv(cfg) {
+  const given = cfg.checks?.env && typeof cfg.checks.env === 'object' && !Array.isArray(cfg.checks.env) ? cfg.checks.env : {}, extra = {};
+  for (const [k, v] of Object.entries(given)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string') throw new Refusal(`checks.env in .claude/clockwork.json: "${k}" must be a variable name with a text value`);
+    extra[k] = v === '~' || /^~[\\/]/.test(v) ? path.join(os.homedir(), v.slice(2)) : v;
+  }
+  return { base: Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_PASS.test(k))), extra };
+}
+// When a process started, as ps prints it: with the pid, enough to know a process again. null: not known (Windows).
+const startOf = (pid) => { if (process.platform === 'win32') return null; const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }); return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null; };
+const killGroup = (pid) => { try { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F']); else process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } };
+// What a check that was killed outright (SIGKILL, a crash) left in this worktree: its marker names the command's
+// process group and temp home. Only a group whose leader is still the process the marker names (pid and start time)
+// is stopped. Not covered: Windows (no start time), and a child that left its group.
+function sweepKilled(dir, top) {
+  for (const f of fs.readdirSync(dir).filter((n) => /^\.running-\d+\.json$/.test(n))) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (m.worktree !== top) continue;
+      try { process.kill(m.pid, 0); continue; } catch (e) { if (e.code === 'EPERM') continue; } // that check still runs
+      if (m.childStart && startOf(m.child) === m.childStart) killGroup(m.child);
+      if (ownFolder(m.home, [HOME_PREFIX])) fs.rmSync(m.home, { recursive: true, force: true });
+      fs.rmSync(path.join(dir, f), { force: true });
+      console.log(`NOTE cleaned up after a check that was killed here (${m.name}): what it had started, and its temp home`);
+    } catch { /* a marker being written or removed */ }
+  }
+}
 // One command through a shell, its whole output in `log`, stopped with everything it started after `ms`.
-function runLogged(cmd, cwd, log, ms) {
-  const home = tempHome(), fd = fs.openSync(log, 'w'), win = process.platform === 'win32';
+// `on.stop` is set while it runs (the one signal handler of `check` calls it); `on.mark`: the marker for sweepKilled.
+function runLogged(cmd, cwd, log, ms, env, on) {
+  const home = tempHome(env.base), fd = fs.openSync(log, 'w');
+  Object.assign(home.env, env.extra);
   return new Promise((done) => {
     let child = null, timer = null, timedOut = false, over = false;
-    const end = (exit, why = '') => { if (over) return; over = true; clearTimeout(timer); fs.closeSync(fd); home.drop(); done({ exit, why, timedOut }); };
-    const stop = () => { try { if (win) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']); else process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
-    try { child = spawn(cmd, { cwd, env: home.env, shell: true, stdio: ['ignore', fd, fd], detached: !win }); } catch (e) { end(127, `could not start: ${e.message}`); return; }
-    timer = setTimeout(() => { timedOut = true; stop(); }, ms);
-    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => { stop(); process.exit(1); });
+    const end = (exit, why = '') => { if (over) return; over = true; on.stop = null; clearTimeout(timer); fs.closeSync(fd); home.drop(); fs.rmSync(on.mark, { force: true }); done({ exit, why, timedOut }); };
+    try { child = spawn(cmd, { cwd, env: home.env, shell: true, stdio: ['ignore', fd, fd], detached: process.platform !== 'win32' }); } catch (e) { end(127, `could not start: ${e.message}`); return; }
+    on.stop = () => killGroup(child.pid);
+    try { fs.writeFileSync(on.mark, JSON.stringify({ pid: process.pid, child: child.pid, childStart: startOf(child.pid), home: home.dir, worktree: on.worktree, name: on.name })); } catch { /* no marker: nothing to sweep */ }
+    timer = setTimeout(() => { timedOut = true; killGroup(child.pid); }, ms);
     child.on('error', (e) => end(127, `could not start: ${e.message}`));
     child.on('close', (code, signal) => end(timedOut ? 124 : signal ? 1 : code ?? 1));
   });
 }
-const tailOf = (log) => { try { return fs.readFileSync(log, 'utf8').slice(-4000).split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `  ${l.slice(0, 200)}`); } catch { return []; } };
+// A log over 2 MB keeps its first 256 KB and its last 1 MB.
+function capLog(log) {
+  try {
+    const size = fs.statSync(log).size, HEAD = 256 * 1024, TAIL = 1024 * 1024;
+    if (size <= 2 * TAIL) return;
+    const fd = fs.openSync(log, 'r'), head = Buffer.alloc(HEAD), tail = Buffer.alloc(TAIL);
+    fs.readSync(fd, head, 0, HEAD, 0); fs.readSync(fd, tail, 0, TAIL, size - TAIL); fs.closeSync(fd);
+    fs.writeFileSync(log, Buffer.concat([head, Buffer.from(`\n… ${size - HEAD - TAIL} bytes cut here by isolate.mjs check …\n`), tail]));
+  } catch { /* the log stays as it is */ }
+}
+const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, 4000)); fs.readSync(fd, buf, 0, buf.length, size - buf.length); fs.closeSync(fd); return buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `  ${l.slice(0, 200)}`); } catch { return []; } };
+// A failure that looks like a tool or a login the throwaway home does not have.
+const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
 
 async function check(args) {
   if (args.length) throw new Refusal('usage: isolate.mjs check   (no arguments: it runs commands.build, lint and test of .claude/clockwork.json)');
@@ -311,32 +359,50 @@ async function check(args) {
   const todo = CHECKS.map((name) => [name, typeof cfg.commands?.[name] === 'string' ? cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
   if (!todo.length) { console.log('OK checks: none set up (commands.build, lint and test in .claude/clockwork.json are empty)'); return 0; }
   const mins = typeof cfg.checks?.timeoutMinutes === 'number' && cfg.checks.timeoutMinutes > 0 && cfg.checks.timeoutMinutes <= 720 ? cfg.checks.timeoutMinutes : DEFAULT_CHECK_MINUTES;
+  const env = checkEnv(cfg), envNames = Object.keys(env.extra);
   const head = at.top ? git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() || null : null;
-  const dirty = head ? git(['status', '--porcelain'], at.top).stdout.split('\n').filter(Boolean) : [];
-  const dir = path.join(at.main, '.claude', '.state', 'tasks', 'checks'), night = nightOn(), runs = [];
+  const status = () => (head ? git(['status', '--porcelain'], at.top).stdout.split('\n').filter(Boolean) : []);
+  const dir = path.join(at.main, '.claude', '.state', 'tasks', 'checks'), night = nightOn(), runs = [], file = path.join(dir, `${head}.json`);
   try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch (e) { throw new Refusal(`cannot write ${dir} (${e.code}): the checks' record and logs go to the main checkout. With Claude Code's sandbox on, add that folder to sandbox.filesystem.allowWrite in .claude/settings.local.json, or run this from a session that may write there`); }
   for (const f of fs.readdirSync(dir)) { try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > KEEP_CHECKS_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* another run removed it */ } }
-  let exit = 0;
+  sweepKilled(dir, at.top);
+  // Uncommitted changes make a run count for no hand-in; what an earlier run of the checks on this very commit left
+  // behind (a coverage folder, a touched lockfile) does not: it is named instead.
+  let prev = null; try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no earlier run on this commit */ }
+  const known = prev && prev.head === head && prev.worktree === at.top && Array.isArray(prev.left) ? prev.left : [];
+  const dirty = status().filter((l) => !known.includes(l));
+  const on = { stop: null, mark: path.join(dir, `.running-${process.pid}.json`), worktree: at.top, name: '' };
+  let exit = 0, stopped = '';
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopped ||= sig; on.stop?.(); }); // one handler: it stops the command running now
   for (const [name, cmd] of todo) {
+    if (stopped) break;
     const log = path.join(dir, `${(head || 'no-commit').slice(0, 12)}-${name}.log`), t0 = Date.now();
     const refused = STREAM_FILE.test(cmd) ? 'it names an input or output stream as a file' : guardSays(`cd ${shellWord(at.run)} && ${cmd}`, night);
     if (refused) fs.writeFileSync(log, `the guard refused it: ${refused}\n`);
-    const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000);
+    on.name = name;
+    const r = refused ? { exit: night ? 3 : 1, why: `the guard refused it: ${refused}`, timedOut: false } : await runLogged(cmd, at.run, log, mins * 60000, env, on);
     const secs = Math.round((Date.now() - t0) / 1000);
-    runs.push({ name, cmd, exit: r.exit, secs, timedOut: r.timedOut, log });
+    capLog(log);
+    runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), log });
+    if (stopped) break;
     if (r.exit === 0) { console.log(`${name} ok · ${secs} s`); continue; }
     exit = Math.max(exit, refused && night ? 3 : 1);
     console.log(refused ? `${name} REFUSED by the guard` : `${name} ${r.timedOut ? 'DID NOT END' : `FAILED (exit ${r.exit})`} · ${secs} s`);
-    if (!refused) for (const l of tailOf(log)) console.log(l);
+    const tail = refused ? [] : tailOf(log);
+    for (const l of tail) console.log(l);
     console.log(`ERROR ${name}: ${r.timedOut ? `no end after ${mins} min (checks.timeoutMinutes in .claude/clockwork.json), stopped. A command that never ends (a dev server, a watcher) is not a check` : r.why || `exit ${r.exit}`} · full output: ${log}`);
+    if (!refused && !r.timedOut && (r.exit === 127 || HOME_HINT.test(tail.join('\n')))) console.log('HINT the checks run with a throwaway home and a short list of environment variables. A tool or login kept in the real home (~/.npmrc, Playwright\'s browsers, rustup, gradle) is named in checks.env of .claude/clockwork.json, such as "checks": { "env": { "PLAYWRIGHT_BROWSERS_PATH": "~/Library/Caches/ms-playwright" } } (a value may start with ~)');
   }
+  const left = status().filter((l) => !dirty.includes(l));
   if (head) {
-    const file = path.join(dir, `${head}.json`), tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), at: new Date().toISOString(), runs }, null, 1) + '\n');
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left: left.slice(0, 50), env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
     fs.renameSync(tmp, file);
   }
-  const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');
-  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)})`;
+  if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
+  const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');
+  const where = !head ? ' (not a git checkout: no commit to record)' : `${dirty.length ? ', with uncommitted changes' : ''} (tool ran them on ${head.slice(0, 7)}${envNames.length ? `, checks.env ${envNames.join(', ')}` : ''})`;
+  if (stopped) { console.log(`ERR checks: stopped by ${stopped} during ${on.name}${words ? `: ${words}` : ''}${where}. What it had started was stopped with it, and the record says so`); return 1; }
   console.log(exit ? `ERR checks: ${words}${where}` : `OK checks: ${words}${where}${!head ? '' : dirty.length ? ` · counts for no hand-in (${dirty.slice(0, 3).join(', ')}): commit by path, then run it again` : ' · hand in from here: node .claude/tools/registry.mjs status <ID> "🔧 BUILT"'}`);
   return exit;
 }
