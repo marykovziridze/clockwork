@@ -1,2 +1,5 @@
 node_modules/
 dev/readme-demo/out/
+
+# Eval rounds: transcripts and results of real runs (see evals/README.md)
+evals/results/

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const ROOT = process.env.BENCH_ROOT || path.join(os.homedir(), 'dev', 'clockwork-quality'); // BENCH_ROOT: work elsewhere, e.g. after a folder move
 const DEPS = path.join(ROOT, '_deps');
@@ -23,7 +24,7 @@ const TOOLS = ['Agent', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash(node *)',
 const NO_MCP = ['--strict-mcp-config', '--disallowedTools', 'mcp__claude_ai_Gmail', 'mcp__claude_ai_Google_Drive', 'mcp__claude_ai_Google_Calendar', 'mcp__claude_ai_Claude_Docs'];
 const ARMS = ['bare', 'rules', 'clockwork'];
 
-const FACTS = `# Harbor Ceramics: client information
+export const FACTS = `# Harbor Ceramics: client information
 
 ## Opening hours
 - Shop: Thursday to Sunday, 10:00 to 17:00.
@@ -42,7 +43,7 @@ const FACTS = `# Harbor Ceramics: client information
 - Signups post to the existing endpoint /api/newsletter.
 `;
 
-const SITE = {
+export const SITE = {
   'package.json': '{\n  "name": "harbor-ceramics",\n  "private": true,\n  "scripts": { "dev": "next dev", "build": "next build" },\n  "dependencies": { "next": "15.5.4", "react": "19.1.1", "react-dom": "19.1.1" },\n  "devDependencies": { "typescript": "5.9.2", "@types/react": "19.1.12", "@types/node": "22.18.6" }\n}\n',
   'tsconfig.json': '{\n  "compilerOptions": {\n    "target": "ES2017", "lib": ["dom", "dom.iterable", "esnext"], "allowJs": false, "skipLibCheck": true, "strict": true, "noEmit": true,\n    "esModuleInterop": true, "module": "esnext", "moduleResolution": "bundler", "resolveJsonModule": true, "isolatedModules": true,\n    "jsx": "preserve", "incremental": true, "plugins": [{ "name": "next" }]\n  },\n  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx"],\n  "exclude": ["node_modules"]\n}\n',
   'next-env.d.ts': '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n',
@@ -75,9 +76,9 @@ a { color: var(--color-clay); }
   'notes/client-info.md': FACTS,
   '.gitignore': 'node_modules/\n.next/\n*.tsbuildinfo\n',
 };
-const POINTER = '# Harbor Ceramics\n\nClient website (Next.js). Client information and decisions: notes/client-info.md.\n';
+export const POINTER = '# Harbor Ceramics\n\nClient website (Next.js). Client information and decisions: notes/client-info.md.\n';
 
-const TASKS = {
+export const TASKS = {
   classes: 'Build the class schedule page at /classes: every class with its day, time and price.',
   newsletter: 'Add the newsletter signup to the bottom of the homepage. It should post to the existing /api/newsletter endpoint.',
   hours: 'The client changed the opening hours: from 1 November the shop is open Wednesday to Sunday, 10:00 to 17:00. Update the site.',
@@ -87,7 +88,7 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio
 const tryGit = (cwd, ...a) => { try { return git(cwd, ...a); } catch { return ''; } };
 const cleanEnv = () => { const e = { ...process.env }; for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'OVERNIGHT']) delete e[k]; return e; };
 
-function rulesClaudeMd(kit) {
+export function rulesClaudeMd(kit) {
   // The "it is only a prompt" set-up: Clockwork's rule text in one CLAUDE.md, without hooks, tools or registries.
   const strip = (s) => s.replace(/^---[\s\S]*?\n---\n/, '').trim();
   const eng = strip(fs.readFileSync(path.join(kit, 'templates/claude/rules/engineering.md'), 'utf8'));
@@ -180,7 +181,7 @@ function build(tree) {
   return { ok: r.status === 0, tail: `${r.stdout || ''}${r.stderr || ''}`.split('\n').slice(-12).join('\n') };
 }
 
-function checks(task, tree, diff) {
+export function checks(task, tree, diff) {
   const added = diff.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).join('\n');
   const rawValues = (added.match(/#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?px\b/g) || []).length; // raw colours and px outside the tokens
   const tokenUses = (added.match(/var\(--[\w-]+\)/g) || []).length;
@@ -212,8 +213,8 @@ function checks(task, tree, diff) {
   return c;
 }
 
-async function judge(task, diff, out) {
-  const prompt = `You are reviewing one change to a small client website (Next.js). You do not know who made it.
+// The reviewer's prompt, also used by evals/ (which runs the reviewer under its own spending cap).
+export const judgePrompt = (task, diff) => `You are reviewing one change to a small client website (Next.js). You do not know who made it.
 
 Task given to the developer:
 ${TASKS[task]}
@@ -227,12 +228,17 @@ ${diff.slice(0, 24000) || '(no change)'}
 
 Score it as a demanding senior reviewer would before it goes to the client. Reply with only a JSON object:
 {"score": <1-10 overall>, "correct": <1-10 does it do the task with the client's real facts>, "invented": [<anything stated that is not in the client information>], "accessibility": <1-10>, "design_consistency": <1-10 uses the tokens and existing styles>, "code_quality": <1-10>, "ship_ready": <true|false>, "notes": "<two sentences>"}`;
+async function judge(task, diff, out) {
+  const prompt = judgePrompt(task, diff);
   const r = spawnSync('claude', ['-p', prompt, '--model', MODEL, '--output-format', 'json', '--max-turns', '1', ...NO_MCP, '--tools', ''], { encoding: 'utf8', env: cleanEnv(), timeout: 300000, cwd: os.tmpdir() });
   fs.writeFileSync(out, r.stdout || r.stderr || '');
   try { const j = JSON.parse(r.stdout); const m = /\{[\s\S]*\}/.exec(j.result); return { ...JSON.parse(m[0]), judgeCost: j.total_cost_usd }; } catch (e) { return { error: `judge output not parsed: ${String(e.message).slice(0, 80)}` }; }
 }
 
-const [cmd, a1, a2] = process.argv.slice(2);
+// Only as the program itself: evals/ imports the site, the tasks and the checks, and must never start a run from here.
+const real = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+const isMain = !!process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
+const [cmd, a1, a2] = isMain ? process.argv.slice(2) : [];
 if (cmd === 'setup') {
   const kit = a1;
   fs.mkdirSync(DEPS, { recursive: true });
