@@ -66,7 +66,7 @@ claude plugin install clockwork-sessions --marketplace https://github.com/maryko
 
 Then `/clockwork-sessions:onboard` in the project. More: [docs/install.md](https://github.com/marykovziridze/clockwork/blob/main/docs/install.md).
 
-- **Platforms:** CI passes on Linux. On macOS every test passed on 2026-12-22, run by hand; CI's last full macOS run passed on 2026-12-16, and GitHub had no free machine since. On Windows 257 of 1,754 tests fail. Overnight needs macOS or Linux.
+- **Platforms:** CI passes on Linux. On macOS every test passed on 2026-12-22, run by hand; CI's last full macOS run passed on 2026-12-16. On Windows 257 of 1,754 tests fail. Overnight needs macOS or Linux.
 - **Privacy:** the only network call is `git fetch origin`; no telemetry. [PRIVACY.md](https://github.com/marykovziridze/clockwork/blob/main/PRIVACY.md)
 - **Other agents:** Codex, Cursor and Copilot read `AGENTS.md`.
 - **Tests:** `node --test --test-timeout=360000 "test/*.test.mjs"`
