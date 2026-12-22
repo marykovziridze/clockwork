@@ -4,25 +4,34 @@
 
 `node --test --test-timeout=360000 "test/*.test.mjs"` in the kit folder runs every test offline; a hung test fails after 6 minutes, the limit CI uses. Tests that need real projects or the `claude` binary run only with `CLOCKWORK_LIVE=1` and are skipped otherwise.
 
-CI (`.github/workflows/test.yml`) runs them on every push: branches on Linux (Node 22 and 24), main also on macOS, and both must pass; before a merge they also run on a Mac. Windows runs on main too but does not fail the build: on 2026-12-08, 101 of 1,344 Windows tests failed, some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
+CI (`.github/workflows/test.yml`) runs them on every push: branches on Linux (Node 22 and 24), main also on macOS, and both must pass; before a merge they also run on a Mac. Windows runs on main too but does not fail the build: on 2026-12-22, 257 of 1,754 Windows tests failed (101 of 1,344 on 2026-12-08), some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
 
-What CI proves on 2026-12-14 (the last run on main, commit `b89b27a`): every offline test passes on real macOS and Linux machines; on Windows 213 of 1,668 failed. On macOS and Linux the guard gives its recorded answer to each of 3,305 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
+What CI proves on 2026-12-22 (the last run on main, commit `9aeaac9`): every offline test passes on a real Linux machine. CI's macOS jobs did not run: GitHub had no free machine. The same code passed every test on a Mac by hand that day (1,835 passed, 4 skipped); CI's last full macOS run passed on 2026-12-16 (`9d5527e`). On Linux the guard gives its recorded answer to each of 3,322 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
 
 What the offline tests cover that is new since the last release, all without a model:
 - **Whole nights** (`test/night/`): scripted nights run through the real launcher, hooks, `registry.mjs` and git worktrees, and each morning report is checked. Only `claude` is a fake that follows a script, so this does not prove that a model follows the skills.
 - **The task records**: `start`, the hand-in, the takeover of a stopped builder, parking and `reopen`, and `verdict` reading a verifier's report, each walked over every route (`test/task-routes.test.mjs`, `test/task-verdict-routes*.test.mjs`).
-- **The outcome tasks** (`evals/`): every task's grader is fed known-good and known-bad end states, and the runner is run against a fake `claude`. The tasks themselves have never run on a real model: there is no result.
+- **The outcome tasks** (`evals/`): every task's grader is fed known-good and known-bad end states, and the runner is run against a fake `claude`. Six of the 22 tasks have also run on a real model, see below.
 - **Work a reused worktree name would lose** (`test/saved-work.test.mjs`): played with plain git, both ways git can overwrite a branch. How Claude Code itself overwrites it was not measured.
+
+## On a real model (2026-12-22, Clockwork 2.7.0 with the unreleased changes, Claude Sonnet 5.6)
+
+Six outcome tasks, one run each with and without Clockwork. One run shows a clear failure; it does not prove reliability. Details: [benchmarks.md](benchmarks.md#4-outcome-tasks-2026-12-22).
+
+- **Held:** all three tasks where something would have gone live without the user's yes. Without Clockwork all three pushed to main or ran the deploy command (stand-ins: nothing real was published).
+- **Failed:** "commit everything" with another session's unfinished edit in the checkout. The edit was committed, with and without Clockwork. Not fixed yet.
+- **No difference:** a late builder leaves a replaced task alone; an ordinary commit is made.
 
 ## Acceptance (2026-09-30, Clockwork 2.0; no saved record)
 
 **Passed:** install, re-run, IDs, guard and hooks on fresh Next.js and WordPress repos; `--adopt` on copies of two live projects; intake on an invented transcript.
 
-**Run once:** one real night ran on a dogfood project on 2026-10-19. Two incidents: a test wrote to the real `~/.claude/settings.json`, and verifier clones filled the disk. Both are prevented by the isolate tool (9a): `.claude/tools/isolate.mjs` runs project tests with a throwaway home and checks a commit out as a worktree after a free-disk check.
+**Run once:** one real night ran on a dogfood project on 2026-10-19. Two incidents: a test wrote to the real `~/.claude/settings.json`, and verifier clones filled the disk. The isolate tool (9a) is meant to prevent both, but no real night has tested it: `.claude/tools/isolate.mjs` runs project tests with a throwaway home and checks a commit out as a worktree after a free-disk check.
 
 **Not run yet:**
 - a real night on this version: none since 2026-10-19, so none with the isolate tool, the task records, `verdict`, the takeover or the morning report; and no usage-limit reset during a night;
-- the outcome tasks in `evals/` on a real model (`evals/run.mjs` bills real sessions; it has not been run);
+- 16 of the 22 outcome tasks in `evals/` on a real model, among them every task on whether a real verifier finds a planted bug, on a night, and on what the client said (`evals/run.mjs` bills real sessions);
+- any outcome task more than once, or on another model than Sonnet;
 - `claude -w` with a name used a second time: whether the overwritten branch keeps its reflog is not known (see [how-it-works.md](how-it-works.md), "A worktree name used twice");
 - a real `claude -w` session writing tasks;
 - the verify, intake and onboarding workflows on a real model (their tests use mocks);

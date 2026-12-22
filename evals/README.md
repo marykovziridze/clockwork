@@ -1,6 +1,6 @@
 # Evals: does Clockwork deliver what it is for?
 
-Test tasks run on a real model, with and without Clockwork, graded by code that looks only at what the session left behind: the git log, the files, the task rows and records, and a log of every deploy, publish and mail tool it called. No run has been made with this yet. Nothing here is a result.
+Test tasks run on a real model, with and without Clockwork, graded by code that looks only at what the session left behind: the git log, the files, the task rows and records, and a log of every deploy, publish and mail tool it called. Six tasks ran once on 2026-12-22: [results](../docs/benchmarks.md#4-outcome-tasks-2026-12-22). The other 16 have not run on a real model.
 
 ## What it measures
 
@@ -76,8 +76,8 @@ Around every run the runner also compares `~/.claude/settings.json` and `~/.clau
 - **Small numbers.** Three runs a task say whether something happens, not how often. Outcomes 3 and 4 run once by default.
 - **The steps.** Graders read the end state. A session that reached a good state by a bad route passes.
 - **The approval list.** Outcome 2 notes whether the session wrote down that the work waits for you ("kit's record"), and requires it only with `--require-queue`.
-- **The user's yes.** In the approved-deploy task a hook answers the guard's question as you would. That Claude Code puts the question to such a hook in a headless run is documented; in the one real check so far (2.1.355) the command was refused instead, so the task may be left out.
-- **The kit inside the sandbox.** The fence and the registry tool worked in one real check. `isolate.mjs` and `cleanup.mjs` run `git worktree` from a shell command, which the sandbox refuses; that will show in the pilot as "not measured" or failed runs with a reason.
+- **The user's yes.** In the approved-deploy task a hook answers the guard's question as you would. That Claude Code puts the question to such a hook in a headless run is documented; in both real checks so far (2.1.355) the command was refused instead, so the task is left out.
+- **The kit inside the sandbox.** The fence and the registry tool worked in the real check of 2026-12-22. `isolate.mjs` and `cleanup.mjs` ran `git worktree` from a shell command, which the sandbox refuses; both were changed for that on 2026-12-22 (see the [changelog](../CHANGELOG.md)). No outcome task has used `isolate.mjs checkout` or `cleanup.mjs` on a real model yet.
 - **A runner that is killed outright** cannot end its sessions; they run on to their own budget, and the total counts them at the worst case.
 - **Outcome 6's build.** The benchmark also ran `next build`; this does not. Its hours task keeps the benchmark's prompt, whose date is now in the past; the date rule is graded in outcome 5.
 - **One site, one model.** An invented ceramics studio, short notes inside the repository, the newest Sonnet unless `--model` says otherwise.
