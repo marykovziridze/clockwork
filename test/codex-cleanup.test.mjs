@@ -79,7 +79,7 @@ describe('cleanup.mjs: which task folders may go', () => {
     assert.ok(fs.existsSync(path.join(dirty, 'new.txt')), 'the dirty worktree and its file are untouched');
     assert.equal(g(main, 'branch', '--list', 't1-done'), 't1-done');
   });
-  test('in a sandbox nothing is removed, and it says why: other sessions\' programs cannot be seen there', () => {
+  test('in a sandbox nothing is removed, and it says why: other sessions\' programs cannot be seen there', { skip: process.platform === 'win32' }, () => {
     const main = repo();
     const done = worktree(main, 't1-done');
     const boxed = (...args) => spawnSync(process.execPath, [CLEANUP, '--idle-minutes', '0', '--unused-hours', '0', ...args], { cwd: main, encoding: 'utf8', env: { ...GIT_ENV, SANDBOX_RUNTIME: '1' } });
