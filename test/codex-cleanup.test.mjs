@@ -14,7 +14,7 @@ const HOOKS = path.join(KIT, 'templates', 'claude', 'hooks');
 const CLEANUP = path.join(KIT, 'templates', 'claude', 'tools', 'cleanup.mjs');
 const CODEX_HOOKS = path.join(KIT, 'templates', 'codex', 'hooks.json');
 const { patchFiles } = await import(pathToFileURL(path.join(HOOKS, 'guard-edit.mjs')).href);
-const { parseWorktrees, parseLsof, classifyProcesses, serverName } = await import(pathToFileURL(CLEANUP).href);
+const { parseWorktrees, parseLsof, classifyProcesses, serverName, sandboxed } = await import(pathToFileURL(CLEANUP).href);
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-codex-cleanup-'));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -78,6 +78,24 @@ describe('cleanup.mjs: which task folders may go', () => {
     assert.ok(!fs.existsSync(done));
     assert.ok(fs.existsSync(path.join(dirty, 'new.txt')), 'the dirty worktree and its file are untouched');
     assert.equal(g(main, 'branch', '--list', 't1-done'), 't1-done');
+  });
+  test('in a sandbox nothing is removed, and it says why: other sessions\' programs cannot be seen there', { skip: process.platform === 'win32' }, () => {
+    const main = repo();
+    const done = worktree(main, 't1-done');
+    const boxed = (...args) => spawnSync(process.execPath, [CLEANUP, '--idle-minutes', '0', '--unused-hours', '0', ...args], { cwd: main, encoding: 'utf8', env: { ...GIT_ENV, SANDBOX_RUNTIME: '1' } });
+    const a = boxed('--apply');
+    assert.equal(a.status, 2, a.stdout); assert.match(a.stderr, /nothing removed: this runs in a sandbox .*in your own terminal/);
+    assert.ok(fs.existsSync(path.join(done, 'a.txt')));
+    assert.match(line(boxed().stdout, done), /^KEEP .*runs in a sandbox/);
+    assert.match(boxed('--summary').stdout, /1 worktree\(s\), not checked: this runs in a sandbox/);
+  });
+  test('sandboxed: Claude Code\'s variable, or a worktree list git may not write', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+    const common = path.join(repo(), '.git'), list = path.join(common, 'worktrees');
+    assert.equal(sandboxed(common, {}), false, 'no linked worktree yet');
+    fs.mkdirSync(list);
+    assert.deepEqual([sandboxed(common, {}), sandboxed(common, { SANDBOX_RUNTIME: '1' })], [false, true]);
+    fs.chmodSync(list, 0o555);
+    try { assert.equal(sandboxed(common, {}), true); } finally { fs.chmodSync(list, 0o755); }
   });
   test('a worktree used in the last hour waits; --path limits the run to one folder', () => {
     const main = repo();
