@@ -54,6 +54,33 @@ test('checkout: a detached worktree of the sha in the temp folder, sharing the r
   assert.match(iso(pr, ['clean', dir]).last, /^OK already gone/);
 });
 
+// Claude Code's sandbox (since 2.1.323) refuses writes in .git/worktrees; a read-only folder does the same to git.
+const NO_MODES = process.platform === 'win32' || process.getuid?.() === 0 ? 'file modes do not stop this user' : false;
+test('checkout where git may not add a worktree: a repository of its own that borrows the objects; the project\'s .git is untouched', { skip: NO_MODES }, () => {
+  const pr = project('boxed'), list = path.join(pr.p, '.git', 'worktrees'), space = { CLOCKWORK_FAKE_FREE_BYTES: String(50 * GB) };
+  pr.git('tag', 'v1', pr.first); pr.git('branch', 'side', pr.first); pr.git('update-ref', 'refs/remotes/origin/main', pr.first);
+  // a commit no branch holds: a verifier may be given one
+  const loose = pr.git('commit-tree', '-p', 'HEAD', '-m', 'loose', 'HEAD^{tree}');
+  fs.mkdirSync(list); fs.chmodSync(list, 0o555);
+  try {
+    const refs = pr.git('for-each-ref');
+    const r = iso(pr, ['checkout', pr.first], space);
+    assert.equal(r.code, 0, r.out + r.err); assert.match(r.out, /NOTE git may not add a worktree here/);
+    const dir = /^OK (.+)$/.exec(r.last)[1]; made.push(dir);
+    const at = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).trim();
+    assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'one\n', 'the pinned commit, not HEAD');
+    assert.deepEqual([at('rev-parse', 'HEAD'), at('status', '--porcelain'), at('remote')], [pr.first, '', ''], 'the commit, clean, and no remote to push to');
+    assert.deepEqual([at('rev-parse', 'main'), at('rev-parse', 'v1'), at('rev-parse', 'side'), at('rev-parse', 'origin/main')], [pr.git('rev-parse', 'main'), pr.first, pr.first, pr.first], 'the names of the project');
+    assert.equal(at('count-objects'), '0 objects, 0 kilobytes', 'nothing copied');
+    assert.equal(iso(pr, ['run', '--in', dir, ...print('process.stdout.write(require("fs").readFileSync("a.txt","utf8"))')]).out, 'one\n');
+    const l = iso(pr, ['checkout', loose], space); assert.equal(l.code, 0, l.out + l.err);
+    const other = /^OK (.+)$/.exec(l.last)[1]; made.push(other);
+    assert.match(iso(pr, ['clean', dir]).last, /^OK removed /); assert.match(iso(pr, ['clean', other]).last, /^OK removed /);
+    assert.ok(!fs.existsSync(dir) && !fs.existsSync(other));
+    assert.equal(pr.git('for-each-ref'), refs); assert.deepEqual(fs.readdirSync(list), []);
+  } finally { fs.chmodSync(list, 0o755); }
+});
+
 test('checkout refuses with exit 2 under the free-disk limit: verify.minFreeGb, default 5', () => {
   const pr = project('disk');
   const low = iso(pr, ['checkout', pr.first], { CLOCKWORK_FAKE_FREE_BYTES: String(4.9 * GB) });

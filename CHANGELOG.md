@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Fixed (Claude Code's sandbox)**
+- Since Claude Code 2.1.323 its sandbox refuses `git worktree add` and `git worktree remove` in a shell command. `isolate.mjs checkout`, which a verifier uses for a project without a web page, failed there. It now makes a small repository in the temp folder that borrows the project's objects: same files, branches and tags, nothing copied, no remote to push to. Outside the sandbox it is a worktree, as before.
+- `cleanup.mjs` in the sandbox: `--apply` refuses and says to run it outside. The report says that it cannot see other sessions' programs there, where it used to say that `ps` was missing.
+
 In plain words, second change: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.
 
 **Upgrade note (proof at hand-in)**

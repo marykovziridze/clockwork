@@ -10,6 +10,9 @@
 //                                              objects: no clone). Refuses, exit 2, when the temp volume has less free
 //                                              space than verify.minFreeGb in .claude/clockwork.json (default 5).
 //                                              Removes its own folders older than 24 hours first. Last line: OK <path>
+//                                              Where git may not write its worktree list (Claude Code's sandbox, since
+//                                              2.1.323), a small repository of its own in the same place, which borrows
+//                                              the objects: same files, branches and tags, no remote to push to.
 //   node isolate.mjs run [--in <dir>] -- <command…>
 //                                              runs the command with HOME, USERPROFILE, CLAUDE_CONFIG_DIR, the XDG
 //                                              config, cache and data folders, the global git config (an empty file)
@@ -84,8 +87,11 @@ function ownFolder(dir, prefixes = [CHECKOUT_PREFIX, HOME_PREFIX]) {
   return path.dirname(real) === tmpRoot() && prefixes.some((p) => path.basename(real).startsWith(p)) ? real : null;
 }
 
+// A checkout made by borrowedCheckout: its .git is a folder; a worktree's is a file.
+const ownRepository = (dir) => fs.statSync(path.join(dir, '.git'), { throwIfNoEntry: false })?.isDirectory() === true;
+
 function removeCheckout(dir, repo) {
-  if (repo) git(['worktree', 'remove', '--force', dir], repo);
+  if (repo && !ownRepository(dir)) git(['worktree', 'remove', '--force', dir], repo);
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   if (repo) git(['worktree', 'prune'], repo);
 }
@@ -112,6 +118,25 @@ function repoRoot() {
   return r.stdout.trim();
 }
 
+// May git write its worktree list? Asked after `git worktree add` failed: any other failure is reported as it is.
+function worktreesBlocked(common) {
+  const list = path.join(common, 'worktrees');
+  try { fs.accessSync(fs.existsSync(list) ? list : common, fs.constants.W_OK); return false; } catch (e) { return ['EPERM', 'EACCES', 'EROFS'].includes(e.code); }
+}
+
+// The commit in a repository of its own that borrows the project's objects (objects/info/alternates): nothing is copied
+// and nothing is written in the project's .git. Branches, remote branches and tags keep their names, so `git diff
+// main...HEAD` works; there is no remote, so a push from here reaches nothing. Returns what went wrong, or ''.
+function borrowedCheckout(dir, sha, common) {
+  const format = git(['rev-parse', '--show-object-format'], common).stdout.trim() || 'sha1';
+  const step = (args) => { const r = git(args, dir); return r.status === 0 ? '' : (r.stderr || r.stdout || r.error?.message || 'git failed').trim().split('\n').pop(); };
+  const failed = step(['init', '-q', `--object-format=${format}`]);
+  if (failed) return failed;
+  fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${path.join(common, 'objects')}\n`);
+  const refs = ['heads', 'remotes', 'tags'].map((k) => `+refs/${k}/*:refs/${k}/*`);
+  return step(['fetch', '-q', '--no-tags', '--update-head-ok', '--update-shallow', common, ...refs]) || step(['checkout', '-q', '--detach', sha]);
+}
+
 function checkout(args) {
   const sha = args[0];
   if (!sha || args.length !== 1 || sha.startsWith('-')) throw new Refusal('usage: isolate.mjs checkout <sha>');
@@ -128,11 +153,17 @@ function checkout(args) {
   }
   const dir = fs.mkdtempSync(path.join(tmpRoot(), `${CHECKOUT_PREFIX}${commit.stdout.trim().slice(0, 7)}-`));
   const r = git(['worktree', 'add', '--detach', dir, commit.stdout.trim()], repo);
-  if (r.status !== 0) {
-    removeCheckout(dir, repo);
-    throw new Refusal(`git worktree add failed: ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+  if (r.status === 0) return dir;
+  let why = `git worktree add failed: ${(r.stderr || r.stdout).trim().split('\n').pop()}`;
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], repo).stdout.trim();
+  if (common && worktreesBlocked(common)) {
+    fs.mkdirSync(dir, { recursive: true }); // git may have removed the empty folder when it gave up
+    const failed = borrowedCheckout(dir, commit.stdout.trim(), common);
+    if (!failed) { console.log('NOTE git may not add a worktree here (Claude Code\'s sandbox), so this checkout is a small repository that borrows the project\'s objects. Use it as any other'); return dir; }
+    why += `; a checkout that borrows the project's objects failed too: ${failed}`;
   }
-  return dir;
+  removeCheckout(dir, repo);
+  throw new Refusal(why);
 }
 
 function clean(args) {
@@ -143,6 +174,7 @@ function clean(args) {
   if (!fs.existsSync(args[0])) { if (repo) git(['worktree', 'prune'], repo); return `already gone: ${args[0]}`; }
   const dir = ownFolder(args[0], [CHECKOUT_PREFIX]);
   if (!dir) throw new Refusal(`${args[0]} is not a checkout this tool made (${CHECKOUT_PREFIX}* in ${tmpRoot()}): nothing removed`);
+  if (ownRepository(dir)) { removeCheckout(dir, null); return `removed ${dir}`; }
   // The checkout's own repository, when it is run from somewhere else.
   const own = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir);
   removeCheckout(dir, own.status === 0 ? path.dirname(own.stdout.trim()) : repo);

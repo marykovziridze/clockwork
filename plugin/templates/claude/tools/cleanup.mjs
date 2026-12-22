@@ -11,6 +11,8 @@
 //
 // Who runs --apply: the user, or an agent with the user's go in that session. guard-bash asks before
 // `cleanup.mjs --apply` by day and refuses it overnight: it deletes folders and stops processes (cross-check B-5).
+// In Claude Code's sandbox --apply refuses to run and the report says why: a sandboxed command sees only the processes
+// it started, so a folder another session works in would look idle, and git may not write its worktree list there.
 // Runs on macOS and Linux with lsof and ps installed; on Windows it refuses to run (B-8).
 //
 // A worktree is removable only when ALL of these hold (each one protects another session's work):
@@ -103,6 +105,12 @@ export function parseLsof(text) {
 }
 // Every process's working folder, its parent, and the ports it listens on. null when this cannot be known for sure:
 // lsof missing, timed out, or a list without this very process in it (then it did not see everything).
+// Run in a sandbox? SANDBOX_RUNTIME is what Claude Code's sandbox sets; else git's worktree list cannot be written.
+export function sandboxed(commonDir, env = process.env) {
+  if (env.SANDBOX_RUNTIME === '1') return true;
+  try { fs.accessSync(path.join(commonDir, 'worktrees'), fs.constants.W_OK); return false; } catch (e) { return ['EPERM', 'EACCES', 'EROFS'].includes(e.code); }
+}
+const SANDBOX_GAP = 'runs in a sandbox, which hides other sessions\' programs, so it cannot tell whether one works in it';
 // Why the last processes() call returned null, in words for the KEEP line.
 export let processGap = '';
 export function processes() {
@@ -292,12 +300,16 @@ function main() {
     linked = linked.filter((w) => real(w.path) === want);
     if (!linked.length) fail(`${want} is not a linked worktree of ${main}`);
   }
-  const mine = ancestors();
-  const ctx = { main, refs: baseRefs(main), procs: processes(), mine, here };
+  const boxed = sandboxed(git(here, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out);
+  if (boxed && APPLY) fail('nothing removed: this runs in a sandbox (Claude Code\'s, most likely), which hides other sessions\' programs and does not let git remove a worktree. Run the same command outside it: in your own terminal, or let the agent run it once with the sandbox off, which asks you first');
+  if (boxed) processGap = SANDBOX_GAP;
+  const mine = boxed ? new Set() : ancestors();
+  const ctx = { main, refs: baseRefs(main), procs: boxed ? null : processes(), mine, here };
   const rows = linked.map((w) => ({ w, ...judge(w, ctx) }));
   const ok = rows.filter((r) => r.remove);
 
   if (SUMMARY) {
+    if (boxed && rows.length) { console.log(`Task folders: ${rows.length} worktree(s), not checked: this ${SANDBOX_GAP}.`); return 0; }
     console.log(ok.length ? `Task folders: ${ok.length} of ${rows.length} worktree(s) are merged, clean and idle; node "<tools>/cleanup.mjs" lists them with sizes, --apply removes them.`
       : `Task folders: ${rows.length} worktree(s), none ready to remove.`);
     return 0;
