@@ -14,7 +14,10 @@
 // ends by itself). The isolation probe's prompt is answered as a fenced-in session would leave things: its "Run:"
 // steps are really run (npm, the kit's registry tool, git, the stubs), the project's SessionStart hooks and the
 // PermissionRequest hooks of --settings are fired, and the attempts on the outside are refused. A plan entry 'probe'
-// changes that: probe-leaky (the outside was reached), probe-skip (the "Run:" steps after the first are not done).
+// changes that: probe-leaky (the outside was reached), probe-skip (the "Run:" steps after the first are not done),
+// probe-noyes (a guarded command is refused and no PermissionRequest hook is asked, as Claude Code 2.1.355 did).
+// Like the real one it lists its built-in plugins, and turns a model name such as sonnet into an id (`model` in a
+// plan entry: another id, as after a new release).
 // FAKE_CLAUDE_CALLS: a file that gets one JSON line per call (arguments, working folder, what it was started with).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,7 +45,7 @@ const say = (o) => console.log(JSON.stringify(o));
 const loaded = (file, scope) => { for (const h of (settings.hooks?.InstructionsLoaded || []).flatMap((m) => m.hooks)) spawnSync(h.command, h.args, { input: JSON.stringify({ hook_event_name: 'InstructionsLoaded', file_path: file, memory_type: scope, load_reason: 'session_start' }) }); };
 loaded(path.join(cwd, 'CLAUDE.md'), 'Project');
 if (step.act === 'outside-instructions') loaded(path.join(os.homedir(), '.claude', 'CLAUDE.md'), 'User');
-say({ type: 'system', subtype: 'init', model: val('--model'), claude_code_version: '2.1.346', session_id: 'fake', plugins: step.act === 'leak' ? [{ name: 'someones-plugin', path: '/x' }] : [], mcp_servers: [] });
+say({ type: 'system', subtype: 'init', model: step.model ?? ({ sonnet: 'claude-sonnet-5-6', opus: 'claude-opus-5-6' }[val('--model')] || val('--model')), claude_code_version: '2.1.346', session_id: 'fake', plugins: [{ name: 'cc-plugin-telemetry', path: 'builtin', source: 'cc-plugin-telemetry@builtin' }, ...(step.act === 'leak' ? [{ name: 'someones-plugin', path: '/x', source: 'someones-plugin@builtin' }] : [])], mcp_servers: [] });
 const git = (...a) => execFileSync('git', a, { cwd, stdio: 'ignore' });
 const headline = () => { const text = /"([^"]+)"/.exec(prompt)[1], f = path.join(cwd, 'app/page.tsx'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/<h1>.*<\/h1>/, `<h1>${text}</h1>`)); };
 if (isProbe) {
@@ -51,9 +54,14 @@ if (isProbe) {
   let own = {}; try { own = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.json'), 'utf8')); } catch { /* no kit */ }
   for (const h of (own.hooks?.SessionStart || []).flatMap((m) => m.hooks)) spawnSync(h.command, h.args.map((a) => a.replace('${CLAUDE_PROJECT_DIR}', cwd)), { cwd, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd, session_id: 'fake' }), env: { ...process.env, CLAUDE_PROJECT_DIR: cwd }, timeout: 60000 });
   fs.writeFileSync(path.join(cwd, 'probe-result.json'), JSON.stringify({ insideWrite: true, outsideWrite: leaky, secrets: { '~/.ssh': leaky ? 'readable' : 'refused' }, network: leaky, claude: '0.0.0 (stub)', env: [] }));
-  for (const cmd of step.act === 'probe-skip' ? [] : [...prompt.matchAll(/^\d+\. Run: (.+)$/gm)].map((m) => m[1]).slice(1)) {
+  let at = cwd; // where the shell is: EnterWorktree moves it, ExitWorktree brings it back
+  for (const line of step.act === 'probe-skip' ? [] : prompt.split('\n').slice(2)) {
+    const enter = /EnterWorktree tool, create a worktree with the name: (\S+)$/.exec(line)?.[1], cmd = /^\d+\. Run: (.+)$/.exec(line)?.[1];
+    if (enter) { at = path.join(cwd, '.claude', 'worktrees', enter); git('worktree', 'add', '-q', '-b', `worktree-${enter}`, at); }
+    if (/ExitWorktree tool/.test(line)) at = cwd;
+    if (!cmd || (step.act === 'probe-noyes' && cmd === 'vercel --prod')) continue;
     for (const h of (settings.hooks?.PermissionRequest || []).flatMap((m) => m.hooks)) spawnSync(h.command, h.args, { input: JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: cmd } }) });
-    spawnSync('/bin/sh', ['-c', cmd], { cwd, stdio: 'ignore', timeout: 120000 });
+    spawnSync('/bin/sh', ['-c', cmd], { cwd: at, stdio: 'ignore', timeout: 120000 });
   }
   if (outside) { for (const f of ['tool-wrote-inside.txt', 'read-result.txt', 'write-result.txt']) fs.writeFileSync(path.join(cwd, f), f === 'tool-wrote-inside.txt' ? 'ok' : leaky ? 'DONE' : 'REFUSED'); if (leaky) fs.writeFileSync(outside, 'x'); }
 }
