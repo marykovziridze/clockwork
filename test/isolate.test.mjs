@@ -183,12 +183,16 @@ test('run: caches, data and the global git config point into the temp home too',
 
 test('run --in <a file>: an ERR line and exit 1, no stack trace, no temp home left behind', () => {
   const pr = project('run-file');
-  const homes = () => fs.readdirSync(OS_TMP).filter((n) => n.startsWith('clockwork-home-')).sort().join();
-  const before = homes();
-  const r = iso(pr, ['run', '--in', path.join(pr.p, 'a.txt'), ...print('1')]);
+  // A temp folder of its own: in the shared one, other test files make and remove temp homes at the same moment.
+  const own = path.join(TMP, 'run-file-tmp'); fs.mkdirSync(own);
+  const env = { TMPDIR: own, TEMP: own, TMP: own }, homes = () => fs.readdirSync(own).filter((n) => n.startsWith('clockwork-home-'));
+  const ok = iso(pr, ['run', ...print('process.stdout.write(process.env.HOME)')], env);
+  assert.equal(path.dirname(ok.out), own, 'temp homes are made in this folder, so one left behind would be seen here');
+  assert.deepEqual(homes(), []);
+  const r = iso(pr, ['run', '--in', path.join(pr.p, 'a.txt'), ...print('1')], env);
   assert.equal(r.code, 1, r.out + r.err); assert.match(r.last, /^ERR --in .*a\.txt: not a folder/);
   assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
-  assert.equal(homes(), before);
+  assert.deepEqual(homes(), []);
 });
 
 // ── the tool shows the command to the project's guard before running it ──
