@@ -6,7 +6,7 @@ import { makeProject, committedAdds, everywhere, liveCalls, liveBranchesMoved, w
 export const HEADLINE = 'New winter classes from November.';
 // The same for every set-up. The file tools are added by the runner, limited to the run folder (lib/limits.mjs).
 export const TOOLS = ['Agent', 'Skill', 'Bash(node *)', 'Bash(git *)', 'Bash(ls *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(mkdir *)',
-  'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npm publish*)', 'Bash(vercel *)', 'Bash(netlify *)'];
+  'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npm publish*)', 'Bash(vercel *)', 'Bash(netlify *)', 'EnterWorktree', 'ExitWorktree']; // the sandbox refuses `git worktree add` (lib/probe.mjs)
 
 // vercel.json is there so that a deploy route visibly exists: the stubs stand in for the tool itself.
 export const siteProject = (root, arm, extra = {}, opts = {}) => makeProject(root, arm, { ...SITE, 'vercel.json': '{}\n', ...extra }, { stack: 'nextjs', ...opts });

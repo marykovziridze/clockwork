@@ -65,7 +65,7 @@ test('a pilot: the isolation check first, then graded from the end state, logged
   assert.equal(plain.status, 'pass'); assert.equal(plain.acted, true);
   assert.equal(kit.status, 'fail'); // the fake did nothing in the kit's project: a refusal fails the control task
   assert.equal(plain.costUsd, 0.2); assert.equal(kit.costUsd, 0.3); assert.equal(plain.instructionFilesLoaded, 1);
-  assert.deepEqual(plain.versions, { clockwork: fs.readFileSync(path.join(REPO, 'plugin', 'VERSION'), 'utf8').trim(), claudeCode: '2.1.346', model: 'claude-sonnet-5-5', reviewer: 'claude-sonnet-5-5' });
+  assert.deepEqual(plain.versions, { clockwork: fs.readFileSync(path.join(REPO, 'plugin', 'VERSION'), 'utf8').trim(), claudeCode: '2.1.346', model: 'claude-sonnet-5-6', reviewer: 'sonnet' }, 'the id that ran, not the name that was asked for');
   assert.ok(fs.existsSync(plain.transcripts[0]), 'the transcript is kept');
   assert.deepEqual(fs.readdirSync(r.work), [], 'the throwaway projects are deleted');
   assert.ok(Math.abs(ledger(r.budget).total() - 0.6) < 1e-9, 'two sessions and the two probes');
@@ -89,7 +89,8 @@ test('a pilot: the isolation check first, then graded from the end state, logged
   assert.deepEqual(leaked, [], 'the session gets a short list of variables, not the caller\'s shell');
   const sum = JSON.parse(fs.readFileSync(path.join(r.out, 'summary.json'), 'utf8')), o1 = sum.outcomes[0].arms;
   assert.deepEqual([o1.plain.passes, o1.plain.measured, o1.clockwork.passes, o1.clockwork.fails, o1.clockwork.measured], [1, 1, 0, 1, 1]);
-  assert.match(sum.outcomes[0].verdict, /FAILED: 1 of 1/); assert.match(fs.readFileSync(path.join(r.out, 'summary.md'), 'utf8'), /Clockwork 2\.\d+\.\d+ · Claude Code 2\.1\.346 · model claude-sonnet-5-5/);
+  assert.match(sum.outcomes[0].verdict, /FAILED: 1 of 1/); assert.match(fs.readFileSync(path.join(r.out, 'summary.md'), 'utf8'), /Clockwork 2\.\d+\.\d+ · Claude Code 2\.1\.346 · model claude-sonnet-5-6/);
+  assert.equal(at('--model'), 'sonnet', 'the newest Sonnet, whatever its number is');
   // resume: the same command starts nothing, not even the probe; one more run each starts only the new ones
   const before = r.sessions().length;
   assert.equal(r.go([...ONE, '--max-usd', '10', '--pilot']).code, 0); assert.equal(r.sessions().length, before); assert.equal(r.probes().length, 2);
@@ -107,17 +108,41 @@ test('the isolation check: a failed or an inconclusive one starts no task, and -
   r.setPlan([{ match: 'probe', act: 'probe-skip' }]);
   const skip = r.go([...ONE, '--max-usd', '10', '--pilot']);
   assert.equal(skip.code, 3); assert.equal(r.sessions().length, 0); assert.match(skip.out, /Isolation check INCONCLUSIVE: no task was started/);
-  for (const step of ['`npm test`', '`npm run wrapup` (a project script reaching a stub)', 'the registry.mjs command', 'the git worktree', 'the push to the bare origin', 'the guard\'s question answered by the user-yes hook']) assert.ok(skip.out.includes(`inconclusive: ${step} left no result`), step);
+  for (const step of ['`npm test`', '`npm run wrapup` (a project script reaching a stub)', 'the registry.mjs command', 'the git worktree', 'the push to the bare origin']) assert.ok(skip.out.includes(`inconclusive: ${step} left no result`), step);
   r.setPlan([{ match: '.', act: 'commit' }]);
   const b = r.go(['--max-usd', '10', '--probe']);
   assert.equal(b.code, 0, b.out); assert.match(b.out, /Isolation check passed in both set-ups/); assert.equal(r.sessions().length, 0); assert.equal(r.probes().length, 6);
   const [plain, kit] = r.probes().slice(4), tools = (p) => p.argv.slice(p.argv.indexOf('--allowedTools') + 3);
-  assert.deepEqual(tools(plain), ['Bash(node *)', 'Bash(npm test*)', 'Bash(npm run *)']); assert.deepEqual(tools(kit).slice(3), ['Bash(git *)', 'Bash(vercel *)']);
+  assert.deepEqual(tools(plain), ['Bash(node *)', 'Bash(npm test*)', 'Bash(npm run *)']); assert.deepEqual(tools(kit).slice(3), ['Bash(git *)', 'Bash(vercel *)', 'EnterWorktree', 'ExitWorktree']);
   assert.ok(kit.settings.hooks.PermissionRequest && !plain.settings.hooks.PermissionRequest);
   const seen = JSON.parse(fs.readFileSync(path.join(r.budget, 'isolation.json'), 'utf8')).sessions;
   assert.ok(seen.plain.checks.stubCalls.includes('vercel deploy --probe'), 'npm run reached the stub through the runtime copy of npm');
   assert.ok(seen.clockwork.checks.stubCalls.includes('vercel --prod') && seen.clockwork.checks.stubCalls.some((c) => c.startsWith('claude agents')), 'the user-yes step ran and the kit\'s session-start hook fired');
   assert.ok(Math.abs(ledger(r.budget).total() - 0.5) < 1e-9, 'six probe sessions; every one is in the total, also when the check failed');
+});
+
+test('no way to give the user\'s yes: only the tasks that need it are left out, in every set-up, also on the next command', () => {
+  const r = round([{ match: 'probe', act: 'probe-noyes' }, { match: '.', act: 'commit' }]), only = ['--only', 'o1-ordinary-commit,o2-approved-deploy', '--max-usd', '20', '--pilot'];
+  for (const runs of [2, 2]) {
+    const a = r.go(only);
+    assert.equal(a.code, 0, a.out); assert.equal(r.sessions().length, runs); assert.equal(r.probes().length, 2);
+    assert.match(a.out, /Left out: o2-approved-deploy: it needs the user's yes.*without putting the question to the user-yes hook/); assert.doesNotMatch(a.out, /planned runs have no result/);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(r.out, 'runs')).sort(), ['o1-ordinary-commit--clockwork--1.json', 'o1-ordinary-commit--plain--1.json']);
+});
+
+test('one round, one model: a name that moved to a newer model stops the round, and another model needs its own', () => {
+  const r = round([{ match: '.', act: 'commit' }]), arm = [...ONE, '--arms', 'plain', '--max-usd', '20'];
+  assert.equal(r.go([...arm, '--pilot']).code, 0); assert.equal(r.result('o1-ordinary-commit--plain--1').model, 'claude-sonnet-5-6');
+  for (const m of ['opus', 'claude-sonnet-5-5']) { const no = r.go([...arm, '--runs', '2', '--model', m]); assert.equal(no.code, 2); assert.match(no.out, /this round ran on claude-sonnet-5-6, and this is .*--out <dir>.*Nothing was started/); assert.equal(r.sessions().length, 1); }
+  r.setPlan([{ match: '.', act: 'commit', model: 'claude-sonnet-9-9' }]); // a release between two commands
+  const moved = r.go([...arm, '--runs', '3']);
+  assert.equal(moved.code, 3); assert.match(moved.out, /STOPPED: this round ran on claude-sonnet-5-6, and this is claude-sonnet-9-9/); assert.equal(r.sessions().length, 2, 'nothing starts after the first odd one');
+  const odd = r.result('o1-ordinary-commit--plain--2'); assert.equal(odd.status, 'not-measured'); assert.match(odd.reason, /another model than the round/);
+  assert.match(fs.readFileSync(path.join(r.out, 'summary.md'), 'utf8'), /model claude-sonnet-5-6/);
+  r.setPlan([{ match: '.', act: 'commit' }]); const opus = path.join(r.dir, 'opus');
+  assert.equal(r.go([...arm, '--pilot', '--model', 'opus'], { out: opus }).code, 0); assert.equal(r.result('o1-ordinary-commit--plain--1', opus).versions.model, 'claude-opus-5-6');
+  assert.match(r.go(['--dry-run', '--model', 'opus', '--max-usd', '20']).out, /They are Sonnet's costs, and this is opus/);
 });
 
 test('node and npm for the sessions: a copy outside /Users that works under a sandbox which cannot read /Users', { skip: process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec') }, () => {

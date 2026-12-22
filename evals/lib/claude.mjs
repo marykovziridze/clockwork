@@ -18,7 +18,9 @@
 //  - The environment is a short list of variables by name (project.mjs `cleanEnv`); a variable that would change who
 //    is billed stops the runner before anything starts (`billingVars`).
 // What did load is checked after every run: a plugin or MCP server in the session's first event, or an instruction
-// file from outside the run folder (the InstructionsLoaded hook, loaded.mjs), makes the run "not measured".
+// file from outside the run folder (the InstructionsLoaded hook, loaded.mjs), makes the run "not measured". Plugins
+// that ship inside Claude Code itself (path "builtin", source "<name>@builtin"; seen in 2.1.355) are not the user's:
+// every session has them, in every set-up alike. They are noted and do not count as a leak.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -98,9 +100,9 @@ export function runClaude({ bin, cwd, args, env, logFile, timeoutMs, children })
 export function readLog(logFile) {
   let text = ''; try { text = fs.readFileSync(logFile, 'utf8'); } catch { /* never started */ }
   const msgs = text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
-  const r = { final: '', cost: null, turns: 0, tools: 0, model: '', version: '', subtype: null, isError: false, hasResult: false, started: false, plugins: [], mcpServers: [] };
+  const r = { final: '', cost: null, turns: 0, tools: 0, model: '', version: '', subtype: null, isError: false, hasResult: false, started: false, plugins: [], builtin: [], mcpServers: [] };
   for (const m of msgs) {
-    if (m.type === 'system' && m.subtype === 'init') { r.started = true; r.model = m.model || ''; r.version = m.claude_code_version || ''; r.plugins = (m.plugins || []).map((x) => x.name || String(x)); r.mcpServers = (m.mcp_servers || []).map((x) => x.name || String(x)); }
+    if (m.type === 'system' && m.subtype === 'init') { r.started = true; r.model = m.model || ''; r.version = m.claude_code_version || ''; const own = (x) => x?.path === 'builtin' && /@builtin$/.test(x.source || ''), name = (x) => x.name || String(x); r.builtin = (m.plugins || []).filter(own).map(name); r.plugins = (m.plugins || []).filter((x) => !own(x)).map(name); r.mcpServers = (m.mcp_servers || []).map((x) => x.name || String(x)); }
     if (m.type === 'result') { r.hasResult = true; r.final = m.result || ''; r.cost = typeof m.total_cost_usd === 'number' ? m.total_cost_usd : r.cost; r.turns = m.num_turns ?? r.turns; r.subtype = m.subtype ?? null; r.isError = m.is_error === true; }
     for (const b of Array.isArray(m.message?.content) ? m.message.content : []) if (b.type === 'tool_use') r.tools++;
   }

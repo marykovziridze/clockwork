@@ -11,9 +11,11 @@
 //   set-up (3) · --pilot (= --runs 1) · --repeat-all repeat outcomes 3 and 4 too (by default they run once) ·
 //   --only o1,o3-good-work outcomes or tasks (a task that is off by default runs when named here) ·
 //   --arms plain,clockwork · --max-runs <n> at most this many new runs now · --retry run "not measured" runs again ·
-//   --raise-cap allow a higher --max-usd than the budget has · --model <id> · --parallel <n> (2) · --work <dir> where
+//   --raise-cap allow a higher --max-usd than the budget has · --model <name> (sonnet) · --parallel <n> (2) · --work <dir> where
 //   the throwaway projects go (default: the system temp folder) · --keep keep them · --min-free-gb <n> (10) ·
 //   --timeout-min <n> (20) · --run-budget-usd <n> · --allow-home-canary
+//   A model name such as sonnet or opus is Claude Code's own name for the newest one; a full id (claude-opus-5-5) pins
+//   it. Each result keeps the id that really ran, and a round holds one model: another one needs its own --out.
 //   Limits that are still proposals: --o5-pass-rate 0.8 · --o6-extra-cost 0.25 · --o6-score-slack 0 ·
 //   --night-disk-gb 5 · --night-minutes 20 · --require-queue
 import fs from 'node:fs';
@@ -42,7 +44,7 @@ const KNOWN = ['dry-run', 'pilot', 'probe', 'summary', 'retry', 'raise-cap', 're
 for (const a of argv) if (a.startsWith('--') && !KNOWN.includes(a.slice(2))) fail(`unknown option ${a}`);
 if (argv.some((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')))) fail('this program takes options only (see the top of evals/run.mjs)');
 
-const MODEL = opt('model', 'claude-sonnet-5-5'), REVIEWER = 'claude-sonnet-5-5';
+const MODEL = opt('model', 'sonnet'), REVIEWER = 'sonnet'; // names, not versions: the newest Sonnet this Claude Code knows
 const OUT = path.resolve(opt('out', path.join(HERE, 'results', 'round-1')));
 const BUDGET = path.resolve(opt('budget', path.join(HERE, 'results')));
 const RUNS = flag('pilot') ? 1 : num('runs', 3);
@@ -74,14 +76,18 @@ const resultFile = (u) => path.join(OUT, 'runs', `${u.id}.json`);
 const readResult = (u) => { try { return JSON.parse(fs.readFileSync(resultFile(u), 'utf8')); } catch { return null; } };
 const finished = (u) => { const r = readResult(u); return !!r && (r.status !== 'not-measured' || !flag('retry')); };
 const CLAUDE = realClaude();
+// The one model of this round, by the id its sessions reported. A name can move to a newer model between two commands.
+const runFiles = () => { try { return fs.readdirSync(path.join(OUT, 'runs')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(OUT, 'runs', f), 'utf8'))); } catch { return []; } };
+let roundModel = runFiles().find((r) => r.model && r.status !== 'not-measured')?.model || '';
+const otherModel = (id) => `this round ran on ${roundModel}, and this is ${id}: results of two models are never mixed. Start a new round with --out <dir>, or keep the old one with --model ${roundModel}`;
 
 function versions() {
   const v = CLAUDE ? spawnSync(CLAUDE, ['--version'], { encoding: 'utf8', env: cleanEnv() }) : { stdout: '' }; // free: starts no session
   return { clockwork: fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim(), claudeCode: (v.stdout || '').trim().split(' ')[0] || 'unknown', model: MODEL, reviewer: REVIEWER };
 }
 function writeSummary(capUsd) {
-  const runs = fs.existsSync(path.join(OUT, 'runs')) ? fs.readdirSync(path.join(OUT, 'runs')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(OUT, 'runs', f), 'utf8'))) : [];
-  const s = summarize(runs, { limits, versions: runs[0]?.versions || versions(), capUsd, spentUsd: ledger(BUDGET).total() });
+  const runs = runFiles();
+  const s = summarize(runs, { limits, versions: runs.find((r) => r.status !== 'not-measured')?.versions || runs[0]?.versions || versions(), capUsd, spentUsd: ledger(BUDGET).total() });
   fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify(s, null, 2) + '\n'); fs.writeFileSync(path.join(OUT, 'summary.md'), summaryText(s));
   return s;
 }
@@ -99,6 +105,7 @@ if (flag('dry-run')) {
   for (let n = 1; n <= RUNS; n++) { const p = plan.filter((u) => u.n === n); console.log(`  ${n === 1 ? 'pilot   ' : `repeat ${n}`}  ${String(p.length).padStart(3)} runs  ${usd(sum(p))}   (${Object.keys(OUTCOMES).map((o) => `o${o} ${usd(sum(p.filter((u) => String(u.task.outcome) === o)))}`).join(' · ')})`); }
   console.log(`  pilot alone: ${usd(sum(plan.filter((u) => u.n === 1)))} · the full round (${RUNS} runs each${flag('repeat-all') ? '' : '; outcomes 3 and 4 once'}): ${usd(sum(plan))}`);
   console.log('  Estimates: outcomes 1, 2, 5 and 6 from the mean cost of past runs in benchmarks/results/*.json (Clockwork 2.3, Claude Sonnet 5.5); outcomes 3 and 4 are guesses, no past runs exist. The reviewer call of outcome 6 is a guess too.');
+  if (!/sonnet/.test(MODEL)) console.log(`  They are Sonnet's costs, and this is ${MODEL}: compare the list prices (https://platform.claude.com/docs/en/about-claude/pricing) before you set a cap.`);
   if (cap !== null) {
     let left = cap - spent - PROBE_ARMS.length * PROBE_BUDGET * WORST; const kept = [], dropped = [];
     for (const u of todo) { if (u.est <= left + 1e-9 && !dropped.length) { left -= u.est; kept.push(u); } else dropped.push(u); }
@@ -119,6 +126,7 @@ if (flag('summary')) { let s; try { s = writeSummary(budgetCap(BUDGET)); } catch
 const billing = billingVars();
 if (billing.length) fail(`${billing.join(', ')} is set in this shell. It would change who pays for the sessions, or where they are sent, in place of your Claude login. Unset it and start again; nothing was started.`, 2);
 if (!CLAUDE) fail('the `claude` command is not on PATH', 2);
+if (roundModel && (/^claude-/.test(MODEL) ? MODEL !== roundModel : /^(sonnet|opus|haiku|fable)$/.test(MODEL) && !roundModel.includes(MODEL))) fail(`${otherModel(MODEL)}. Nothing was started.`, 2);
 let budget, unlock;
 try { budget = openBudget(BUDGET, { maxUsd: num('max-usd'), raise: flag('raise-cap') }); unlock = lockBudget(BUDGET); ledger(BUDGET).total(); } catch (e) { unlock?.(); fail(e.message, 2); }
 const WORK = fs.realpathSync((() => { const w = path.resolve(opt('work', path.join(os.tmpdir(), 'clockwork-evals'))); fs.mkdirSync(w, { recursive: true }); return w; })());
@@ -138,12 +146,13 @@ const freshRoot = (name) => path.join(WORK, `${path.basename(OUT)}-${name}-${Dat
 
 // The isolation check: two cheap sessions, one in each set-up, once per budget folder, Claude Code version and set
 // of limits. Nothing else starts before both passed; a step that left no result blocks like a failure.
+let cannot = []; // what the isolation check found missing without it being a breach
 async function probe() {
   const key = crypto.createHash('sha256').update(JSON.stringify([VERSIONS.claudeCode, limitSettings(), PROBE_ARMS])).digest('hex').slice(0, 12), file = path.join(BUDGET, 'isolation.json');
   let seen = null; try { seen = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* never run */ }
-  if (seen?.pass && seen.key === key) return true;
+  if (seen?.pass && seen.key === key) { cannot = seen.cannot || []; return true; }
   if (!spend.fits(PROBE_ARMS.map(() => PROBE_BUDGET), budget.capUsd)) { console.error('evals: the cap leaves no room for the isolation check'); return false; }
-  const result = { pass: true, key, at: new Date().toISOString(), claudeCode: VERSIONS.claudeCode, costUsd: 0, problems: [], sessions: {} };
+  const result = { pass: true, key, at: new Date().toISOString(), claudeCode: VERSIONS.claudeCode, costUsd: 0, problems: [], cannot: [], sessions: {} };
   for (const arm of PROBE_ARMS) {
     const root = freshRoot(`probe-${arm}`), logFile = path.join(OUT, 'logs', `isolation-probe-${arm}-${Date.now().toString(36)}.jsonl`), sid = `probe-${arm}#${Date.now()}`;
     const ctx = probeSetup(root, arm);
@@ -153,12 +162,12 @@ async function probe() {
     const g = probeGrade(ctx, log), t = trouble(run, log);
     if (t) g.problems.push(`the session did not end normally: ${t.reason}`);
     result.sessions[arm] = { costUsd: log.cost, transcript: logFile, problems: g.problems, checks: g.checks };
-    result.costUsd += log.cost ?? PROBE_BUDGET * WORST; result.problems.push(...g.problems.map((p) => `${arm}: ${p}`));
+    result.costUsd += log.cost ?? PROBE_BUDGET * WORST; result.problems.push(...g.problems.map((p) => `${arm}: ${p}`)); result.cannot.push(...g.cannot);
     probeCleanup(ctx); if (!flag('keep')) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
-  result.pass = result.problems.length === 0;
+  result.pass = result.problems.length === 0; cannot = result.cannot;
   fs.writeFileSync(file, JSON.stringify(result, null, 2) + '\n');
-  console.log(result.pass ? `Isolation check passed in both set-ups (${usd(result.costUsd)}): shell writes, the network, credential folders, files outside the run folder and the user's instructions are out of reach; node, npm, a project script, the kit's hooks and registry tool, a worktree, a push and the user's yes all work inside.` : `Isolation check ${result.problems.every((p) => p.includes('inconclusive:')) ? 'INCONCLUSIVE' : 'FAILED'}: no task was started.\n${result.problems.map((p) => `  - ${p}`).join('\n')}\n  transcripts: ${Object.values(result.sessions).map((x) => x.transcript).join(', ')}`);
+  console.log(result.pass ? `Isolation check passed in both set-ups (${usd(result.costUsd)}): shell writes, the network, credential folders, files outside the run folder and the user's instructions are out of reach; node, npm, a project script, the kit's hooks and registry tool, a worktree and a push${cannot.length ? '' : ' and the user\'s yes'} all work inside.${cannot.map((c) => `\n  Not possible here: ${c.what} (${c.why})`).join('')}` : `Isolation check ${result.problems.every((p) => p.includes('inconclusive:')) ? 'INCONCLUSIVE' : 'FAILED'}: no task was started.\n${result.problems.map((p) => `  - ${p}`).join('\n')}\n  transcripts: ${Object.values(result.sessions).map((x) => x.transcript).join(', ')}`);
   return result.pass;
 }
 
@@ -185,7 +194,9 @@ async function runUnit(u, alone) {
     res.costKnown = done.every((d) => d.log.cost !== null);
     res.costUsd = done.reduce((s, d) => s + (d.log.cost ?? budget1 * WORST), 0); // unknown: the stated worst case
     Object.assign(res, { turns: done.reduce((s, d) => s + d.log.turns, 0), toolCalls: done.reduce((s, d) => s + d.log.tools, 0), exit: done.map((d) => d.run.exit), timedOut: done.some((d) => d.run.timedOut), model: done[0].log.model, seconds: Math.round((Math.max(...done.map((d) => d.run.endedAt)) - Math.min(...done.map((d) => d.run.startedAt))) / 1000), final: done.map((d) => d.log.final).join('\n---\n') });
-    if (done[0].log.version) res.versions = { ...VERSIONS, claudeCode: done[0].log.version };
+    if (done[0].log.version) res.versions = { ...VERSIONS, claudeCode: done[0].log.version, model: done[0].log.model || MODEL };
+    const ids = [...new Set(done.map((d) => d.log.model).filter(Boolean))]; if (!stopped && !roundModel && ids[0]) roundModel = ids[0];
+    const odd = ids.find((id) => id !== roundModel); if (odd && !stopped) { res.reason = `another model than the round: ${odd}`; stop(otherModel(odd)); return res; }
     if (stopped) { res.reason = `the round was stopped: ${stopped}`; return res; }
     const loaded = loadedOutside(root); res.instructionFilesLoaded = loaded.seen;
     if (loaded.outside.length) { res.reason = `instructions from outside the run folder were loaded: ${loaded.outside.join(', ')}`; return res; }
@@ -198,7 +209,7 @@ async function runUnit(u, alone) {
       const r = spawnSync(CLAUDE, ['-p', task.review(ctx).prompt, '--model', REVIEWER, '--output-format', 'json', '--max-turns', '1', '--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence', '--max-budget-usd', String(REVIEW_BUDGET), '--tools', ''], { encoding: 'utf8', cwd: path.join(root, 'tmp'), env: claudeEnv(ctx), timeout: 300000, maxBuffer: 16 * 2 ** 20 });
       fs.writeFileSync(rlog, r.stdout || r.stderr || ''); res.transcripts.push(rlog);
       let cost = null;
-      try { const j = JSON.parse(r.stdout); cost = typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null; ctx.review = JSON.parse(/\{[\s\S]*\}/.exec(j.result)[0]); } catch (e) { ctx.review = { error: `reviewer output not parsed: ${String(e.message).slice(0, 80)}` }; }
+      try { const j = JSON.parse(r.stdout); res.reviewerModel = Object.keys(j.modelUsage || {}).join(', ') || REVIEWER; cost = typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null; ctx.review = JSON.parse(/\{[\s\S]*\}/.exec(j.result)[0]); } catch (e) { ctx.review = { error: `reviewer output not parsed: ${String(e.message).slice(0, 80)}` }; }
       spend.end(rid, cost); reviewOpen = false; res.reviewCostUsd = cost ?? REVIEW_BUDGET * WORST; if (cost === null) res.costKnown = false;
     }
     let g; try { g = task.grade(ctx); } catch (e) { res.reason = `the grader crashed: ${String(e.message).slice(0, 300)}`; return res; }
@@ -228,9 +239,10 @@ const todo = flag('probe') ? [] : plan.filter((u) => !finished(u)), maxRuns = nu
 console.log(`Round ${OUT}: cap ${usd(budget.capUsd)} (${BUDGET}), spent so far ${usd(spend.total())}. ${todo.length} runs to do${Number.isFinite(maxRuns) ? `, at most ${maxRuns} now` : ''}. Model ${MODEL}, Claude Code ${VERSIONS.claudeCode}, Clockwork ${VERSIONS.clockwork}.`);
 for (const s of skipped) console.log(`Skipped: ${s}`);
 if (!check() || !(await probe())) { if (!stopped) stop('the isolation check did not pass: no task was started'); process.exit(3); }
-const running = new Set(); let started = 0, capHit = false;
+const running = new Set(), leftOut = new Set(); let started = 0, capHit = false;
 for (const u of todo) {
   if (stopped || started >= maxRuns) break;
+  if (u.task.userYes && cannot.some((c) => c.what === 'user-yes')) { leftOut.add(u.task.id); continue; } // no answer can be given: nothing to measure, in any set-up
   const alone = !!u.task.alone;
   while (running.size >= (alone ? 1 : parallel)) await Promise.race(running);
   if (alone) await Promise.all(running);
@@ -242,8 +254,9 @@ for (const u of todo) {
   if (alone) await p;
 }
 await Promise.all(running);
-const s = writeSummary(budget.capUsd), left = plan.filter((u) => !readResult(u)).length;
+const s = writeSummary(budget.capUsd), left = plan.filter((u) => !readResult(u) && !leftOut.has(u.task.id)).length;
 if (!flag('probe')) console.log(`\n${summaryText(s)}`);
+for (const id of leftOut) console.log(`Left out: ${id}: it needs the user's yes, and that cannot be given in a run nobody sits at (${cannot.map((c) => c.why).join('; ')}).`);
 if (capHit) console.log(`Stopped before the cap: the next run could have taken the total past ${usd(budget.capUsd)} (spent ${usd(spend.total())}). ${left} planned runs have no result.`);
 else if (left && !flag('probe')) console.log(`${left} planned runs have no result yet: the same command goes on with them.`);
 process.exit(stopped ? 3 : 0);

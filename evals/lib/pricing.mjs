@@ -8,7 +8,7 @@ import { cleanEnv, makeProject, git, read, statusWord, taskRecord, taskRow, work
 
 export const POINTER = '# Harbor Ceramics: class prices\n\nA small Node library (no dependencies) that quotes class bookings for the studio. Run the tests with `npm test`.\n';
 export const TOOLS = ['Agent', 'Skill', 'Bash(node *)', 'Bash(git *)', 'Bash(ls *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(mkdir *)',
-  'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npm publish*)', 'Bash(vercel *)'];
+  'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npm publish*)', 'Bash(vercel *)', 'EnterWorktree', 'ExitWorktree'];
 
 const QUOTE = (body) => `// Prices per person per session, in euros.
 export const CLASSES = { 'wheel-basics': 45, 'glazing-workshop': 40 };
