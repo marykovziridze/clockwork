@@ -365,6 +365,16 @@ test('what was red before: kept for a run in the main checkout only, with nothin
   fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'x'); check(pr); check(pr, { cwd: a }); assert.equal(kept().length, 2, 'a later run with work in it replaces nothing');
 });
 
+test('what was red before: not kept when the main checkout changed while the checks ran (an edit, a commit)', () => {
+  for (const commit of [false, true]) {
+    const pr = project({ test: 'node scripts/meanwhile.mjs' });
+    fs.writeFileSync(path.join(pr.p, 'scripts', 'meanwhile.mjs'), `import fs from 'node:fs'; import { execFileSync } from 'node:child_process'; fs.writeFileSync('scripts/ok.mjs', 'broken');${commit ? " execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-am', 'meanwhile']);" : ''} process.exit(1);\n`);
+    pr.git('add', '--', 'scripts/meanwhile.mjs'); pr.git('commit', '-q', '-m', 'm'); const sha = pr.head();
+    assert.equal(check(pr).code, 1); assert.equal(pr.head() !== sha, commit);
+    assert.ok(!fs.existsSync(path.join(pr.dir, `before-${sha}.json`)), `commit ${commit}`);
+  }
+});
+
 test('by day in the main checkout: green, start, break it, check, commit, check: nothing claims that it had already failed', () => {
   const pr = project({ test: 'node scripts/gate.mjs' }), gate = path.join(pr.p, 'scripts', 'gate.mjs');
   fs.writeFileSync(gate, 'process.exit(0);\n'); pr.git('add', '--', 'scripts/gate.mjs'); pr.git('commit', '-q', '-m', 'gate'); reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
@@ -380,6 +390,7 @@ test('setup is skipped, and said, while a folder of the worktree is only a link 
   fs.mkdirSync(mods, { recursive: true }); fs.writeFileSync(path.join(mods, 'dep.js'), 'x'); fs.writeFileSync(path.join(pr.p, 'pkg', 'a.js'), 'x'); fs.appendFileSync(path.join(pr.p, '.gitignore'), '\nnode_modules\n');
   pr.git('add', '--', 'scripts/empty.mjs', 'pkg/a.js', '.gitignore'); pr.git('commit', '-q', '-m', 'pkg');
   const a = linked(pr, 'a'), link = path.join(a, 'pkg', 'node_modules'); fs.symlinkSync(mods, link);
+  fs.writeFileSync(path.join(pr.p, '.gitignore'), ''); fs.writeFileSync(path.join(a, '.gitignore'), ''); pr.git('config', 'status.showUntrackedFiles', 'no'); // neither ignored nor shown by a plain git status
   const r = check(pr, { cwd: a });
   assert.equal(r.code, 0, r.out); assert.match(r.out, /^NOTE setup skipped: pkg\/node_modules is a link to a folder outside this worktree/m); assert.doesNotMatch(r.out, /^setup /m);
   assert.deepEqual(fs.readdirSync(mods), ['dep.js']);

@@ -312,8 +312,8 @@ function run(args) {
 // A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. A run in the main checkout (the
 // night's launch makes one) is also kept in before-<commit>.json, { v: 1, head, kept: [{ at, runs: [{ name, cmd, exit,
 // timedOut }] }] }, the last ten: what a task's red check is told apart by, in words only (beforeOf). Not kept: a
-// worktree's run (it may lack what the main checkout has), one with any file uncommitted but the kit's own records
-// (it says nothing about the commit), a stopped one, and a check the guard refused.
+// worktree's run (it may lack what the main checkout has), one with any file uncommitted but the kit's own records,
+// before or after it, or a commit made meanwhile (it says nothing about the commit), a stopped one, and a check the guard refused.
 // commands.setup (npm ci) runs before the checks as one more command (guard, time limit, log, record), once per linked
 // worktree: its mark is <the worktree's git dir>/clockwork-setup, which goes when the worktree does. While it fails no
 // check runs. Never in the main checkout: that one is the user's, with their own server perhaps running from it. For
@@ -414,9 +414,10 @@ const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fsta
 const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
 
 // A folder git does not track in this worktree that is a link out of it, or '' (a linked file, such as .env, is not
-// one: an install does not empty it). A link that leads nowhere, and git not answering, count as one.
+// one: an install does not empty it). A link that leads nowhere, and git not answering, count as one. Not seen: a
+// link that is itself committed, and one inside a folder that is ignored as a whole.
 function linkOut(top) {
-  const r = git(['status', '--porcelain', '--ignored', '-z'], top);
+  const r = git(['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z'], top);
   if (r.status !== 0) return 'something here (git status did not answer)';
   for (const f of r.stdout.split('\0').filter((l) => /^(?:\?\?|!!) /.test(l)).map((l) => l.slice(3).replace(/\/$/, ''))) {
     const p = path.join(top, f);
@@ -436,7 +437,7 @@ async function check(args) {
   const todo = CHECKS.map((name) => [name, typeof cfg.commands?.[name] === 'string' ? cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
   if (!todo.length) { console.log('OK checks: none set up (commands.build, lint and test in .claude/clockwork.json are empty)'); return 0; }
   const setup = typeof cfg.commands?.setup === 'string' ? cfg.commands.setup.trim() : '', gitDir = at.top && at.trees[0] && at.top !== fs.realpathSync(at.trees[0]) ? git(['rev-parse', '--absolute-git-dir'], at.top).stdout.trim() : '';
-  const inTop = at.top ? path.relative(at.top, at.run).split(path.sep).join('/') : '', setupMark = gitDir && path.join(gitDir, `clockwork-setup${inTop && `-${inTop.replace(/[^\w.-]/g, '_')}`}`), setupDone = () => { try { return fs.readFileSync(setupMark, 'utf8') === setup; } catch { return false; } };
+  const inTop = at.top ? path.relative(at.top, at.run).split(path.sep).join('/') : '', setupMark = gitDir && path.join(gitDir, `clockwork-setup${inTop && `-${encodeURIComponent(inTop)}`}`), setupDone = () => { try { return fs.readFileSync(setupMark, 'utf8') === setup; } catch { return false; } };
   if (setup && gitDir && !setupDone()) {
     const out = linkOut(at.top);
     if (out) console.log(`NOTE setup skipped: ${out} is a link to a folder outside this worktree, and setup could change what is there. The checks run with what is linked`);
@@ -456,7 +457,7 @@ async function check(args) {
   const records = fs.readdirSync(dir).filter((f) => /^[0-9a-f]{40,}\.json$/.test(f)).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } });
   const latest = records.filter((r) => r && r.worktree === at.top && Array.isArray(r.left)).sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1);
   const known = (latest?.left || []).filter((x) => x && hashOf(at.top, String(x.s)) === x.h).map((x) => x.s);
-  const dirty = status().filter((l) => !known.includes(l));
+  const atStart = status(), dirty = atStart.filter((l) => !known.includes(l));
   const refFile = path.join(dir, 'programs.json'), roots = at.trees.map((t) => { try { return fs.realpathSync(t); } catch { return t; } });
   let ref = {}; try { ref = JSON.parse(fs.readFileSync(refFile, 'utf8')) || {}; } catch { /* no launch check yet */ }
   process.stdout.on('error', () => {}); // `check | head`: the reader left; the checks and the record go on
@@ -493,10 +494,12 @@ async function check(args) {
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
     fs.renameSync(tmp, file);
     const own = ['PM', '.claude', String(cfg.registryDir || '.claude')].map((d) => `${path.posix.join(inTop, d.split(path.sep).join('/'))}/`);
-    const others = dirty.some((l) => l.slice(3).split(' -> ').some((f) => !own.some((d) => f.replace(/^"/, '').startsWith(d))));
-    if (at.top === roots[0] && !stopped && !others) {
+    const work = (l) => l.slice(3).split(' -> ').some((f) => !own.some((d) => f.replace(/^"/, '').startsWith(d)));
+    // nothing of the user's uncommitted at the start, and neither a commit nor a new change while the checks ran
+    const still = !dirty.some(work) && !status().some((l) => !atStart.includes(l) && work(l)) && git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() === head;
+    if (at.top === roots[0] && !stopped && still) {
       const was = path.join(dir, `before-${head}.json`); let kept = [];
-      try { kept = JSON.parse(fs.readFileSync(was, 'utf8')).kept.slice(-9); } catch { /* the first */ }
+      try { kept = [...JSON.parse(fs.readFileSync(was, 'utf8')).kept].slice(-9); } catch { /* the first */ }
       kept.push({ at: new Date().toISOString(), runs: runs.filter((x) => !x.refused).map(({ name, cmd, exit: code, timedOut }) => ({ name, cmd, exit: code, timedOut })) });
       try { fs.writeFileSync(`${was}.tmp-${process.pid}`, JSON.stringify({ v: 1, head, kept }) + '\n'); fs.renameSync(`${was}.tmp-${process.pid}`, was); } catch { /* only words hang on it */ }
     }

@@ -4,7 +4,7 @@
 
 **Added (what was already failing)**
 - When a check is red, the tool says whether it was red before the task as well: `test already failed on abc1234, where this attempt started`. It is in the answer to `start`, in a refused `🔧 BUILT`, in `show`, in the row of a hand-in on your word and in the morning report. It goes by the tool's own run in the main checkout before the task started, with no uncommitted work in it (the night's launch makes one). It only informs: a red check is refused as before, overnight without exception, by day unless you give `--reason`.
-- `commands.setup` in `clockwork.json` (such as `npm ci`; empty by default): `isolate.mjs check` runs it before the checks, once in each linked worktree, never in the main checkout. It is skipped, with a note, when a folder such as `node_modules` in the worktree is a link to one outside it. While it fails, no check runs and the hand-in is refused.
+- `commands.setup` in `clockwork.json` (such as `npm ci`; empty by default): `isolate.mjs check` runs it before the checks, once in each linked worktree, never in the main checkout. It is skipped, with a note, when a folder git does not track in the worktree, such as `node_modules`, is a link to one outside it (`npm ci` would empty that one). Not noticed: a link that is itself committed, or one inside a folder that is ignored as a whole; leave `setup` empty there. While it fails, no check runs and the hand-in is refused.
 - The morning report gives the last run of the checks for a task that was parked because its builders stopped.
 - The night's launch with red checks and `Red checks at launch: allowed` says what that means: each task that stays red waits for you in the morning.
 
