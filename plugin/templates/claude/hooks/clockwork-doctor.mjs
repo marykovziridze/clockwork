@@ -57,8 +57,7 @@ const REGISTRY_NAMES = new Set(['TASKS.md', 'CLIENT.md', 'FACTS.md', 'MEETING-LO
   'APPROVAL-QUEUE.md', 'DOC-MAP.md', 'ROUTING.md', 'CLIENT-REQUESTS.md']);
 const SECTIONS = { 'TASKS.md': ['Open'], 'CLIENT.md': ['Client asks', 'Confirmed Decisions', 'Standing Obligations'],
   'OPEN-ASKS.md': ['Open'], 'APPROVAL-QUEUE.md': ['Queue'], 'DECISIONS.md': ['Decisions'] }; // the sections registry.mjs writes into (§5)
-const MARKERS = [['⬜', 'OPEN'], ['🔎', 'VERIFYING'], ['🔧', 'BUILT'], ['✅', 'VERIFIED'],
-  ['🚀', 'LIVE-UNVERIFIED'], ['⏸', 'PARKED'], ['✖', 'VOID']];
+const MARKERS = [['⬜', 'OPEN'], ['🔎', 'VERIFYING'], ['🔧', 'BUILT'], ['✅', 'VERIFIED'], ['🚀', 'LIVE-UNVERIFIED'], ['⏸', 'PARKED'], ['✖', 'VOID']];
 const CLOSED = new Set(['VERIFIED', 'VOID', 'PARKED', 'LIVE-UNVERIFIED']);
 const DATE = /\b(20\d\d-[01]\d-[0-3]\d)\b/g;
 
@@ -767,8 +766,9 @@ function checkDesign() {
   ran.push(`design rules: ${holes} unfilled values`);
 }
 
-const CHECKS = [checkImport, checkSizes, checkShape, checkIds, checkTracked, checkWorktreeCopies, checkDesign, checkBranches, checkSync, checkCopies, checkAging,
-  checkUncommitted, checkClientAsks, checkDecisions, checkDeadRefs];
+// An AGENTS.md an earlier kit wrote that does not name steps the tools now require (registry.mjs staleNote; the installer says the same).
+function checkOldRules() { const f = load(join(ROOT, 'AGENTS.md')), note = f && ROWS?.staleNote ? ROWS.staleNote('AGENTS.md', f.text) : ''; if (note) warn('OLDRULES', 'AGENTS.md', `${note} AGENTS.md is project-owned, so an upgrade leaves it as it is: change those lines by hand`); }
+const CHECKS = [checkOldRules, checkImport, checkSizes, checkShape, checkIds, checkTracked, checkWorktreeCopies, checkDesign, checkBranches, checkSync, checkCopies, checkAging, checkUncommitted, checkClientAsks, checkDecisions, checkDeadRefs];
 
 // ── warning age (agingDays.warnAge): remember when each WARN was first seen ───
 function stateDir() { const d = join(ROOT, '.claude', '.state'); mkdirSync(d, { recursive: true }); return d; }
