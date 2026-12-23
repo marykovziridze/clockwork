@@ -310,12 +310,15 @@ function run(args) {
 //   { v: 1, head, worktree, clean, dirty: [up to 5 lines of git status], left: [{ s: status line, h: content hash }], env,
 //     at, runs: [{ name, cmd, exit, secs, timedOut, stopped, prog: [{ name, path, odd }], log }] }
 // A hand-in (registry.mjs, proofOf) reads the record of exactly the commit handed in. A run in the main checkout (the
-// night's launch makes one) is also kept as before-<commit>.json, { v: 1, head, at, dirty, runs: [{ name, cmd, exit,
-// timedOut }] }: what a task's red check is told apart by, in words only (beforeOf). A worktree's run is not: it may
-// lack what the main checkout has. Nor is a check the guard refused, or a run that was stopped.
+// night's launch makes one) is also kept in before-<commit>.json, { v: 1, head, kept: [{ at, runs: [{ name, cmd, exit,
+// timedOut }] }] }, the last ten: what a task's red check is told apart by, in words only (beforeOf). Not kept: a
+// worktree's run (it may lack what the main checkout has), one with any file uncommitted but the kit's own records
+// (it says nothing about the commit), a stopped one, and a check the guard refused.
 // commands.setup (npm ci) runs before the checks as one more command (guard, time limit, log, record), once per linked
 // worktree: its mark is <the worktree's git dir>/clockwork-setup, which goes when the worktree does. While it fails no
-// check runs. Never in the main checkout: that one is the user's, with their own server perhaps running from it.
+// check runs. Never in the main checkout: that one is the user's, with their own server perhaps running from it. For
+// the same reason it is skipped, and said, when a folder git does not track in the worktree is a link to one
+// outside it (node_modules linked to the main checkout's): `npm ci` would empty the folder behind the link.
 const CHECKS = ['build', 'lint', 'test']; // never commands.previewDeploy or commands.productionDeploy
 const DEFAULT_CHECK_MINUTES = 15, KEEP_CHECKS_MS = 7 * STALE_MS;
 // Where the checks run, and where the commands and the record are. The checkout is the one the caller stands in when
@@ -410,15 +413,35 @@ const tailOf = (log) => { try { const fd = fs.openSync(log, 'r'), size = fs.fsta
 // A failure that looks like a tool or a login the throwaway home does not have.
 const HOME_HINT = /ENOENT|command not found|not installed|is not recognized|Executable doesn't exist|browserType\.launch|E401|ENEEDAUTH|401 Unauthorized|rustup|GRADLE_USER_HOME|Could not find or load main class/i;
 
+// A folder git does not track in this worktree that is a link out of it, or '' (a linked file, such as .env, is not
+// one: an install does not empty it). A link that leads nowhere, and git not answering, count as one.
+function linkOut(top) {
+  const r = git(['status', '--porcelain', '--ignored', '-z'], top);
+  if (r.status !== 0) return 'something here (git status did not answer)';
+  for (const f of r.stdout.split('\0').filter((l) => /^(?:\?\?|!!) /.test(l)).map((l) => l.slice(3).replace(/\/$/, ''))) {
+    const p = path.join(top, f);
+    try {
+      if (!fs.lstatSync(p).isSymbolicLink()) continue;
+      let to; try { to = fs.realpathSync(p); if (!fs.statSync(to).isDirectory()) continue; } catch { to = path.resolve(path.dirname(p), fs.readlinkSync(p)); }
+      if (to !== top && !to.startsWith(top + path.sep)) return f;
+    } catch { /* gone meanwhile */ }
+  }
+  return '';
+}
+
 async function check(args) {
   if (args.length) throw new Refusal('usage: isolate.mjs check   (no arguments: it runs commands.build, lint and test of .claude/clockwork.json)');
   const at = checkPlaces();
   let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(at.main, '.claude', 'clockwork.json'), 'utf8')) || {}; } catch { /* no commands */ }
   const todo = CHECKS.map((name) => [name, typeof cfg.commands?.[name] === 'string' ? cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
   if (!todo.length) { console.log('OK checks: none set up (commands.build, lint and test in .claude/clockwork.json are empty)'); return 0; }
-  const setup = typeof cfg.commands?.setup === 'string' ? cfg.commands.setup.trim() : '', gitDir = at.top && at.top !== fs.realpathSync(at.trees[0]) ? git(['rev-parse', '--absolute-git-dir'], at.top).stdout.trim() : '';
-  const setupMark = gitDir && path.join(gitDir, 'clockwork-setup'), setupDone = () => { try { return fs.readFileSync(setupMark, 'utf8') === setup; } catch { return false; } };
-  if (setup && gitDir && !setupDone()) todo.unshift(['setup', setup]);
+  const setup = typeof cfg.commands?.setup === 'string' ? cfg.commands.setup.trim() : '', gitDir = at.top && at.trees[0] && at.top !== fs.realpathSync(at.trees[0]) ? git(['rev-parse', '--absolute-git-dir'], at.top).stdout.trim() : '';
+  const inTop = at.top ? path.relative(at.top, at.run).split(path.sep).join('/') : '', setupMark = gitDir && path.join(gitDir, `clockwork-setup${inTop && `-${inTop.replace(/[^\w.-]/g, '_')}`}`), setupDone = () => { try { return fs.readFileSync(setupMark, 'utf8') === setup; } catch { return false; } };
+  if (setup && gitDir && !setupDone()) {
+    const out = linkOut(at.top);
+    if (out) console.log(`NOTE setup skipped: ${out} is a link to a folder outside this worktree, and setup could change what is there. The checks run with what is linked`);
+    else todo.unshift(['setup', setup]);
+  }
   const mins = typeof cfg.checks?.timeoutMinutes === 'number' && cfg.checks.timeoutMinutes > 0 && cfg.checks.timeoutMinutes <= 720 ? cfg.checks.timeoutMinutes : DEFAULT_CHECK_MINUTES;
   const env = checkEnv(cfg), envNames = Object.keys(env.extra);
   const head = at.top ? git(['rev-parse', '--verify', '-q', 'HEAD'], at.top).stdout.trim() || null : null;
@@ -453,7 +476,7 @@ async function check(args) {
     capLog(log);
     runs.push({ name, cmd, exit: stopped && !r.exit ? 1 : r.exit, secs, timedOut: r.timedOut, ...(stopped ? { stopped: true } : {}), ...(refused ? { refused: true } : {}), prog, log });
     if (stopped) break;
-    if (r.exit === 0 && name === 'setup') { try { fs.writeFileSync(setupMark, setup); } catch { /* it runs again next time */ } }
+    if (r.exit === 0 && name === 'setup' && !stopped && !prog.some((x) => x.odd)) { try { fs.writeFileSync(setupMark, setup); } catch { /* it runs again next time */ } }
     if (r.exit === 0) { console.log(`${name} ok · ${secs} s`); continue; }
     exit = Math.max(exit, refused && night ? 3 : 1);
     console.log(refused ? `${name} REFUSED by the guard` : `${name} ${r.timedOut ? 'DID NOT END' : `FAILED (exit ${r.exit})`} · ${secs} s`);
@@ -469,7 +492,14 @@ async function check(args) {
     const tmp = `${file}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, head, worktree: at.top, clean: !dirty.length, dirty: dirty.slice(0, 5), left, env: envNames, ...(stopped ? { stopped } : {}), at: new Date().toISOString(), runs }, null, 1) + '\n');
     fs.renameSync(tmp, file);
-    if (at.top === roots[0] && !stopped) { try { fs.writeFileSync(path.join(dir, `before-${head}.json`), JSON.stringify({ v: 1, head, at: new Date().toISOString(), dirty: dirty.slice(0, 50), runs: runs.filter((x) => !x.refused).map(({ name, cmd, exit: code, timedOut }) => ({ name, cmd, exit: code, timedOut })) }) + '\n'); } catch { /* only words hang on it */ } }
+    const own = ['PM', '.claude', String(cfg.registryDir || '.claude')].map((d) => `${path.posix.join(inTop, d.split(path.sep).join('/'))}/`);
+    const others = dirty.some((l) => l.slice(3).split(' -> ').some((f) => !own.some((d) => f.replace(/^"/, '').startsWith(d))));
+    if (at.top === roots[0] && !stopped && !others) {
+      const was = path.join(dir, `before-${head}.json`); let kept = [];
+      try { kept = JSON.parse(fs.readFileSync(was, 'utf8')).kept.slice(-9); } catch { /* the first */ }
+      kept.push({ at: new Date().toISOString(), runs: runs.filter((x) => !x.refused).map(({ name, cmd, exit: code, timedOut }) => ({ name, cmd, exit: code, timedOut })) });
+      try { fs.writeFileSync(`${was}.tmp-${process.pid}`, JSON.stringify({ v: 1, head, kept }) + '\n'); fs.renameSync(`${was}.tmp-${process.pid}`, was); } catch { /* only words hang on it */ }
+    }
   }
   if (left.length) console.log(`NOTE left behind by the checks: ${left.slice(0, 5).map((x) => x.s).join(', ')}${left.length > 5 ? ` and ${left.length - 5} more` : ''}. They do not count against this commit's run. Commit them (git add <path>, git commit), or undo them (git restore <path>; delete a new file)`);
   const words = runs.map((x) => `${x.name} ${x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'did not end' : `failed (exit ${x.exit})`}`).join(', ');

@@ -1120,31 +1120,35 @@ function prepTask(ctx, key, file, to = '') {
 //   odd: "npm ran from /tmp/x/npm": named by day, and not green overnight.
 //   env: the variables checks.env of clockwork.json set for the run; left: what the checks themselves left
 //   uncommitted (not counted as dirty). Both are named in the row: what set a run apart is never silent.
-//   before: { sha, back, dirty, red: [check names] } or null: which of the checks that are not ok now were not ok
-//   either in the main checkout's own run on the commit the attempt started from, or the nearest one before it (the
+//   before: { sha, back, red: [check names] } or null: which of the checks that are not ok now were not ok
+//   either in the main checkout's own run, before the attempt started, on the commit the attempt started from, or the nearest one before it (the
 //   night's launch makes one). It is TOLD (the refusal, the row, `show`, the morning report, `start`) and decides
 //   nothing: proof.state never reads it. Two rules that let such a red check through were built and dropped: what a
 //   test tool prints cannot prove which tests ran (`unit && e2e` with an old red unit test never starts e2e).
 const CHECK_NAMES = ['build', 'lint', 'test'];
 // What the main checkout's own run (isolate.mjs check, before-<commit>.json) found not ok on the main line's nearest
-// commit at or before `base`, out of the checks configured now as `cmds`: { name: command }. null: no such run, none
+// commit at or before the attempt's base, out of the checks configured now as `cmds`: { name: command }. Only a run
+// that ended before the attempt started counts: a later one can hold the attempt's own work. null: no such run, none
 // of them red, or anything that cannot be read. Only words hang on it, so it never throws.
-function beforeOf(ctx, base, cmds) {
+function beforeOf(ctx, att, cmds) {
   try {
-    const dir = path.join(taskDir(ctx), 'checks'), kept = new Set(fs.readdirSync(dir).filter((f) => f.startsWith('before-')));
-    const line = base && kept.size ? (gitTry(ctx.root, ['rev-list', '--first-parent', '--max-count=200', base]) || '').split('\n') : [];
-    const back = line.findIndex((sha) => kept.has(`before-${sha}.json`)), file = path.join(dir, `before-${line[back]}.json`);
-    if (back < 0 || offloadState(file) !== 'local') return null;
-    const r = JSON.parse(fs.readFileSync(file, 'utf8')), red = r.runs.filter((x) => x.exit !== 0 && cmds[x.name] === x.cmd).map((x) => x.name);
-    // the kit's own records (registry rows, reports, PM/) are uncommitted at every launch: not worth a word
-    return red.length ? { sha: line[back], back, dirty: r.dirty.some((l) => !/^.. "?(?:.*\/)?(?:\.claude|PM)\//.test(l)), red } : null;
-  } catch { return null; }
+    const dir = path.join(taskDir(ctx), 'checks'), kept = new Set(fs.readdirSync(dir).filter((f) => f.startsWith('before-'))), start = Date.parse(att.started);
+    const line = att.base && kept.size ? (gitTry(ctx.root, ['rev-list', '--first-parent', '--max-count=200', att.base]) || '').split('\n') : [];
+    const lastRun = (file) => { try { return offloadState(file) === 'local' ? JSON.parse(fs.readFileSync(file, 'utf8')).kept.filter((k) => Date.parse(k.at) <= start && Array.isArray(k.runs)).at(-1) : null; } catch { return null; } };
+    for (const [back, sha] of line.entries()) {
+      const r = kept.has(`before-${sha}.json`) && lastRun(path.join(dir, `before-${sha}.json`));
+      if (!r) continue;
+      const red = Object.keys(cmds).filter((name) => r.runs.some((x) => x?.name === name && x.cmd === cmds[name] && Number.isInteger(x.exit) && x.exit !== 0));
+      return red.length ? { sha, back, red } : null;
+    }
+  } catch { /* nothing to say */ }
+  return null;
 }
-const beforeWords = (b) => (b ? `${b.red.join(', ')} already failed on ${b.sha.slice(0, 7)}${b.dirty ? ' (with uncommitted changes there)' : ''}, ${b.back ? `${b.back} commit${b.back === 1 ? '' : 's'} before this attempt's start` : 'where this attempt started'}` : '');
+const beforeWords = (b) => (b ? `${b.red.join(', ')} already failed on ${b.sha.slice(0, 7)}, ${b.back ? `${b.back} commit${b.back === 1 ? '' : 's'} before this attempt's start` : 'where this attempt started'}` : '');
 const cmdsOf = (ctx) => Object.fromEntries(CHECK_NAMES.map((name) => [name, typeof ctx.cfg.commands?.[name] === 'string' ? ctx.cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd));
 // What `start` adds, so that a builder does not take an old failure for its own. It reads; it runs nothing.
 function startNote(ctx, att) {
-  const b = beforeOf(ctx, att.base, cmdsOf(ctx));
+  const b = beforeOf(ctx, att, cmdsOf(ctx));
   return b ? ` · note: ${beforeWords(b)}; 🔧 BUILT still needs ${b.red.length === 1 ? 'it' : 'them'} green` : '';
 }
 function proofOf(ctx, head, dir, att) {
@@ -1163,7 +1167,7 @@ function proofOf(ctx, head, dir, att) {
   if (r) Object.assign(proof, { ranAt: r.at || nowIso(), env: names(r.env), left: names((Array.isArray(r.left) ? r.left : []).map((x) => x?.s ?? x)), odd: names([...new Set(odd)]), dirty: r.clean ? [] : ['uncommitted changes', ...(Array.isArray(r.dirty) ? r.dirty : [])].slice(0, 4).map((l) => cellText(String(l))) });
   proof.state = proof.runs.some((x) => x.state === 'not-run') ? 'not-run' : proof.runs.some((x) => x.state !== 'ok') ? 'failed' : proof.dirty.length ? 'dirty' : 'green';
   const red = proof.runs.filter((x) => !['ok', 'not-run'].includes(x.state)).map((x) => x.name); // after the state, which it does not touch
-  if (red.length) proof.before = beforeOf(ctx, att?.base, Object.fromEntries(want.filter(([name]) => red.includes(name))));
+  if (red.length) proof.before = beforeOf(ctx, att, Object.fromEntries(want.filter(([name]) => red.includes(name))));
   return proof;
 }
 // The one wording, for the row, `show`, the morning report and a refusal: "checks: build ok, test ok (tool ran them on abc1234)".
@@ -2513,7 +2517,7 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   …, checks: build ok, test failed (exit 1) (tool ran them on <sha7>)      with it, the project's checks as the tool ran them:
 //                                                                            for the hand-in, else on the commit not handed in;
 //                                                                            also for the last builder of a task parked tonight
-//                                                                            because its builders stopped
+//                                                                            because its builders stopped, when there is a run
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -2529,7 +2533,7 @@ function recordFacts(root, cfg, id, l) {
   if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
   const open = openAttempt(st) || (out.question && st.needsUser.why === 'builders-stopped' ? st.attempts.at(-1) : null);
   let proof = null; try { proof = open && tonight(open) && proofFacts({ root, cfg }, st); } catch { /* git did not answer: no fact */ }
-  if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
+  if (open && tonight(open) && (proof || !open.end)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
   return out;
 }
 const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');

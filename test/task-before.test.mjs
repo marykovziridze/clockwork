@@ -12,9 +12,9 @@ import { walk } from './task-routes-walk.mjs';
 
 after(cleanup);
 // what `isolate.mjs check` keeps of a run in the main checkout
-function ranBefore(p, sha, exits, { dirty = [], cmds = CMDS, text } = {}) {
+function ranBefore(p, sha, exits, { at = new Date().toISOString(), cmds = CMDS, text, more = [] } = {}) {
   const dir = path.join(p.state, 'tasks', 'checks'); fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `before-${sha}.json`), text ?? JSON.stringify({ v: 1, head: sha, at: new Date().toISOString(), dirty, runs: Object.entries(exits).map(([name, exit]) => ({ name, cmd: cmds[name], exit, timedOut: false })) }) + '\n');
+  fs.writeFileSync(path.join(dir, `before-${sha}.json`), text ?? JSON.stringify({ v: 1, head: sha, kept: [{ at, runs: Object.entries(exits).map(([name, exit]) => ({ name, cmd: cmds[name], exit, timedOut: false })) }, ...more] }) + '\n');
 }
 function started({ before = null, exits = null, clean = true, onto = '', opts = {} } = {}) {
   const p = project(['⬜ OPEN'], { config: { commands: CMDS } });
@@ -55,7 +55,7 @@ test('the refusal, show, the row of a hand-in on the user\'s word and the mornin
   assert.ok(reg(p.root, ['night']).out.includes(`attempt 1: no hand-in, checks: build ok, test failed (exit 1) (tool ran them on ${p.s7}) · ${said}`));
   assert.equal(built(p, false, '--reason', 'known').code, 0);
   assert.ok(p.row('T-1').includes(`(tool ran them on ${p.s7}) · handed in on the user's word · ${said} |`), p.row('T-1'));
-  assert.deepEqual(p.open().proof.before, { sha: p.base, back: 0, dirty: false, red: ['test'] });
+  assert.deepEqual(p.open().proof.before, { sha: p.base, back: 0, red: ['test'] });
 });
 
 test('only a check that is red now and was red then is named; green now, green then, another command, or no result says nothing', () => {
@@ -63,7 +63,7 @@ test('only a check that is red now and was red then is named; green now, green t
   assert.ok(says({ before: RED, exits: ALL }));
   const p = started({ before: RED, exits: ALL });
   assert.match(reg(p.root, ['show', 'T-1']).out, / · test already failed on /, 'build is this task\'s own');
-  for (const o of [{ before: RED, exits: OK }, { before: OK, exits: RED }, { before: { build: 1, test: 0 }, exits: RED }, { exits: RED }, { before: RED }, { before: RED, exits: RED, opts: { cmds: { ...CMDS, test: 'node other.mjs' } } }, { before: RED, exits: RED, opts: { text: '{ broken' } }, { before: RED, exits: RED, opts: { text: '{"v":1,"head":"x","runs":[null]}' } }]) assert.equal(says(o), '', JSON.stringify(o));
+  for (const o of [{ before: RED, exits: OK }, { before: OK, exits: RED }, { before: { build: 1, test: 0 }, exits: RED }, { exits: RED }, { before: RED }, { before: RED, exits: RED, opts: { cmds: { ...CMDS, test: 'node other.mjs' } } }, { before: RED, exits: RED, opts: { text: '{ broken' } }, { before: RED, exits: RED, opts: { text: '{"v":1,"head":"x","kept":[{"at":"2026-01-01T00:00:00Z","runs":[null,{"exit":1}]}]}' } }]) assert.equal(says(o), '', JSON.stringify(o));
 });
 
 test('the nearest commit of the main line at or before the attempt\'s start is read, and the distance is said; a later commit and a merged side branch are not', () => {
@@ -78,12 +78,10 @@ test('the nearest commit of the main line at or before the attempt\'s start is r
   assert.ok(reg(p.root, ['show', 'T-1']).out.includes(` · test already failed on ${p.base.slice(0, 7)}, 2 commits before this attempt's start`));
 });
 
-test('start: says it when a check was red, nothing when all were green or no run is on record; other files uncommitted then are said, the kit\'s own records are not', () => {
+test('start: says it when a check was red, nothing when all were green or no run is on record', () => {
   const start = (before, opts) => { const p = project(['⬜ OPEN'], { config: { commands: CMDS } }); if (before) ranBefore(p, p.base, before, opts); const r = reg(p.wt('w1'), ['start', 'T-1']); assert.equal(r.code, 0, r.out); return r.result; };
   for (const b of [null, OK]) assert.match(start(b), /^T-1 attempt 1 started \([^·]*\)$/);
   assert.match(start(ALL), / · note: build, test already failed on [0-9a-f]{7}, where this attempt started; 🔧 BUILT still needs them green$/);
-  assert.doesNotMatch(start(RED, { dirty: [' M .claude/TASKS.md', '?? PM/overnight/x.md', ' M site/PM/y.md'] }), /uncommitted/);
-  assert.match(start(RED, { dirty: [' M .claude/TASKS.md', ' M src/app.js'] }), /test already failed on [0-9a-f]{7} \(with uncommitted changes there\), where this attempt started/);
 });
 
 test('the morning report: a task parked because its builders stopped says what the last run of the checks was', () => {
@@ -102,4 +100,13 @@ test('commands.setup that failed is named in the refusal and the row: the checks
   const no = built(p, true);
   assert.equal(no.tag, '1 checks-not-run');
   assert.ok(no.j.error.message.startsWith(`T-1: checks: setup failed (exit 1), build not run, test not run (tool ran them on ${p.s7})`), no.j.error.message);
+});
+
+test('a run that ended after the attempt started says nothing about what was before: only the last one from before it counts', () => {
+  const later = (exits) => ({ at: new Date(Date.now() + 60_000).toISOString(), runs: Object.entries(exits).map(([name, exit]) => ({ name, cmd: CMDS[name], exit })) });
+  const show = (before, opts) => { const p = started({ before, exits: RED, opts }); return reg(p.root, ['show', 'T-1']).out; };
+  assert.doesNotMatch(show(RED, { at: later(RED).at }), /already failed/, 'the user broke the main checkout meanwhile');
+  assert.doesNotMatch(show(OK, { more: [later(RED)] }), /already failed/, 'green before: the attempt broke it');
+  assert.match(show(RED, { more: [later(OK)] }), /test already failed on /);
+  assert.doesNotMatch(show(RED, { at: '2026-01-01T00:00:00Z', more: [{ ...later(OK), at: '2026-01-02T00:00:00Z' }] }), /already failed/, 'the last one before the start decides');
 });

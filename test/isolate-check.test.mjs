@@ -206,6 +206,7 @@ test('stopped while the second command runs (SIGTERM): that command and what it 
   assert.match(r.out.trimEnd().split('\n').at(-1), /^ERR checks: stopped by SIGTERM during test: build ok, lint ok, test stopped \(tool ran them on [0-9a-f]{7}\)\. What it had started was stopped with it/);
   assert.ok(await until(() => !alive(pid)), 'the program the stopped command had started is gone');
   assert.ok(!fs.existsSync(home), 'its temp home is gone');
+  assert.deepEqual(fs.readdirSync(pr.dir).filter((f) => f.startsWith('before-')), [], 'a stopped run is not kept as "what was red before"');
   assert.deepEqual([rec.stopped, rec.runs.map((x) => [x.name, x.exit === 0, !!x.stopped])], ['SIGTERM', [['build', true, false], ['lint', true, false], ['test', false, true]]]);
   assert.deepEqual(fs.readdirSync(pr.dir).filter((f) => f.startsWith('.running-')), []);
 });
@@ -351,13 +352,40 @@ test('a setup that fails: no check runs on top of it, the last line and the reco
   assert.match(reg(pr, a, ['status', 'T-1', '🔧 BUILT']).last, /^ERR T-1: checks: setup failed \(exit 3\), test not run /);
 });
 
-test('what was red before: only a run in the main checkout is kept for it, without a command the guard refused, and a stopped one keeps nothing', () => {
+test('what was red before: kept for a run in the main checkout only, with nothing uncommitted but the kit\'s own records, and without a command the guard refused', () => {
   const pr = project({ build: 'git push --force origin main', lint: 'node scripts/ok.mjs', test: 'node scripts/fail.mjs' }), f = path.join(pr.dir, `before-${pr.head()}.json`);
-  const a = linked(pr, 'a'); check(pr, { cwd: a }); assert.ok(!fs.existsSync(f), 'a worktree may lack what the main checkout has');
-  fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'x'); check(pr);
-  const r = JSON.parse(fs.readFileSync(f, 'utf8'));
-  assert.deepEqual([r.v, r.head, r.dirty, r.runs.map((x) => [x.name, x.exit])], [1, pr.head(), ['?? mine.txt'], [['lint', 0], ['test', 7]]]);
-  const before = fs.readFileSync(f, 'utf8'); check(pr, { cwd: a }); assert.equal(fs.readFileSync(f, 'utf8'), before);
+  const a = linked(pr, 'a'), kept = () => JSON.parse(fs.readFileSync(f, 'utf8')).kept;
+  check(pr, { cwd: a }); assert.ok(!fs.existsSync(f), 'a worktree may lack what the main checkout has');
+  fs.mkdirSync(path.join(pr.p, 'src', 'PM'), { recursive: true }); fs.writeFileSync(path.join(pr.p, 'src', 'PM', 'x.js'), 'x');
+  check(pr); assert.ok(!fs.existsSync(f), 'uncommitted work says nothing about the commit, whatever its folder is called');
+  fs.rmSync(path.join(pr.p, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(pr.p, 'PM'), { recursive: true }); fs.writeFileSync(path.join(pr.p, 'PM', 'note.md'), 'x'); fs.appendFileSync(path.join(pr.p, '.claude', 'TASKS.md'), '\n');
+  check(pr); assert.deepEqual(kept().map((k) => k.runs.map((x) => [x.name, x.exit])), [[['lint', 0], ['test', 7]]]);
+  check(pr); assert.equal(kept().length, 2);
+  fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'x'); check(pr); check(pr, { cwd: a }); assert.equal(kept().length, 2, 'a later run with work in it replaces nothing');
+});
+
+test('by day in the main checkout: green, start, break it, check, commit, check: nothing claims that it had already failed', () => {
+  const pr = project({ test: 'node scripts/gate.mjs' }), gate = path.join(pr.p, 'scripts', 'gate.mjs');
+  fs.writeFileSync(gate, 'process.exit(0);\n'); pr.git('add', '--', 'scripts/gate.mjs'); pr.git('commit', '-q', '-m', 'gate'); reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
+  assert.equal(check(pr).code, 0); assert.equal(reg(pr, pr.p, ['start', 'T-1']).code, 0);
+  fs.writeFileSync(gate, 'process.exit(1);\n'); check(pr); pr.git('add', '--', 'scripts/gate.mjs'); pr.git('commit', '-q', '-m', 'broke it'); check(pr);
+  const r = reg(pr, pr.p, ['status', 'T-1', '🔧 BUILT']);
+  assert.equal(r.code, 1); assert.match(r.last, /test failed \(exit 1\)/); assert.doesNotMatch(r.out, /already failed/);
+});
+
+test('setup is skipped, and said, while a folder of the worktree is only a link to one outside it: what is behind the link is the user\'s', { skip: process.platform === 'win32' }, () => {
+  const pr = project({ setup: 'node scripts/empty.mjs', test: 'node scripts/ok.mjs' }), mods = path.join(pr.p, 'pkg', 'node_modules');
+  fs.writeFileSync(path.join(pr.p, 'scripts', 'empty.mjs'), "import fs from 'node:fs'; for (const f of fs.readdirSync('pkg/node_modules')) fs.rmSync('pkg/node_modules/' + f);\n");
+  fs.mkdirSync(mods, { recursive: true }); fs.writeFileSync(path.join(mods, 'dep.js'), 'x'); fs.writeFileSync(path.join(pr.p, 'pkg', 'a.js'), 'x'); fs.appendFileSync(path.join(pr.p, '.gitignore'), '\nnode_modules\n');
+  pr.git('add', '--', 'scripts/empty.mjs', 'pkg/a.js', '.gitignore'); pr.git('commit', '-q', '-m', 'pkg');
+  const a = linked(pr, 'a'), link = path.join(a, 'pkg', 'node_modules'); fs.symlinkSync(mods, link);
+  const r = check(pr, { cwd: a });
+  assert.equal(r.code, 0, r.out); assert.match(r.out, /^NOTE setup skipped: pkg\/node_modules is a link to a folder outside this worktree/m); assert.doesNotMatch(r.out, /^setup /m);
+  assert.deepEqual(fs.readdirSync(mods), ['dep.js']);
+  fs.unlinkSync(link); fs.mkdirSync(link); fs.writeFileSync(path.join(link, 'own.js'), 'x');
+  fs.writeFileSync(path.join(pr.p, '.env.local'), 'A=1\n'); fs.symlinkSync(path.join(pr.p, '.env.local'), path.join(a, '.env.local')); // a linked file is no reason to skip
+  assert.match(check(pr, { cwd: a }).out, /^setup ok/m, 'its own folder: setup runs'); assert.deepEqual([fs.readdirSync(link), fs.readdirSync(mods)], [[], ['dep.js']]);
 });
 
 test('one command with two suites: the first was red before, the task breaks the second, which never starts; refused overnight, by the real tools', () => {
