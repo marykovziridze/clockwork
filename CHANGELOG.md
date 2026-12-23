@@ -3,7 +3,7 @@
 ## Unreleased
 
 **Added (an upgrade names what an old AGENTS.md misses)**
-- `AGENTS.md` belongs to the project, so an upgrade never rewrites it. One written by an older Clockwork kept old steps, and a session that followed it was refused at hand-in. The installer now prints a `FIX` line, and the doctor a warning (`OLDRULES`), with the missing steps (`registry.mjs start`, `isolate.mjs check`, `verdict`), the line each belongs on and what to write. Nothing is edited. A file that does not hold Clockwork's own steps is not judged.
+- `AGENTS.md` belongs to the project, so an upgrade never rewrites it. One written by an older Clockwork kept old steps, and a session that followed it could be refused at hand-in. The installer now prints a `FIX` line, and the doctor a warning (`OLDRULES`), with the missing steps (`registry.mjs start`, `isolate.mjs check`, `verdict`), and the full text of each line as it should read. Nothing is edited. Only Clockwork's own older lines are recognised: a file in other words, renumbered or translated gets no warning.
 
 **Changed (what the README claims)**
 - README, `docs/status.md` and `docs/benchmarks.md` give the first run of the outcome tasks on a real model (2026-12-22, six tasks, one run each): Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json`.

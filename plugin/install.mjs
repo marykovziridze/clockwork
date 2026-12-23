@@ -715,8 +715,8 @@ function main() {
     fixes.push(`.claude/skills/verify/ holds a skill named verify${kitLike ? ' that looks like an older Clockwork copy' : ''}: Claude Code tells Claude to run a project skill named verify right before each commit (https://code.claude.com/docs/en/skills). The kit's skill is now verify-task. ${kitLike ? 'Delete that folder' : 'Rename it or set disable-model-invocation: true'} if that is not what you want. Not edited.`);
   }
   // Checks that print a fix but edit nothing.
-  const old = exists(P('AGENTS.md')) && staleNote('AGENTS.md', fs.readFileSync(P('AGENTS.md'), 'utf8'));
-  if (old) fixes.push(`${old} AGENTS.md is project-owned: change those lines by hand (this kit's text: ${path.join(TPL, 'AGENTS.md')}). Not edited.`);
+  let old = ''; try { old = staleNote('AGENTS.md', fs.readFileSync(P('AGENTS.md'), 'utf8')); } catch { /* no file, or a link that leads nowhere */ }
+  if (old) fixes.push(`${old} AGENTS.md is project-owned: change those lines by hand (the kit's whole text: ${srcOf('AGENTS.md')}). Not edited.`);
   if (exists(P('CLAUDE.md'))) {
     const first = fs.readFileSync(P('CLAUDE.md'), 'utf8').split(/\r?\n/)[0].trim();
     if (/`\/verify`/.test(fs.readFileSync(P('CLAUDE.md'), 'utf8'))) fixes.push('CLAUDE.md lists `/verify`: the kit skill is now `/verify-task` (Claude Code runs a project skill named verify before every commit). CLAUDE.md is project-owned: change that word by hand. Not edited.');
