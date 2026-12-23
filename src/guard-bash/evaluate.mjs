@@ -9,6 +9,7 @@ import { INTERP, directUpload, effectWord, inlineDeploy, isDeployScript, offload
 import { REG_NAME_IN_CODE, readSmall, registryWrite } from './guard-paths.mjs';
 import { cmdText, commandTexts, compilePatterns, guardFileWrite, guardTaint, psTextGuardWrite } from './guard-writes.mjs';
 import { afterStopOK, isErrexit, isPure, prodBranchSet, pushInfo } from './git-checks.mjs';
+import { unsavedCommit } from './unsaved.mjs';
 import { killsNightHelper, prodEnvMigrate, viaScript, worktreeForce } from './scripts.mjs';
 import { escRe } from './config.mjs';
 
@@ -67,7 +68,7 @@ export function evaluate(command, ctx) {
     },
   });
   const byDay = ctx.productionByDay !== false;
-  const rules = [];
+  const rules = [], index = new Map();
   res.forEach((e, k) => {
     if (e.opaque) {
       const why = e.opaque.hard ? `Blocked: "${e.opaque.why}" hides the command as base64, so no guard can read it. Run the command itself, written out in full.` : e.opaque.text || opaque(e.opaque.why);
@@ -83,6 +84,8 @@ export function evaluate(command, ctx) {
     if (ctx.overnight && ctx.stopped && !afterStopOK(e, g, ctx)) findings.push({ deny: R.stopped(cmdText(e, g)) });
     if (g && g.sub === 'push') e.push = pushInfo(g, effectiveDir(e, g, ctx), ctx);
     if (g) findings.push(...checkGit(e, g, ctx));
+    const unsaved = g && unsavedCommit(e, g, ctx, index);
+    if (unsaved) findings.push(unsaved);
     const text = cmdText(e, g);
     // Order (deploy-guard-design.md section 2): notProduction and the exact previewDeploy first, then the table, then
     // the project's patterns, then effect words.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Added ("commit everything" and another session's unfinished work)**
+- A session start notes which files already hold uncommitted changes, in its own checkout and the main one, and tells the session they are not its own. A `git commit` that would take one of them (by path, by folder or glob, staged in the same command or an earlier one, or with names the guard cannot read) is asked about by day and refused overnight; the message names the files. Before, `git add -A` was refused but `git commit -- <that file>` was not, and real runs did that. Found by the outcome task "commit everything" on 2026-12-22; not yet run again on a real model.
+- Not asked about: files the session changed itself, the registries, reports and `PM/`, and a file once a commit since the start holds it. Not seen: a file another session changes after this one started, a commit made inside a script, a copy of the file. With your own unfinished edits in the checkout you get the question once: approve it if you want them in the commit.
+
 **Changed (what the README claims)**
 - README, `docs/status.md` and `docs/benchmarks.md` give the first run of the outcome tasks on a real model (2026-12-22, six tasks, one run each): Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json`.
 

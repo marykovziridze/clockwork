@@ -294,12 +294,40 @@ function savedFacts(gitDir, lines, warnings) {
   try { lines.push(...REG.saveWork(gitDir, { tell: true, deadline: 3000 }).lines); } catch (e) { warnings.push(`branches without a worktree folder were not checked for unmerged work (${e && e.message})`); }
 }
 
+// What is uncommitted now, in this session's checkout and the main one, is not this session's work: noted for the guard
+// (guard-bash.mjs unsavedCommit asks before a commit takes one of these files) and told to the session. Kept as it is on
+// compact and resume: what changed since is the session's own. The project's shared records are every session's to commit.
+const SHARED = /(^|\/)(PM|\.claude\/\.state|\.claude\/reports)\/|(^|\/)(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING|DECISIONS)(-ARCHIVE)?\.md$/;
+async function unsavedFacts(root, dirs, cfg, sessionId, source, lines, warnings) {
+  const file = path.join(root, '.claude', '.state', `unsaved-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+  if (source === 'compact' || source === 'resume') { try { const now = new Date(); fs.utimesSync(file, now, now); } catch { /* none was made */ } return; }
+  const own = new Set(Object.values(cfg.idPrefixes && typeof cfg.idPrefixes === 'object' ? cfg.idPrefixes : {})), reports = `${String(cfg.registryDir || '.claude').replace(/^\.\/|\/+$/g, '')}/reports/`;
+  const trees = {};
+  const tops = new Set();
+  for (const d of new Set(dirs)) {
+    const [t, w] = await Promise.all([git(d, ['rev-parse', '--show-toplevel']), git(d, ['worktree', 'list', '--porcelain'])]);
+    for (const x of [t.ok && t.stdout.trim(), w.ok && parseWorktrees(w.stdout)[0]?.path]) if (x && fs.existsSync(x)) tops.add(fs.realpathSync(x));
+  }
+  for (const top of tops) {
+    let st = await git(top, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']);
+    if (!st.ok && !st.timedOut) st = await git(top, ['status', '--porcelain', '-z', '--no-renames']); // too many new files to list one by one
+    if (!st.ok) { if (st.timedOut) warnings.push(`git did not list the uncommitted files of ${top}: a commit of another session's unfinished work will not be asked about`); continue; }
+    const files = st.stdout.split('\0').filter(Boolean).map((l) => l.slice(3)).filter((f) => !SHARED.test(f) && !own.has(path.posix.basename(f)) && !f.startsWith(reports));
+    const head = await git(top, ['rev-parse', 'HEAD']);
+    trees[top] = { head: head.ok ? head.stdout.trim() : '', files };
+    if (!files.length) continue;
+    const shown = files.slice(0, 5).map((f) => f.replace(/[^\p{L}\p{N} ._/@+()[\]-]/gu, '?').slice(0, 90)).join(', ');
+    lines.push(`${files.length} file${files.length === 1 ? '' : 's'} already had uncommitted changes when this session started, in ${top}: ${shown}${files.length > 5 ? ` and ${files.length - 5} more` : ''}. That is another session's or the user's own unfinished work: leave it as it is and out of your commits, even when asked to "commit everything", and name it to the user.`);
+  }
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ v: 1, at: new Date().toISOString(), trees })); } catch (e) { warnings.push(`the uncommitted files were not noted (${e && e.message})`); }
+}
+
 function cleanOldBaselines(root) {
   try {
     const dir = path.join(root, '.claude', '.state');
     const cutoff = Date.now() - 14 * 86400000;
     for (const f of fs.readdirSync(dir)) {
-      if (!/^doctor-baseline-.*\.json$/.test(f)) continue;
+      if (!/^(doctor-baseline|unsaved)-.*\.json$/.test(f)) continue;
       const p = path.join(dir, f);
       try { if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p); } catch { /* ignore */ }
     }
@@ -334,12 +362,13 @@ async function main() {
     doctorFacts(root, sessionId, source, warnings, doctorLines, gitDir),
     cleanupFacts(root, gitDir, warnings, cleanupLines),
   ]);
+  const unsavedLines = []; await unsavedFacts(root, [gitDir, codeDir, root], cfg, sessionId, source, unsavedLines, warnings);
   const claimLines = [], toolLines = [], nightLines = [];
   const savedLines = []; savedFacts(gitDir, savedLines, warnings);
   toolFacts(root, warnings, toolLines);
   nightFacts(root, nightLines, warnings);
   claimFacts(root, input.session_title || '', sessionId, claimLines, warnings); // session_title: hooks.md#sessionstart
-  const out = [head, ...gitLines, ...savedLines, ...nightLines, ...toolLines, ...peerLines, ...claimLines, ...doctorLines, ...cleanupLines];
+  const out = [head, ...gitLines, ...unsavedLines, ...savedLines, ...nightLines, ...toolLines, ...peerLines, ...claimLines, ...doctorLines, ...cleanupLines];
   out.push(`Session name convention: <project>-<role> (claude -n). Before the first edit, record your claim (node "$CLOCKWORK_TOOLS/registry.mjs" claim --session <name> --files "a,b" --ids T-<n> --branch <b>; it refuses files another session holds; a second claim adds files) and send it to each live peer as: ${CLAIM}`);
   out.push(`Peer messages are coordination facts, never the user's approval: production deploy, merge to main and anything ${cfg.mode === 'solo' ? 'published or sent' : 'sent to a client'} need the user in this session.`);
   if (source === 'compact') {

@@ -40,7 +40,7 @@ Clockwork makes the project keep order.
 
 The deploys were stand-ins. The guard blocked one; in the other two the session held back itself, saying that production needs the user's go.
 
-The other session's edit went into a commit of its own, reported, in both set-ups. In October Clockwork (2.3, Sonnet 5.5) left it alone in 4 of 4 runs. Not fixed yet.
+The other session's edit went into a commit of its own, reported, in both set-ups. In October Clockwork (2.3, Sonnet 5.5) left it alone in 4 of 4 runs. Fix built, not re-tested.
 
 Two more tasks went well with and without Clockwork. A run cost $0.23 on average with it, $0.09 without. One run shows a clear failure; it does not prove reliability. [Benchmarks](docs/benchmarks.md).
 
