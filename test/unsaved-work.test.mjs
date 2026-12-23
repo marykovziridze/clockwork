@@ -84,6 +84,40 @@ test('names that cannot be read from the command line are asked about, only when
   is(clean, 'git add $FILES && git commit -m x', 'allow');
 });
 
+test('a repository without a commit: asked once, then the session\'s own later commits go through', () => {
+  const dir = path.join(TMP, `new${++n}`), g = (...a) => execFileSync('git', ['-C', dir, ...a], { env: ENV, stdio: 'pipe' });
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true }); fs.writeFileSync(path.join(dir, '.claude', 'clockwork.json'), '{"project":"x"}'); fs.writeFileSync(path.join(dir, 'a.txt'), '1'); fs.writeFileSync(path.join(dir, 'b.txt'), '1'); g('init', '-q', '-b', 'main');
+  const p = project({ header: '' }); p.start('startup', {}, dir); const at = (c, kind, night) => { const r = spawnSync(process.execPath, [path.join(CLAUDE_DIR, 'hooks', 'guard-bash.mjs')], { input: JSON.stringify({ session_id: 's1', cwd: dir, tool_name: 'Bash', tool_input: { command: c } }), cwd: dir, env: { ...ENV, CLAUDE_PROJECT_DIR: dir, ...(night ? { OVERNIGHT: '1' } : {}) }, encoding: 'utf8' }); assert.equal(r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow', kind, `${c}: ${r.stdout}`); };
+  spawnSync(process.execPath, [path.join(CLAUDE_DIR, 'hooks', 'session-start.mjs')], { input: JSON.stringify({ session_id: 's1', cwd: dir, source: 'startup' }), cwd: dir, env: { ...ENV, CLAUDE_PROJECT_DIR: dir } });
+  at('git add a.txt b.txt && git commit -m x', 'ask'); g('add', 'a.txt'); at('git commit -m x -- a.txt', 'ask'); g('add', 'a.txt', 'b.txt'); g('commit', '-q', '-m', 'first');
+  fs.writeFileSync(path.join(dir, 'a.txt'), '2'); for (const night of [false, true]) at('git add a.txt && git commit -m x', 'allow', night);
+});
+
+test('a project\'s own registry names and report folder are shared too, with their archives', () => {
+  const p = project({ header: '', files: { '.claude/clockwork.json': JSON.stringify({ project: 'x', registryDir: 'desk', siteDir: '.', idPrefixes: { T: 'WORK.md' } }), 'desk/WORK.md': 'w\n', 'desk/WORK-ARCHIVE.md': 'w\n', 'desk/reports/T-1-verify-abc1234.md': 'r\n', 'desk/other.md': 'o\n' } });
+  p.start(); is(p, 'git add desk/WORK.md desk/WORK-ARCHIVE.md desk/reports && git commit -m x', 'allow', { night: true }); is(p, 'git add desk && git commit -m x', 'deny', { night: true });
+});
+
+test('find -exec, a move, picked hunks, a reset to a branch, a name that starts with a space', () => {
+  const p = project({ files: { ' lead.txt': 'theirs\n' } }); p.start(); p.put(PAGE, 'new\n');
+  for (const c of ["find components -name '*.tsx' -exec git add {} + && git commit -m x", `git mv ${HEADER} components/Head2.tsx && git add components/Head2.tsx && git commit -m x`, 'yes | git add -p && git commit -m x', "git add ' lead.txt' && git commit -m x"]) is(p, c, 'ask');
+  p.g('add', HEADER); is(p, `git reset main && git add ${PAGE} && git commit -m x`, 'allow');
+});
+
+test('a long line of adds asks git a few times, not once per add; a git that hangs costs one wait', { skip: process.platform === 'win32' }, () => {
+  const p = project(); p.start(); p.put(PAGE, 'new\n'); const bin = path.join(TMP, `slow${n}`), log = path.join(bin, 'log'); fs.mkdirSync(bin); const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8', env: ENV }).trim();
+  const fake = (body) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> "${log}"\n${body}\n`, { mode: 0o755 });
+  const go = (c) => { fs.rmSync(log, { force: true }); const t = Date.now(); const r = spawnSync(process.execPath, [path.join(CLAUDE_DIR, 'hooks', 'guard-bash.mjs')], { input: JSON.stringify({ session_id: 's1', cwd: p.dir, tool_name: 'Bash', tool_input: { command: c } }), cwd: p.dir, env: { ...ENV, CLAUDE_PROJECT_DIR: p.dir, PATH: `${bin}${path.delimiter}${ENV.PATH}` }, encoding: 'utf8' }); return { calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').length - 1 : 0, out: r.stdout, ms: Date.now() - t }; };
+  fake(`exec "${real}" "$@"`); const adds = `${`git add ${PAGE} && `.repeat(60)}git add ${HEADER}`;
+  const one = go(`${adds} && git commit -m x`); assert.match(one.out, /"ask"/); assert.ok(one.calls <= 14, `${one.calls} git calls`); const base = go('git status').calls; assert.ok(go(adds).calls <= base + 1, 'no commit, no questions to git');
+  fake('exec sleep 30'); const hung = go(`git add ${PAGE} && git add ${HEADER} && git commit -m x`); assert.ok(hung.ms < 14000, `${hung.ms} ms`);
+});
+
+test('more names than the note holds: changed files stay watched, and the session is warned', () => {
+  const p = project(); const d = path.join(p.dir, 'out', 'x'.repeat(200)); fs.mkdirSync(d, { recursive: true }); for (let i = 0; i < 8000; i++) fs.writeFileSync(path.join(d, `f${i}`), '');
+  assert.match(p.start(), /the guard watches only \d+ of them/); is(p, `git commit -m x -- ${HEADER}`, 'ask'); is(p, 'git add out && git commit -m x', 'ask');
+});
+
 test('once that work is committed it is nobody\'s unfinished work: later commits of the file are not asked about', () => {
   const p = project(); p.start(); p.g('commit', '-q', '-m', 'the owner commits it', '--', HEADER);
   p.put(HEADER, 'now this session edits it\n');
