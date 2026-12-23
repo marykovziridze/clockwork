@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { syncedRoots, syncedRootOf as syncedRootOfShared, skillKitPath } from './onboard/platform.mjs';
+import { staleNote } from './templates/claude/tools/registry.mjs';
 
 const STACKS = ['nextjs', 'wordpress', 'python', 'other'];
 const MODES = ['client', 'solo'];
@@ -597,9 +598,7 @@ function main() {
   // solo-only files are added, and SOLO_SKIP files are left out.
   const SOLO = path.join(TPL, 'solo');
   const soloFiles = fs.existsSync(SOLO) ? walk(SOLO) : [];
-  const relList = mode === 'solo'
-    ? [...new Set([...walk(TPL).filter((r) => !r.startsWith('solo/') && !SOLO_SKIP.has(r)), ...soloFiles])].sort()
-    : walk(TPL).filter((r) => !r.startsWith('solo/'));
+  const relList = mode === 'solo' ? [...new Set([...walk(TPL).filter((r) => !r.startsWith('solo/') && !SOLO_SKIP.has(r)), ...soloFiles])].sort() : walk(TPL).filter((r) => !r.startsWith('solo/'));
   const srcOf = (rel) => (mode === 'solo' && soloFiles.includes(rel) ? path.join(SOLO, rel) : path.join(TPL, rel));
   // --agent-model / clockwork.json agentModel: every kit agent's `model:` line is set to that alias at install, so the
   // manifest records the pinned bytes and an upgrade keeps the pin.
@@ -716,6 +715,8 @@ function main() {
     fixes.push(`.claude/skills/verify/ holds a skill named verify${kitLike ? ' that looks like an older Clockwork copy' : ''}: Claude Code tells Claude to run a project skill named verify right before each commit (https://code.claude.com/docs/en/skills). The kit's skill is now verify-task. ${kitLike ? 'Delete that folder' : 'Rename it or set disable-model-invocation: true'} if that is not what you want. Not edited.`);
   }
   // Checks that print a fix but edit nothing.
+  const old = exists(P('AGENTS.md')) && staleNote('AGENTS.md', fs.readFileSync(P('AGENTS.md'), 'utf8'));
+  if (old) fixes.push(`${old} AGENTS.md is project-owned: change those lines by hand (this kit's text: ${path.join(TPL, 'AGENTS.md')}). Not edited.`);
   if (exists(P('CLAUDE.md'))) {
     const first = fs.readFileSync(P('CLAUDE.md'), 'utf8').split(/\r?\n/)[0].trim();
     if (/`\/verify`/.test(fs.readFileSync(P('CLAUDE.md'), 'utf8'))) fixes.push('CLAUDE.md lists `/verify`: the kit skill is now `/verify-task` (Claude Code runs a project skill named verify before every commit). CLAUDE.md is project-owned: change that word by hand. Not edited.');
@@ -749,8 +750,7 @@ function main() {
   // .claude/ on purpose (decision D13): .worktreeinclude (merged below) then copies the kit into every worktree
   // Claude Code makes, and the tools always write the main copy. Tracked files are not subject to ignore rules.
   // Registries are left out: the main copy is the only one (CONTRACT §3), so an ignored registry is fine as it is.
-  const kitPaths = () => [...new Set([...plan.filter((x) => ['create', 'replace', 'merge', 'keep', 'conflict'].includes(x.action) && !x.registry).map((x) => x.dest), MANIFEST])]
-    .filter((d) => d !== '.gitignore' && !d.startsWith('templates/'));
+  const kitPaths = () => [...new Set([...plan.filter((x) => ['create', 'replace', 'merge', 'keep', 'conflict'].includes(x.action) && !x.registry).map((x) => x.dest), MANIFEST])].filter((d) => d !== '.gitignore' && !d.startsWith('templates/'));
   const ignoredKit = (paths = kitPaths()) => {
     const r = spawnSync('git', ['-C', dir, 'check-ignore', '-v', '--stdin'], { input: paths.join('\n') + '\n', encoding: 'utf8', timeout: 5000 });
     if (r.error || (r.status !== 0 && r.status !== 1)) return null; // not a repository, or git failed: nothing to say

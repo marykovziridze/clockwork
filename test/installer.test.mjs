@@ -375,9 +375,9 @@ test('--global-skill copies the onboarding skill into ~/.claude/skills with the 
   const REAL = path.dirname(INSTALL);
   const k = path.join(TMP, `global kit ${++n}`);
   fs.mkdirSync(k, { recursive: true });
-  fs.copyFileSync(INSTALL, path.join(k, 'install.mjs'));
-  fs.copyFileSync(path.join(REAL, 'VERSION'), path.join(k, 'VERSION'));
+  fs.copyFileSync(INSTALL, path.join(k, 'install.mjs')); fs.copyFileSync(path.join(REAL, 'VERSION'), path.join(k, 'VERSION'));
   fs.cpSync(path.join(REAL, 'onboard'), path.join(k, 'onboard'), { recursive: true });
+  const tool = path.join('templates', 'claude', 'tools', 'registry.mjs'); fs.mkdirSync(path.dirname(path.join(k, tool)), { recursive: true }); fs.copyFileSync(path.join(REAL, tool), path.join(k, tool)); // install.mjs imports it
   const home = path.join(TMP, `home ${n}`); fs.mkdirSync(home);
   const env = { ...process.env, HOME: home }; delete env.CLOCKWORK_KIT;
   const run = (...a) => { const r = spawnSync(process.execPath, [path.join(k, 'install.mjs'), ...a], { env, encoding: 'utf8' }); return { code: r.status, out: r.stdout + r.stderr }; };

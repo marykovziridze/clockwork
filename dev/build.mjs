@@ -35,11 +35,11 @@ const TARGETS = {
   },
   registry: {
     out: 'plugin/templates/claude/tools/registry.mjs',
-    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'moves', 'status', 'attempts', 'written', 'start', 'verdict', 'dedupe', 'rotate', 'views', 'claims', 'night', 'saved', 'cli'],
+    order: ['defs', 'helpers', 'config', 'parse', 'storage', 'shared', 'mint', 'compact', 'moves', 'status', 'attempts', 'written', 'start', 'verdict', 'dedupe', 'rotate', 'views', 'claims', 'night', 'saved', 'rules', 'cli'],
     // What registry.mjs exports (the hooks, the doctor, onboarding and the tests import these).
-    public: ['COUNTER_RE', 'ROW_RE', 'VERDICT_LINE_RE', 'VERDICT_PATH_RE', 'cellsOf', 'claimDir', 'claimPath', 'claimsHolding', 'classify',
+    public: ['COUNTER_RE', 'ROW_RE', 'RULE_STEPS', 'VERDICT_LINE_RE', 'VERDICT_PATH_RE', 'cellsOf', 'claimDir', 'claimPath', 'claimsHolding', 'classify',
       'countsAsRow', 'isPointer', 'isVoidDuplicate', 'liveClaims', 'loadConfig', 'nightJournal', 'nightMark', 'nightReport', 'offloadNote', 'offloadState', 'offloadedWords', 'overlaps', 'parse', 'reportWritten',
-      'resolveRoot', 'rowIdOf', 'rowIdsOf', 'saveWork', 'statusOf', 'verdictFound', 'worktreeRoots'],
+      'resolveRoot', 'rowIdOf', 'rowIdsOf', 'saveWork', 'staleNote', 'staleSteps', 'statusOf', 'verdictFound', 'worktreeRoots'],
     top: ["import fs from 'node:fs';", "import path from 'node:path';", "import os from 'node:os';", "import crypto from 'node:crypto';",
       "import { execFileSync, spawnSync } from 'node:child_process';", "import { fileURLToPath } from 'node:url';"],
   },
