@@ -165,3 +165,10 @@ test('the night\'s stop-time writes: the main session may add a note and park a 
   assert.match(built.out, /(^|\n)NEXT: from t1-builder: registry\.mjs status T-1 "🔧 BUILT"\n/, 'the refusal names the place to run it from');
   assert.equal(tool(g.root, ['status', 'T-1', '⏸ PARKED not finished at the stop time'], night).code, 0);
 });
+
+test('what was already failing is told where it is acted on, and no text says it is accepted; the config has a place for setup, and the texts stay within their limits', () => {
+  const read = (f) => fs.readFileSync(path.join(KIT, f), 'utf8'), builder = read('templates/claude/agents/builder.md');
+  assert.match(builder, /"already failed on <sha>"[^:]*: that check was red before you began\. It still has to be green/);
+  assert.equal(JSON.parse(read('templates/clockwork.json')).commands.setup, '');
+  assert.ok(Buffer.byteLength(builder) <= 5120 && Buffer.byteLength(read('templates/claude/skills/overnight/SKILL.md')) <= 10240);
+});

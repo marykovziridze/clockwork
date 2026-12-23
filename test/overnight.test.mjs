@@ -661,7 +661,7 @@ test('the preflight runs the project\'s checks once before the night: red stops 
   has(red.out, /^FAIL {2}the project's checks are RED before the night starts \(ERR checks: test failed \(exit 1\) \(not a git checkout: no commit to record\)\): overnight no task is handed in on red checks\. Make them green \(node \.claude\/tools\/isolate\.mjs check shows which and why\), or add the plan line 'Red checks at launch: allowed'$/m);
   const allowed = run(withChecks(1, VALID_PLAN.replace('Ledger:', 'Red checks at launch: allowed (the suite is red on main, known)\nLedger:')), ['--dry-run']);
   assert.equal(allowed.code, 0, allowed.out);
-  has(allowed.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) .*\); the plan allows it, and no task is handed in overnight while they are red$/m);
+  has(allowed.out, /^WARN {2}the project's checks are RED before the night starts \(test failed \(exit 1\) .*\); the plan allows it, and no task is handed in overnight while they are red: each one waits for you in the morning, and the report says what had already failed$/m);
   const green = run(withChecks(0), ['--dry-run']);
   assert.equal(green.code, 0, green.out);
   has(green.out, /^PASS {2}the project's checks before the night starts: test ok \(not a git checkout: no commit to record\)$/m);

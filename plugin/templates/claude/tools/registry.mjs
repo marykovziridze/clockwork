@@ -1120,30 +1120,59 @@ function prepTask(ctx, key, file, to = '') {
 //   odd: "npm ran from /tmp/x/npm": named by day, and not green overnight.
 //   env: the variables checks.env of clockwork.json set for the run; left: what the checks themselves left
 //   uncommitted (not counted as dirty). Both are named in the row: what set a run apart is never silent.
-//   before: null. The place of the next feature: the same record for the commit the attempt started from (a run at
-//   `start`), so that a check that was red before the work began can be told from one the work broke.
+//   before: { sha, back, dirty, red: [check names] } or null: which of the checks that are not ok now were not ok
+//   either in the main checkout's own run on the commit the attempt started from, or the nearest one before it (the
+//   night's launch makes one). It is TOLD (the refusal, the row, `show`, the morning report, `start`) and decides
+//   nothing: proof.state never reads it. Two rules that let such a red check through were built and dropped: what a
+//   test tool prints cannot prove which tests ran (`unit && e2e` with an old red unit test never starts e2e).
 const CHECK_NAMES = ['build', 'lint', 'test'];
-function proofOf(ctx, head, dir) {
-  const want = CHECK_NAMES.map((name) => [name, typeof ctx.cfg.commands?.[name] === 'string' ? ctx.cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd);
+// What the main checkout's own run (isolate.mjs check, before-<commit>.json) found not ok on the main line's nearest
+// commit at or before `base`, out of the checks configured now as `cmds`: { name: command }. null: no such run, none
+// of them red, or anything that cannot be read. Only words hang on it, so it never throws.
+function beforeOf(ctx, base, cmds) {
+  try {
+    const dir = path.join(taskDir(ctx), 'checks'), kept = new Set(fs.readdirSync(dir).filter((f) => f.startsWith('before-')));
+    const line = base && kept.size ? (gitTry(ctx.root, ['rev-list', '--first-parent', '--max-count=200', base]) || '').split('\n') : [];
+    const back = line.findIndex((sha) => kept.has(`before-${sha}.json`)), file = path.join(dir, `before-${line[back]}.json`);
+    if (back < 0 || offloadState(file) !== 'local') return null;
+    const r = JSON.parse(fs.readFileSync(file, 'utf8')), red = r.runs.filter((x) => x.exit !== 0 && cmds[x.name] === x.cmd).map((x) => x.name);
+    // the kit's own records (registry rows, reports, PM/) are uncommitted at every launch: not worth a word
+    return red.length ? { sha: line[back], back, dirty: r.dirty.some((l) => !/^.. "?(?:.*\/)?(?:\.claude|PM)\//.test(l)), red } : null;
+  } catch { return null; }
+}
+const beforeWords = (b) => (b ? `${b.red.join(', ')} already failed on ${b.sha.slice(0, 7)}${b.dirty ? ' (with uncommitted changes there)' : ''}, ${b.back ? `${b.back} commit${b.back === 1 ? '' : 's'} before this attempt's start` : 'where this attempt started'}` : '');
+const cmdsOf = (ctx) => Object.fromEntries(CHECK_NAMES.map((name) => [name, typeof ctx.cfg.commands?.[name] === 'string' ? ctx.cfg.commands[name].trim() : '']).filter(([, cmd]) => cmd));
+// What `start` adds, so that a builder does not take an old failure for its own. It reads; it runs nothing.
+function startNote(ctx, att) {
+  const b = beforeOf(ctx, att.base, cmdsOf(ctx));
+  return b ? ` · note: ${beforeWords(b)}; 🔧 BUILT still needs ${b.red.length === 1 ? 'it' : 'them'} green` : '';
+}
+function proofOf(ctx, head, dir, att) {
+  const want = Object.entries(cmdsOf(ctx));
   const proof = { sha: head, state: 'none', runs: [], ranAt: null, dirty: [], before: null };
   if (!want.length) return proof;
   const file = path.join(taskDir(ctx), 'checks', `${head}.json`);
   let r = null; try { if (offloadState(file) === 'local') r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no run on this commit */ }
   if (!r || r.v !== 1 || r.head !== head || !Array.isArray(r.runs) || placeKey(real(String(r.worktree))) !== placeKey(dir)) r = null;
   proof.runs = want.map(([name, cmd]) => { const x = r?.runs.find((y) => y.name === name && y.cmd === cmd); return !x ? { name, state: 'not-run' } : { name, state: x.exit === 0 ? 'ok' : x.stopped ? 'stopped' : x.timedOut ? 'timeout' : 'failed', exit: x.exit, secs: x.secs, cmd: cellText(cmd) }; });
+  const setup = r?.runs.find((x) => x.name === 'setup' && x.exit !== 0); // commands.setup failed: no check ran on top of it
+  if (setup) proof.setup = setup.timedOut ? 'did not end' : setup.stopped ? 'stopped' : `failed (exit ${setup.exit})`;
   const names = (list) => (Array.isArray(list) ? list.slice(0, 20).map((l) => cellText(String(l)).trim()) : []);
   // a program that ran from a temp folder, the project, or another place than the launch check found it in (isolate.mjs, oddPlace)
   const odd = (r?.runs || []).flatMap((x) => (Array.isArray(x.prog) ? x.prog : []).filter((y) => y?.odd).map((y) => `${y.name} ran from ${y.path}`));
   if (r) Object.assign(proof, { ranAt: r.at || nowIso(), env: names(r.env), left: names((Array.isArray(r.left) ? r.left : []).map((x) => x?.s ?? x)), odd: names([...new Set(odd)]), dirty: r.clean ? [] : ['uncommitted changes', ...(Array.isArray(r.dirty) ? r.dirty : [])].slice(0, 4).map((l) => cellText(String(l))) });
   proof.state = proof.runs.some((x) => x.state === 'not-run') ? 'not-run' : proof.runs.some((x) => x.state !== 'ok') ? 'failed' : proof.dirty.length ? 'dirty' : 'green';
+  const red = proof.runs.filter((x) => !['ok', 'not-run'].includes(x.state)).map((x) => x.name); // after the state, which it does not touch
+  if (red.length) proof.before = beforeOf(ctx, att?.base, Object.fromEntries(want.filter(([name]) => red.includes(name))));
   return proof;
 }
 // The one wording, for the row, `show`, the morning report and a refusal: "checks: build ok, test ok (tool ran them on abc1234)".
-function proofWords(p) {
+// `more`: what a refusal adds to the facts. Last, always: what had already failed before.
+function proofWords(p, more = '') {
   if (p.state === 'none') return 'checks: none set up';
   const word = { ok: () => 'ok', failed: (x) => `failed (exit ${x.exit})`, stopped: () => 'stopped', timeout: () => 'did not end', 'not-run': () => 'not run' };
   const left = p.left?.length ? ` · left behind by the checks: ${p.left.slice(0, 3).join(', ')}${p.left.length > 3 ? ` and ${p.left.length - 3} more` : ''}` : '';
-  return `checks: ${p.runs.map((x) => `${x.name} ${word[x.state](x)}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)}${p.env?.length ? `, checks.env ${p.env.join(', ')}` : ''}${p.odd?.length ? `, ${p.odd.join(', ')}` : ''})${left}${p.waived ? ' · handed in on the user\'s word' : ''}`;
+  return `checks: ${p.setup ? `setup ${p.setup}, ` : ''}${p.runs.map((x) => `${x.name} ${word[x.state](x)}`).join(', ')}${p.dirty.length ? ', with uncommitted changes' : ''} (${p.ranAt ? 'tool ran them' : 'no run'} on ${p.sha.slice(0, 7)}${p.env?.length ? `, checks.env ${p.env.join(', ')}` : ''}${p.odd?.length ? `, ${p.odd.join(', ')}` : ''})${left}${p.waived ? ' · handed in on the user\'s word' : ''}${more}${p.before ? ` · ${beforeWords(p.before)}` : ''}`;
 }
 // What `show` and the morning report add about the builder's checks, as [handed in?, words]: what a hand-in went on
 // record with; with nothing handed in, the tool's run on the commit the attempt's worktree is at (or was left at),
@@ -1153,7 +1182,7 @@ function proofFacts(ctx, st) {
   if (!att) return null;
   const ran = (p) => p.runs.filter((x) => x.cmd).map((x) => `${x.name} = ${x.cmd}`).join(' · ');
   if (att.sha) return [true, att.proof ? proofWords(att.proof) : 'checks not on record (handed in before the tool ran them)', att.proof ? ran(att.proof) : ''];
-  const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree) : null;
+  const head = att.end ? att.left?.head : headIn(att.worktree), p = head ? proofOf(ctx, head, att.worktree, att) : null;
   return p?.ranAt ? [false, proofWords(p), ran(p)] : null;
 }
 
@@ -1236,7 +1265,7 @@ function holderRule(ctx, a, t, id, from, to) {
       const change = pre ? pre.change : changeOf(ctx, dir, open.base, head, fp), failed = blockedHit(st, [head], [change, printOf(fp)]);
       if (failed) { ctx.next = null; stop('already-failed', `${id}: this change already failed a check (${failed.report}${failed.sha === head ? '' : ': the same commits, rebased'}), so it is not handed in again. Commit the fix on top, then set 🔧 BUILT from this worktree`); }
       // Proof at hand-in (the list at proofOf): the tool's own run on exactly this commit, or by day the user's word.
-      const proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir);
+      const proof = open.sha === head && open.proof ? open.proof : proofOf(ctx, head, dir, open);
       const bent = proof.odd?.length > 0 && isNightRun();
       if (proof !== open.proof && (!['none', 'green'].includes(proof.state) || bent)) {
         if (!byReason) {
@@ -1244,7 +1273,7 @@ function holderRule(ctx, a, t, id, from, to) {
           const own = path.join(dir, path.relative(projectPlace(ctx).worktree, ctx.root), '.claude', 'tools', 'isolate.mjs'), old = exists(own) && !/verb === 'check'/.test(fs.readFileSync(own, 'utf8'));
           ctx.next = `node ${old ? `"${path.join(ctx.root, '.claude', 'tools', 'isolate.mjs')}"` : '.claude/tools/isolate.mjs'} check   (from ${whereOf(ctx, open).split(',')[0]}${old ? ': this worktree\'s own isolate.mjs is older and has no check;' : ','} with everything committed; when it is green: registry.mjs status ${id} "🔧 BUILT")`;
           const tail = isNightRun() ? 'Overnight no exception is made: if they cannot be made green, leave the row as it is and report this line' : 'By day --reason "<what the user said>" hands it in as it is, on record as handed in on the user\'s word';
-          stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof)}${proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : ''}. ${bent && proof.state === 'green' ? 'A program that ran from a temp folder, the project or another place than the launch check found it in is not counted as green overnight: run the checks with the PATH as it was' : proof.state === 'failed' ? 'It is not handed in as built: fix it, commit, and run the checks again' : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
+          stop(proof.state === 'failed' ? 'checks-failed' : 'checks-not-run', `${id}: ${proofWords(proof, proof.dirty.length > 1 ? `: ${proof.dirty.slice(1).join(', ')}` : '')}. ${bent && proof.state === 'green' ? 'A program that ran from a temp folder, the project or another place than the launch check found it in is not counted as green overnight: run the checks with the PATH as it was' : proof.state === 'failed' ? 'It is not handed in as built: fix it, commit, and run the checks again' : `🔧 BUILT is taken once the tool itself has run the project's checks (${proof.runs.map((x) => x.name).join(', ')}) on the commit handed in, in the builder's worktree, with nothing uncommitted`}. ${tail}`);
         }
         proof.waived = { reason, at: nowIso() };
       }
@@ -1507,7 +1536,7 @@ function cmdStart(ctx, a) {
       writeTask(ctx, st);
       ctx.task = taskJson(ctx, st, cls);
       ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})`;
+      return `${key} attempt ${att.n} started (${whereOf(ctx, att)})${startNote(ctx, att)}`;
     }
     const held = `${key} is held by attempt ${open.n} (${whereOf(ctx, open)}, started ${dayClock(open.started)})${reused ? `; this folder is on branch ${here.branch} now, so that attempt's worktree is gone` : ''}`;
     let why;
@@ -1539,7 +1568,7 @@ function cmdStart(ctx, a) {
     commitTask(ctx, st, live, row, planStatus(ctx, live, row, row.id, (s) => `${s} · ${note}`));
     ctx.task = taskJson(ctx, st, cls);
     ctx.next = `build, commit by path, then from this worktree: registry.mjs status ${key} "🔧 BUILT"`;
-    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user`;
+    return `${key} attempt ${att.n} started: took over from attempt ${open.n} (${why}); ${open.branch ? `its branch ${open.branch} is` : 'its work is'} left for the user${startNote(ctx, att)}`;
   });
 }
 // The task's takeovers for this night are used up and its builder stopped again: park it with a question for the user,
@@ -2482,7 +2511,9 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
 //   …, checks: build ok, test failed (exit 1) (tool ran them on <sha7>)      with it, the project's checks as the tool ran them:
-//                                                                            for the hand-in, else on the commit not handed in
+//                                                                            for the hand-in, else on the commit not handed in;
+//                                                                            also for the last builder of a task parked tonight
+//                                                                            because its builders stopped
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -2496,7 +2527,7 @@ function recordFacts(root, cfg, id, l) {
   const bad = ['BLOCK', 'PARTIAL'].map((v) => [v, (st.checks || []).filter((c) => c.night === l.stop && c.verdict === v).length]).filter(([, n]) => n);
   if (bad.length) out.facts.push(`checks tonight: ${bad.map(([v, n]) => `${n} ${v}`).join(', ')}`);
   if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
-  const open = openAttempt(st);
+  const open = openAttempt(st) || (out.question && st.needsUser.why === 'builders-stopped' ? st.attempts.at(-1) : null);
   let proof = null; try { proof = open && tonight(open) && proofFacts({ root, cfg }, st); } catch { /* git did not answer: no fact */ }
   if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
   return out;

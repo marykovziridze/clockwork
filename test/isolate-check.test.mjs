@@ -320,3 +320,54 @@ test('`check | head`: a reader that stops listening does not stop the checks or 
   assert.doesNotMatch(r.stderr, /EPIPE|Unhandled/);
   assert.deepEqual(pr.record().runs.map((x) => [x.name, x.exit]), [['build', 0], ['lint', 0], ['test', 7]]);
 });
+
+// ---- a healthy start: setup in a fresh worktree, and what was red before (told, never decided on: test/task-before.test.mjs)
+const linked = (pr, name) => { const wt = path.join(TMP, `wt-${name}-${n}`); pr.git('worktree', 'add', '-q', '-b', name, wt); return fs.realpathSync(wt); };
+const SETUP = "import fs from 'node:fs'; fs.appendFileSync(process.argv[2], process.cwd() + '\\n'); process.exit(Number(process.argv[3] || 0));\n";
+
+test('commands.setup runs before the checks, once per worktree and again when it changed; never in the main checkout', () => {
+  const log = path.join(TMP, `setup-${n}.log`), pr = project({ setup: `node scripts/setup.mjs ${log}`, test: 'node scripts/ok.mjs' });
+  fs.writeFileSync(path.join(pr.p, 'scripts', 'setup.mjs'), SETUP); pr.git('add', '--', 'scripts/setup.mjs'); pr.git('commit', '-q', '-m', 'setup');
+  const times = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
+  assert.equal(check(pr).code, 0); assert.deepEqual(times(), [], 'the main checkout is the user\'s own');
+  const a = linked(pr, 'a'), b = linked(pr, 'b'), first = check(pr, { cwd: a });
+  assert.equal(first.code, 0, first.out); assert.match(first.out, /^setup ok · \d+ s\ntest ok/m);
+  assert.doesNotMatch(check(pr, { cwd: a }).out, /setup/, 'done here');
+  check(pr, { cwd: b }); assert.deepEqual(times(), [a, b]);
+  const cfg = path.join(pr.p, '.claude', 'clockwork.json'); fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(log, `${log} 0`));
+  check(pr, { cwd: a }); assert.deepEqual(times(), [a, b, a]);
+});
+
+test('a setup that fails: no check runs on top of it, the last line and the record say so, the hand-in is refused, and it is tried again next time', () => {
+  const log = path.join(TMP, `setup-${n}.log`), pr = project({ setup: `node scripts/setup.mjs ${log} 3`, test: 'node scripts/ok.mjs' });
+  fs.writeFileSync(path.join(pr.p, 'scripts', 'setup.mjs'), SETUP); pr.git('add', '--', 'scripts/setup.mjs'); pr.git('commit', '-q', '-m', 'setup');
+  reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
+  const a = linked(pr, 'a'); assert.equal(reg(pr, a, ['start', 'T-1']).code, 0);
+  for (const round of [1, 2]) {
+    const r = check(pr, { cwd: a });
+    assert.equal(r.code, 1); assert.match(r.last, /^ERR checks: setup failed \(exit 3\) \(tool ran them on /); assert.doesNotMatch(r.out, /^test /m);
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, round);
+  }
+  assert.match(reg(pr, a, ['status', 'T-1', '🔧 BUILT']).last, /^ERR T-1: checks: setup failed \(exit 3\), test not run /);
+});
+
+test('what was red before: only a run in the main checkout is kept for it, without a command the guard refused, and a stopped one keeps nothing', () => {
+  const pr = project({ build: 'git push --force origin main', lint: 'node scripts/ok.mjs', test: 'node scripts/fail.mjs' }), f = path.join(pr.dir, `before-${pr.head()}.json`);
+  const a = linked(pr, 'a'); check(pr, { cwd: a }); assert.ok(!fs.existsSync(f), 'a worktree may lack what the main checkout has');
+  fs.writeFileSync(path.join(pr.p, 'mine.txt'), 'x'); check(pr);
+  const r = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.deepEqual([r.v, r.head, r.dirty, r.runs.map((x) => [x.name, x.exit])], [1, pr.head(), ['?? mine.txt'], [['lint', 0], ['test', 7]]]);
+  const before = fs.readFileSync(f, 'utf8'); check(pr, { cwd: a }); assert.equal(fs.readFileSync(f, 'utf8'), before);
+});
+
+test('one command with two suites: the first was red before, the task breaks the second, which never starts; refused overnight, by the real tools', () => {
+  const pr = project({ test: 'node scripts/unit.mjs && node scripts/e2e.mjs' });
+  fs.writeFileSync(path.join(pr.p, 'scripts', 'unit.mjs'), "console.log('✖ old failure'); process.exit(1);\n"); fs.writeFileSync(path.join(pr.p, 'scripts', 'e2e.mjs'), 'process.exit(0);\n');
+  pr.git('add', '--', 'scripts'); pr.git('commit', '-q', '-m', 'an old red test'); reg(pr, pr.p, ['mint', 'T', '--title', 'a task']);
+  assert.equal(check(pr).code, 1);
+  const a = linked(pr, 'a'), start = reg(pr, a, ['start', 'T-1']);
+  assert.match(start.out, /note: test already failed on [0-9a-f]{7}, where this attempt started; 🔧 BUILT still needs it green/);
+  fs.writeFileSync(path.join(a, 'scripts', 'e2e.mjs'), 'process.exit(1);\n'); execFileSync('git', ['-C', a, 'commit', '-q', '-am', 'breaks e2e'], { env: ENV });
+  assert.equal(check(pr, { cwd: a }).code, 1);
+  for (const env of [{}, { OVERNIGHT: '1' }]) { const r = reg(pr, a, ['status', 'T-1', '🔧 BUILT'], env); assert.equal(r.code, 1, r.out); assert.match(r.last, /^ERR T-1: checks: test failed \(exit 1\) .* · test already failed on [0-9a-f]{7}, where this attempt started\. It is not handed in as built/); }
+});
