@@ -223,7 +223,9 @@ const SECTION_OF = { VERIFIED: 'verified', VERIFYING: 'verifying', BUILT: 'built
 //   PASS tonight for <sha7> (attempt <n>)[, your look owed]                  the PASS on record
 //   attempt <n>: handed in <sha7> · attempt <n>: no hand-in                  the attempt open now, when it is tonight's
 //   …, checks: build ok, test failed (exit 1) (tool ran them on <sha7>)      with it, the project's checks as the tool ran them:
-//                                                                            for the hand-in, else on the commit not handed in
+//                                                                            for the hand-in, else on the commit not handed in;
+//                                                                            also for the last builder of a task parked tonight
+//                                                                            because its builders stopped, when there is a run
 // "Tonight" = the attempt's night is this launch's stop time. A record that cannot be read is said so, not guessed at.
 function recordFacts(root, cfg, id, l) {
   const out = { facts: [], question: '' };
@@ -237,9 +239,9 @@ function recordFacts(root, cfg, id, l) {
   const bad = ['BLOCK', 'PARTIAL'].map((v) => [v, (st.checks || []).filter((c) => c.night === l.stop && c.verdict === v).length]).filter(([, n]) => n);
   if (bad.length) out.facts.push(`checks tonight: ${bad.map(([v, n]) => `${n} ${v}`).join(', ')}`);
   if (st.pass?.night === l.stop) out.facts.push(`PASS tonight for ${String(st.pass.checked).slice(0, 7)}${st.pass.attempt ? ` (attempt ${st.pass.attempt})` : ''}${st.pass.lookOwed ? ', your look owed' : ''}`);
-  const open = openAttempt(st);
+  const open = openAttempt(st) || (out.question && st.needsUser.why === 'builders-stopped' ? st.attempts.at(-1) : null);
   let proof = null; try { proof = open && tonight(open) && proofFacts({ root, cfg }, st); } catch { /* git did not answer: no fact */ }
-  if (open && tonight(open)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
+  if (open && tonight(open) && (proof || !open.end)) out.facts.push(`attempt ${open.n}: ${open.sha ? `handed in ${open.sha.slice(0, 7)}` : 'no hand-in'}${proof ? `, ${proof[1]}` : ''}`);
   return out;
 }
 const kindOf = (e) => (e.exit === 4 || e.why === 'busy' ? 'busy' : e.exit === 2 || e.why === 'crash' ? 'crashed' : 'refused');

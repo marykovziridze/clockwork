@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Added (what was already failing)**
+- When a check is red, the tool says whether it was red before the task as well: `test already failed on abc1234, where this attempt started`. It is in the answer to `start`, in a refused `🔧 BUILT`, in `show`, in the row of a hand-in on your word and in the morning report. It goes by the tool's own run in the main checkout before the task started, with no uncommitted work in it (the night's launch makes one). It only informs: a red check is refused as before, overnight without exception, by day unless you give `--reason`.
+- `commands.setup` in `clockwork.json` (such as `npm ci`; empty by default): `isolate.mjs check` runs it before the checks, once in each linked worktree, never in the main checkout. It is skipped, with a note, when a folder git does not track in the worktree, such as `node_modules`, is a link to one outside it (`npm ci` would empty that one). Not noticed: a link that is itself committed, or one inside a folder that is ignored as a whole; leave `setup` empty there. While it fails, no check runs and the hand-in is refused.
+- The morning report gives the last run of the checks for a task that was parked because its builders stopped.
+- The night's launch with red checks and `Red checks at launch: allowed` says what that means: each task that stays red waits for you in the morning.
+
 **Changed (what the README claims)**
 - README, `docs/status.md` and `docs/benchmarks.md` give the first run of the outcome tasks on a real model (2026-12-22, six tasks, one run each): Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json`.
 
@@ -13,7 +19,7 @@ In plain words, second change: a builder's "build ok · test ok" is no longer it
 
 **Upgrade note (proof at hand-in)**
 - In a git project with `commands.build`, `lint` or `test` set in `.claude/clockwork.json`, `status T-<n> "🔧 BUILT"` from the builder's worktree is refused (exit 1, `checks-not-run` or `checks-failed`) until `node .claude/tools/isolate.mjs check` has run green there on the commit handed in, with nothing uncommitted. The refusal prints that command as `NEXT:`. By day `--reason "<what the user said>"` hands it in as it is; the row and the record then say "handed in on the user's word". Overnight there is no such way.
-- A project with tests that are already red cannot hand in overnight until they are green (telling "red before the work" from "broken by the work" is the next step, not in this release). By day use `--reason`, or empty the command.
+- A project with tests that are already red cannot hand in overnight until they are green (the tool tells you which check was red before the work, and still refuses). By day use `--reason`, or empty the command.
 - No command set: nothing changes, except that every new hand-in's row says `checks: none set up`. Tasks handed in before the upgrade are not asked again; `show` says their checks are not on record.
 - A worktree made before the upgrade has the old `isolate.mjs`: run the main checkout's copy by its path from that worktree, or merge the upgrade into the branch.
 
