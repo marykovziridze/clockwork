@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Changed (what the README claims)**
+- README, `docs/status.md` and `docs/benchmarks.md` give the first run of the outcome tasks on a real model (2026-12-22, six tasks, one run each): Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json`.
+
 **Fixed (Claude Code's sandbox)**
 - Since Claude Code 2.1.323 its sandbox refuses `git worktree add` and `git worktree remove` in a shell command. `isolate.mjs checkout`, which a verifier uses for a project without a web page, failed there. It now makes a small repository in the temp folder that borrows the project's objects: same files, branches and tags, nothing copied, no remote to push to. Outside the sandbox it is a worktree, as before.
 - `cleanup.mjs` in the sandbox: `--apply` refuses and says to run it outside. The report says that it cannot see other sessions' programs there, where it used to say that `ps` was missing.
