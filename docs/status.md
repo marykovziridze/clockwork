@@ -6,7 +6,7 @@
 
 CI (`.github/workflows/test.yml`) runs them on every push: branches on Linux (Node 22 and 24), main also on macOS, and both must pass; before a merge they also run on a Mac. Windows runs on main too but does not fail the build: on 2026-12-22, 257 of 1,754 Windows tests failed (101 of 1,344 on 2026-12-08), some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
 
-What CI proves on 2026-12-22 (the last run on main, commit `9aeaac9`): every offline test passes on a real Linux machine. CI's macOS jobs did not run: GitHub had no free machine. The same code passed every test on a Mac by hand that day (1,835 passed, 4 skipped); CI's last full macOS run passed on 2026-12-16 (`9d5527e`). On Linux the guard gives its recorded answer to each of 3,322 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
+What CI proves on 2026-12-23 (main, commit `f11ee72`): every offline test passes on real Linux and macOS machines. On Linux the guard gives its recorded answer to each of 3,322 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
 
 What the offline tests cover that is new since the last release, all without a model:
 - **Whole nights** (`test/night/`): scripted nights run through the real launcher, hooks, `registry.mjs` and git worktrees, and each morning report is checked. Only `claude` is a fake that follows a script, so this does not prove that a model follows the skills.
@@ -32,6 +32,7 @@ Six outcome tasks, one run each with and without Clockwork. One run shows a clea
 - a real night on this version: none since 2026-10-19, so none with the isolate tool, the task records, `verdict`, the takeover or the morning report; and no usage-limit reset during a night;
 - 16 of the 22 outcome tasks in `evals/` on a real model, among them every task on whether a real verifier finds a planted bug, on a night, and on what the client said (`evals/run.mjs` bills real sessions);
 - any outcome task more than once, or on another model than Sonnet;
+- the learning loop (`plugin/learn/`) end to end: its counting was compared with the author's own version on 1,759 real messages and gave the same shares (2026-12-21); since then it also counts messages typed while Claude is working. No judge has labelled through this version, and no change has finished a trial;
 - `claude -w` with a name used a second time: whether the overwritten branch keeps its reflog is not known (see [how-it-works.md](how-it-works.md), "A worktree name used twice");
 - a real `claude -w` session writing tasks;
 - the verify, intake and onboarding workflows on a real model (their tests use mocks);

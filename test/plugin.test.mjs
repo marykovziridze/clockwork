@@ -108,7 +108,8 @@ test('Fix 6: the onboarding skill carries its version and finds mapping.md in th
 // The generated plugin skills are what Claude Code loads, and they run longer than their sources (the plugin paths
 // replace /path/to/clockwork): the 10 KB skill budget holds for them too, not only for the source.
 test('generated plugin skills stay within the 10 KB skill budget', () => {
-  for (const rel of ['plugin/skills/onboard/SKILL.md', 'plugin/skills/upgrade/SKILL.md']) {
+  assert.match(read('plugin/skills/learn/SKILL.md'), /`~\/\.claude\/clockwork-learn\/`/, 'the data folder keeps its name');
+  for (const rel of ['plugin/skills/onboard/SKILL.md', 'plugin/skills/upgrade/SKILL.md', 'plugin/skills/learn/SKILL.md']) {
     const n = Buffer.byteLength(read(rel));
     assert.ok(n <= 10240, `${rel} is ${n} bytes (budget 10,240)`);
   }
