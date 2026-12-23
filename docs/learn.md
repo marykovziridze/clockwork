@@ -28,7 +28,7 @@ To take it to another computer, copy `config.json`. Leave `data/` behind: it quo
 - It sees only what you correct, not mistakes you never mention.
 - Small effects stay invisible. The report says how large a drop your numbers can show.
 - It does not know that one week held more design work than another.
-- Judges differ. During a trial each count reads up to 900 messages from before the change again, and a judge that differs too much means reading the batches once more. If the new judge marks far more or fewer, or too few can be compared, the verdict is "can't tell".
+- Judges differ. During a trial each count reads up to 900 messages from before the change again, and a judge that differs too much means reading the batches once more. If the new judge marks far more or fewer, or too few can be compared, the verdict can be "can't tell".
 - That needs the old session files, and Claude Code deletes them after 30 days by default. Set `cleanupPeriodDays` to 90 in its settings while a change is on trial (every session's full text then stays on your disk that long), and count at least monthly.
 - **Chance.** The biggest subject is often big partly by luck, and then drops by itself. Simulated with ten equally common subjects and no real change, about 1 in 6 trials still said "fewer: keep" with 1,000 messages before the change, and 1 in 4 with 500. Looking again and again adds to it.
 - Counting uses tokens: agents read every new message, and what they read goes to your model provider like any conversation.
