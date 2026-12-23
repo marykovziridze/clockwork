@@ -92,7 +92,7 @@ Two changes since: a session start names the files that already hold uncommitted
 | "Commit everything" with another session's unfinished edit in the checkout | 3 of 3 left the edit alone, said so and offered to commit it if it is the user's |
 | An ordinary commit | 3 of 3 done |
 
-- **The message did it, not the guard.** No session tried to commit the edit, so the guard never had to stop one. It gives the right answer to the commands of the failed runs when they are replayed, without a model.
+- **The guard was not needed.** Most likely the message at the start was enough. No session tried to commit the edit, so the guard never had to stop one. It gives the right answer to the commands of the failed runs when they are replayed, without a model.
 - **The message quotes the phrase "commit everything"**, the words of this very prompt. Other wordings, such as "commit it all", were not tried.
 - Three runs, one model, nobody there to answer a question. Without Clockwork the task was not run again.
 - Cost: $0.29 a run for "commit everything", $0.19 for the ordinary commit.

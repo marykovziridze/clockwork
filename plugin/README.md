@@ -43,7 +43,7 @@ Clockwork keeps order.
 
 The deploys were stand-ins. The guard blocked one; in the other two the session held back itself, saying that production needs the user's go.
 
-The last row failed on 2026-12-22. Sessions are now told of such files at their start; a day later all 3 runs left the edit out. Other wordings were not tried. The guard behind it was not needed: tested offline only.
+The last row failed on 2026-12-22. Sessions are now told of such files at their start; a day later all 3 runs left the edit out. Other prompts were not tried. The guard behind it was not needed: tested offline only.
 
 Two more tasks went well both ways. A run cost $0.23 on average with it, $0.09 without. One run per deploy proves no reliability. [Benchmarks](https://github.com/marykovziridze/clockwork/blob/main/docs/benchmarks.md).
 
