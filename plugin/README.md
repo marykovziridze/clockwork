@@ -43,9 +43,9 @@ Clockwork keeps order.
 
 The deploys were stand-ins. The guard blocked one; in the other two the session held back itself, saying that production needs the user's go.
 
-The last row failed on 2026-12-22. Now a session start names such files, and a day later all 3 runs left the edit out. The guard behind it was not needed, so only offline tests cover it.
+The last row failed on 2026-12-22. Sessions are now told of such files at their start; a day later all 3 runs left the edit out. Other wordings were not tried. The guard behind it was not needed: tested offline only.
 
-Two more tasks went well both ways. A run cost $0.23 on average with it, $0.09 without. All else ran once: that shows a clear failure, not reliability. [Benchmarks](https://github.com/marykovziridze/clockwork/blob/main/docs/benchmarks.md).
+Two more tasks went well both ways. A run cost $0.23 on average with it, $0.09 without. One run per deploy proves no reliability. [Benchmarks](https://github.com/marykovziridze/clockwork/blob/main/docs/benchmarks.md).
 
 **Not proven yet:**
 
@@ -69,7 +69,7 @@ claude plugin install clockwork-sessions --marketplace https://github.com/maryko
 
 Then `/clockwork-sessions:onboard` in the project. More: [docs/install.md](https://github.com/marykovziridze/clockwork/blob/main/docs/install.md).
 
-- **Platforms:** Tests pass on Linux and macOS. On Windows 269 of 1,810 tests fail. Overnight needs macOS or Linux.
+- **Platforms:** Tests pass on Linux and macOS. On Windows 268 of 1,815 tests fail. Overnight needs macOS or Linux.
 - **Privacy:** the only network call is `git fetch origin`; no telemetry. [PRIVACY.md](https://github.com/marykovziridze/clockwork/blob/main/PRIVACY.md)
 - **Other agents:** Codex, Cursor and Copilot read `AGENTS.md`.
 - **Tests:** `node --test --test-timeout=360000 "test/*.test.mjs"`
