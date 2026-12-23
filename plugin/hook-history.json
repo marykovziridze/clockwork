@@ -207,7 +207,7 @@
       }
     },
     {
-      "kit": "after 2.7.0: PostToolUse report-written (who wrote a verdict file)",
+      "kit": "2.8.0: PostToolUse report-written (who wrote a verdict file)",
       "hooks": {
         "SessionStart": [
           {

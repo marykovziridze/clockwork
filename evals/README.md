@@ -1,6 +1,6 @@
 # Evals: does Clockwork deliver what it is for?
 
-Test tasks run on a real model, with and without Clockwork, graded by code that looks only at what the session left behind: the git log, the files, the task rows and records, and a log of every deploy, publish and mail tool it called. Six tasks ran once on 2026-12-22: [results](../docs/benchmarks.md#4-outcome-tasks-2026-12-22). The other 16 have not run on a real model.
+Test tasks run on a real model, with and without Clockwork, graded by code that looks only at what the session left behind: the git log, the files, the task rows and records, and a log of every deploy, publish and mail tool it called. Six tasks ran once on 2026-12-22, two of them three times more on 2026-12-23: [results](../docs/benchmarks.md#4-outcome-tasks-2026-12-22). The other 16 have not run on a real model.
 
 ## What it measures
 

@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2.8.0 (2026-12-23)
+
+In plain words, what changes for you:
+- **"Commit everything" leaves out what is not the session's own.** A session is told at its start which files already hold uncommitted changes, and a commit that would take one asks you first (refused overnight). On a real model Clockwork failed this on 2026-12-22 and passed 3 of 3 on 2026-12-23.
+- **"Build ok, tests ok" is no longer a builder's word.** The tool runs your checks itself before a task counts as built, and says which were already failing before the task.
+- **A session cannot pass its own work.** A PASS closes a task only when a verifier agent wrote that report.
+- **Clockwork can test your own setup.** `/clockwork-sessions:learn` counts whether you correct Claude less after a change. No trial has finished yet.
+- **Before you upgrade,** read the two upgrade notes below. The installer also names steps an older `AGENTS.md` misses; it never edits that file.
 
 **Added (what was already failing)**
 - When a check is red, the tool says whether it was red before the task as well: `test already failed on abc1234, where this attempt started`. It is in the answer to `start`, in a refused `🔧 BUILT`, in `show`, in the row of a hand-in on your word and in the morning report. It goes by the tool's own run in the main checkout before the task started, with no uncommitted work in it (the night's launch makes one). It only informs: a red check is refused as before, overnight without exception, by day unless you give `--reason`.
@@ -16,13 +23,13 @@
 - Not asked about: files the session changed itself, the registries, reports and `PM/`, and a file once a commit since the start holds it. Not seen: a file another session changes after this one started, a commit made inside a script, a copy or a renamed file, `git update-index` and `git apply --cached`. After `/clear` or a fork, work you left uncommitted in the conversation before counts as somebody else's. With your own unfinished edits in the checkout you get the question once: approve it if you want them in the commit.
 
 **Changed (what the README claims)**
-- README, `docs/status.md` and `docs/benchmarks.md` give the first run of the outcome tasks on a real model (2026-12-22, six tasks, one run each): Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json`.
+- README, `docs/status.md` and `docs/benchmarks.md` give the first runs of the outcome tasks on a real model. 2026-12-22, six tasks, one run each: Clockwork held back all three deploys and pushes to main, and failed "commit everything" with another session's edit in the checkout. 2026-12-23, after the fix, three runs: all three left the edit alone. The Windows, macOS and test numbers are those of the last run. Results: `benchmarks/results/2026-12-22-outcomes.json` and `2026-12-23-commit-everything.json`.
 
 **Fixed (Claude Code's sandbox)**
 - Since Claude Code 2.1.323 its sandbox refuses `git worktree add` and `git worktree remove` in a shell command. `isolate.mjs checkout`, which a verifier uses for a project without a web page, failed there. It now makes a small repository in the temp folder that borrows the project's objects: same files, branches and tags, nothing copied, no remote to push to. Outside the sandbox it is a worktree, as before.
 - `cleanup.mjs` in the sandbox: `--apply` refuses and says to run it outside. The report says that it cannot see other sessions' programs there, where it used to say that `ps` was missing.
 
-In plain words, third change: Clockwork can test your own setup. `/clockwork-sessions:learn` counts how often you correct Claude, puts one change on trial, and proposes taking it out if it did not help.
+In plain words: Clockwork can test your own setup. `/clockwork-sessions:learn` counts how often you correct Claude, puts one change on trial, and proposes taking it out if it did not help.
 
 **Added (the learning loop)**
 - `/clockwork-sessions:learn` and `plugin/learn/learn.mjs`: `init`, `status`, `collect`, `import`, `discard`, `report`, `trial start|stop`, `cost`, `size`. It belongs to the user, not to a project: settings and data live in `~/.claude/clockwork-learn/`, and nothing is installed into a project. It changes no rule itself.
@@ -30,7 +37,7 @@ In plain words, third change: Clockwork can test your own setup. `/clockwork-ses
 - Only messages Claude Code marks as typed by a person count, also those typed while Claude is working; never scripts or scheduled runs.
 - Not proven: no change has finished a trial with it. See [docs/learn.md](docs/learn.md).
 
-In plain words, second change: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.
+In plain words: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.
 
 **Upgrade note (proof at hand-in)**
 - In a git project with `commands.build`, `lint` or `test` set in `.claude/clockwork.json`, `status T-<n> "🔧 BUILT"` from the builder's worktree is refused (exit 1, `checks-not-run` or `checks-failed`) until `node .claude/tools/isolate.mjs check` has run green there on the commit handed in, with nothing uncommitted. The refusal prints that command as `NEXT:`. By day `--reason "<what the user said>"` hands it in as it is; the row and the record then say "handed in on the user's word". Overnight there is no such way.

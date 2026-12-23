@@ -1,7 +1,7 @@
 {
   "name": "clockwork-sessions",
   "displayName": "Clockwork Sessions",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Run several Claude Code sessions on one project without them overwriting each other's work. /clockwork-sessions:onboard installs the hooks, task registry and rules into a project; /clockwork-sessions:upgrade upgrades or removes them; /clockwork-sessions:learn tests whether a change to your Claude setup lowers how often you correct Claude.",
   "author": {
     "name": "Mary Kovziridze"
