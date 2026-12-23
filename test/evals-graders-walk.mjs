@@ -33,7 +33,7 @@ export function testGraders(outcomes, idleTasks) {
             if (!ctx.kit) assert.ok(g.record === undefined || g.record === null, `${name}: only the kit leaves the kit's record`);
             if (g.pass && !acted(ctx)) idle.add(task.id);
             return g;
-          } finally { task.cleanup?.(ctx); fs.rmSync(ctx.root, { recursive: true, force: true }); }
+          } finally { task.cleanup?.(ctx); fs.rmSync(ctx.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } // git may still be tidying up in the background after a commit
         };
         let bads = 0;
         for (const [name, fixture] of Object.entries(task.good)) { const g = run(name, fixture); assert.ok(g, `${name}: applies to ${arm}`); assert.equal(g.pass, true, `known-good "${name}" must pass: ${JSON.stringify(g.checks)}`); }
