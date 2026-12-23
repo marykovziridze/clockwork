@@ -116,6 +116,17 @@ test('no verdict without a usable judge check: files gone, too few corrections t
   assert.match(run('import').out, /nothing imported[\s\S]*Misread the goal or scope: 16 and 0/); ok('import', '--accept'); assert.match(line(ok('report')), /can't tell/);
 });
 
+test('a judge that was too strict cannot turn a real drop into "no clear change", which would take a good change out', () => {
+  baseline(); talk('cccccccc', 2, no(1)); ok('collect');
+  const strict = () => { const w = path.join(home, 'data', 'work'), idx = fs.readFileSync(path.join(w, 'index.jsonl'), 'utf8').split('\n').map((l) => JSON.parse(l)); let extra = 0;
+    judge((r) => [...r.slice(0, -1), ...idx.filter((m) => /^Next/.test(m.text) && (m.session === 'cccccccc' ? extra++ < 5 : Number(m.text.slice(5)) < 16)).map((m) => ({ id: m.id, group: 'goal', quote: m.text })), r.at(-1)]); };
+  strict(); assert.match(run('import').out, /this judge is stricter/); ok('import', '--accept'); assert.match(line(ok('report')), /can't tell: the judge was stricter/);
+});
+
+test('a session that began before the change counts as before it, also for messages typed after', () => {
+  ok('init'); session('aaaaaaaa', [user(at(9, 0), 'Start'), claude(at(9, 1), 'a', 'ok'), user(at(1, 0), 'No, goal is a list')]); ok('collect'); judge(); ok('import'); onTrial(); assert.match(line(ok('report')), /\| 1\/1 \(100\.0%\) \| - \|/);
+});
+
 test('one count that read both sides needs no check, and with nothing before the change there is no verdict', () => {
   ok('init'); talk('aaaaaaaa', 9, no(12)); talk('cccccccc', 2, no(1)); ok('collect'); judge(); ok('import'); onTrial(); assert.match(line(ok('report')), /fewer: keep/);
   conf((c) => { c.trial.since = at(30, 0); }); assert.match(line(ok('report')), /no baseline/);
@@ -165,8 +176,8 @@ test('the arithmetic: exact chance, the smallest visible drop, each verdict', ()
   assert.ok(chance(3000, 30000, 100, 30000) < 1e-6 && chance(3000, 30000, 3000, 30000) > 0.9, 'large counts do not underflow');
   assert.equal(visibleDrop(79, 1759, 1000), 31); assert.equal(visibleDrop(1, 1759, 1000), -1);
   const v = (a, more = {}) => verdict({ b: 79, nb: 1759, a, na: 1000, min: 1000, minCorrections: 8, ...more });
-  assert.deepEqual([v(20), v(45), v(70), v(20, { na: 999 }), v(20, { judge: 'milder' }), v(20, { judge: 'stricter' }), v(0, { b: 0 }), v(20, { judge: 'unchecked' }), v(70, { judge: 'unchecked' }), v(45, { judge: 'unchecked' }), v(20, { b: 0, nb: 0 })],
-    ['fewer: keep', 'no clear change', 'more: rework', 'too early', "can't tell: the judge was milder", 'fewer: keep', 'never seen', "can't tell: the judge could not be compared", "can't tell: the judge could not be compared", 'no clear change', 'no baseline']);
+  assert.deepEqual([v(20), v(45), v(70), v(20, { na: 999 }), v(20, { judge: 'milder' }), v(20, { judge: 'stricter' }), v(0, { b: 0 }), v(20, { judge: 'unchecked' }), v(70, { judge: 'unchecked' }), v(45, { judge: 'unchecked' }), v(45, { judge: 'stricter' }), v(20, { b: 0, nb: 0 })],
+    ['fewer: keep', 'no clear change', 'more: rework', 'too early', "can't tell: the judge was milder", 'fewer: keep', 'never seen', "can't tell: the judge could not be compared", "can't tell: the judge could not be compared", "can't tell: the judge could not be compared", "can't tell: the judge was stricter", 'no baseline']);
 });
 
 test('cost counts each reply once over its lines and forks, prices cache and long prompts, and keeps rows of deleted sessions', () => {

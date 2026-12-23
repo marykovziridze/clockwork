@@ -97,7 +97,7 @@ function messages(c) {
       if (j.type === 'assistant' && Array.isArray(x) && j.message.model !== '<synthetic>') {
         const t = textOf(x).trim(); if (t) { reply = t; model = j.message.model || model; }
       }
-      if ((!late && j.type !== 'user') || !ts || (late || j).origin?.kind !== 'human' || j.isMeta || j.isSidechain || j.isCompactSummary) continue;
+      if ((!late && j.type !== 'user') || !ts || (late || j).origin?.kind !== 'human' || j.isMeta || j.isSidechain || j.isCompactSummary || j.turnOrigin === 'scheduled' || j.scheduledTaskId) continue;
       const raw = textOf(x), pics = Array.isArray(x) ? x.filter((p) => p?.type === 'image').length : 0;
       const text = ('[picture] '.repeat(pics) + clean(raw)).trim(); if (!text) continue;
       const id = sha(ts + raw).slice(0, 10);
@@ -206,7 +206,7 @@ function importLabels(c) {
   if (bad.length) refuse(`nothing imported. Fix these labels first:\n- ${bad.join('\n- ')}`);
   const known = new Map(readL(LEDGER).map((x) => [x.id, x])), rows = add.filter((x) => !known.has(x.id)), twice = add.filter((x) => known.has(x.id) && idx.get(x.id).again);
   const k = twice.length && compare(c, at, twice, known);
-  if (k && drifts(k).length && !argv.includes('--accept')) refuse(`nothing imported. ${judgeLine(k)}\nNEXT: delete the labels files and give the batches to fresh judges, then import. Same result, or it is right: import --accept (a trial it touches then gets no verdict)`);
+  if (k && drifts(k).length && !argv.includes('--accept')) refuse(`nothing imported. ${judgeLine(k)}\nNEXT: delete the labels files and give the batches to fresh judges, then import. Same result, or it is right: import --accept (a trial it touches may then get no verdict)`);
   writeP(LEDGER, [...known.values(), ...rows].map((x) => `${JSON.stringify(x)}\n`).join(''));
   if (k) { if (!readL(CONTROL).some((x) => x.at === at)) fs.appendFileSync(CONTROL, `${JSON.stringify(k)}\n`, { mode: 0o600 }); console.log(judgeLine(k)); }
   fs.rmSync(WORK, { recursive: true, force: true });
@@ -251,8 +251,8 @@ export function verdict({ b, nb, a, na, min, minCorrections, judge = '' }) {
   if (!nb) return 'no baseline';
   if (a + b === 0) return 'never seen';
   if (na < min || a + b < minCorrections) return 'too early';
-  const p = chance(b, nb, a, na); if (p > 0.1) return 'no clear change';
   if (judge === 'unchecked') return "can't tell: the judge could not be compared";
+  const p = chance(b, nb, a, na); if (p > 0.1) return judge ? `can't tell: the judge was ${judge}` : 'no clear change'; // a strict judge can hide a drop
   const fewer = a / na < b / nb; if ((fewer && judge === 'milder') || (!fewer && judge === 'stricter')) return `can't tell: the judge was ${judge}`;
   return fewer ? 'fewer: keep' : 'more: rework';
 }
