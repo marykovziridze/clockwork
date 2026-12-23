@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Clockwork as a Claude Code plugin: writes the plugin's generated files from the kit, so they never drift from it.
-// Usage: node plugin.mjs           write plugin/.claude-plugin/plugin.json, plugin/skills/{onboard,upgrade}/SKILL.md, plugin/README.md
+// Usage: node plugin.mjs           write plugin/.claude-plugin/plugin.json, plugin/skills/{onboard,upgrade,learn}/SKILL.md, plugin/README.md
 //        node plugin.mjs --check   exit 1 if any is out of date (test/plugin.test.mjs runs this)
 // The plugin is the plugin/ folder, not the repository: "People who install the plugin get only the plugin folder"
 // (https://claude.com/docs/plugins/pre-submission-checklist, read 2026-11-17), so tests, benchmarks and publish.mjs stay
 // at the repository root and never ship. .claude-plugin/marketplace.json points its entry at "./plugin" (a relative path
 // from the marketplace root, https://code.claude.com/docs/en/plugins/marketplace-reference, read 2026-11-17).
-// The plugin carries two skills: /clockwork-sessions:onboard, the same skill `install.mjs --global-skill` copies, and
+// The plugin carries three skills: /clockwork-sessions:onboard, the same skill `install.mjs --global-skill` copies, and
 // /clockwork-sessions:upgrade (from onboard/upgrade-skill.md), which runs this copy's installer on a project: an upgrade,
-// a new install or --remove. `claude plugin update` changes no project, since the hooks live in each project (E-2).
+// a new install or --remove; and /clockwork-sessions:learn (from learn/SKILL.md), which belongs to the user, not to a
+// project: its data lives in ~/.claude/clockwork-learn. `claude plugin update` changes no project, since the hooks live in each project (E-2).
 // Both have KIT defaulting to ${CLAUDE_PLUGIN_ROOT}, which Claude Code substitutes in plugin skills (docs
 // code.claude.com/docs/en/skills, "String substitutions", read 2026-10-14).
 // Hooks stay per project: the skill installs them into the project, so a plugin install changes no other project.
@@ -28,8 +29,8 @@ export const SKILL_VERSION_MARK = '0.0.0-unstamped';
 export function pluginSkill(src, v = version) {
   if (!src.includes(`process.env.CLOCKWORK_KIT\` prints, if not \`undefined\`; else \`${PLACEHOLDER}\``)) throw new Error('skill source has no KIT line (process.env.CLOCKWORK_KIT, else the placeholder)');
   return src
-    .replace(/^name: clockwork-(onboard|upgrade)$/m, 'name: $1')
-    .replace(/\/clockwork-(onboard|upgrade)\b/g, '/clockwork-sessions:$1')
+    .replace(/^name: clockwork-(onboard|upgrade|learn)$/m, 'name: $1')
+    .replace(/\/clockwork-(onboard|upgrade|learn)\b/g, '/clockwork-sessions:$1')
     .replaceAll(SKILL_VERSION_MARK, v)
     // The plugin skill's folder holds only SKILL.md: the files beside onboard/SKILL.md are in the kit's onboard/ (E-16).
     .replace(/(?<![/\w])(mapping\.md|plan-template\.md|slow-path\.md)/g, '${CLAUDE_PLUGIN_ROOT}/onboard/$1')
@@ -53,7 +54,7 @@ export const manifest = () => ({
   name: 'clockwork-sessions',
   displayName: 'Clockwork Sessions',
   version,
-  description: 'Run several Claude Code sessions on one project without them overwriting each other\'s work. /clockwork-sessions:onboard installs the hooks, task registry and rules into a project; /clockwork-sessions:upgrade upgrades or removes them.',
+  description: 'Run several Claude Code sessions on one project without them overwriting each other\'s work. /clockwork-sessions:onboard installs the hooks, task registry and rules into a project; /clockwork-sessions:upgrade upgrades or removes them; /clockwork-sessions:learn tests whether a change to your Claude setup lowers how often you correct Claude.',
   author: { name: 'Mary Kovziridze' },
   homepage: GITHUB,
   repository: GITHUB,
@@ -72,6 +73,7 @@ export function wanted() {
     [`${PLUGIN_DIR}/.claude-plugin/plugin.json`]: JSON.stringify(manifest(), null, 2) + '\n',
     [`${PLUGIN_DIR}/skills/onboard/SKILL.md`]: pluginSkill(fs.readFileSync(path.join(PLUGIN, 'onboard', 'SKILL.md'), 'utf8')),
     [`${PLUGIN_DIR}/skills/upgrade/SKILL.md`]: pluginSkill(fs.readFileSync(path.join(PLUGIN, 'onboard', 'upgrade-skill.md'), 'utf8')),
+    [`${PLUGIN_DIR}/skills/learn/SKILL.md`]: pluginSkill(fs.readFileSync(path.join(PLUGIN, 'learn', 'SKILL.md'), 'utf8')),
     [`${PLUGIN_DIR}/README.md`]: pluginReadme(fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')),
   };
 }

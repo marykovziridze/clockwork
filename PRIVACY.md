@@ -16,6 +16,7 @@ Outside the project:
 - Onboarding's staging copy of the project: `~/dev/.clockwork-onboard/<project>-<time>/` (or `$CLOCKWORK_ONBOARD_HOME`, or the folder you give with `--to`), with a `.clean-list.json` beside it. It stays until you remove it: `node "<kit>/plugin/onboard/onboard.mjs" clean` lists the copies, `clean --yes` deletes them.
 - Temp folders (your system's temp folder): `clockwork-discover-*` from `onboard.mjs discover --save` (`clean --yes` deletes it), and `cw-rebase-*`, deleted when the command ends.
 - `~/.claude/skills/clockwork-onboard/`, only with `install.mjs --global-skill --apply`; a replaced copy is backed up to `~/.claude/clockwork-backups/`. Delete both folders.
+- `~/.claude/clockwork-learn/` (or `$CLOCKWORK_LEARN_HOME`), only if you run `/clockwork-sessions:learn`: your settings (`config.json`) and `data/`: which of your messages were corrections with a quote of up to 20 words each, the use and size counts, past trials, and, until a count ends, batches of your messages in `data/work/` (`learn.mjs discard` deletes them). It reads your session files in `~/.claude/projects/` from every project except those you list under `exclude`. Delete the folder.
 - Session start appends one line, `export CLOCKWORK_TOOLS=<path>`, to the per-session environment file Claude Code names in `CLAUDE_ENV_FILE`.
 - The plugin itself lives where Claude Code puts plugins (`~/.claude/plugins/cache/`); `claude plugin uninstall clockwork-sessions` removes it.
 
@@ -34,7 +35,7 @@ All of these are plain files. Whether project files reach your git remote depend
 
 - `git fetch origin` at session start, to the project's own remote. This is the only network call in the code the plugin installs.
 - `publish.mjs`, which is in the repository but not in the plugin, runs `git ls-remote`, `git clone` and `git push` to the remote you name, and only with `--apply`.
-- Clockwork runs inside Claude Code (or Codex), which sends your conversation to its provider under that provider's terms. Two kit instructions add to what the session reads: the intake skill tells the session to search the mail, calendar and chat tools it has (if any) for the rest of a pasted thread, and onboarding reads the project's documents. What the session reads goes to the provider like any other conversation content.
+- Clockwork runs inside Claude Code (or Codex), which sends your conversation to its provider under that provider's terms. Three kit instructions add to what the session reads: the intake skill tells the session to search the mail, calendar and chat tools it has (if any) for the rest of a pasted thread, onboarding reads the project's documents, and a count of the learning loop has agents read your earlier messages with the end of the reply before each. What the session reads goes to the provider like any other conversation content.
 
 ## Contact
 

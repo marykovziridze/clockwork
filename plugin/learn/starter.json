@@ -1,0 +1,34 @@
+{
+  "trialMessages": 1000,
+  "minCorrections": 8,
+  "exclude": [],
+  "rules": [],
+  "groups": {
+    "goal": { "name": "Misread the goal or scope", "text": "solved the wrong thing: misread the user's goal, scope or meaning" },
+    "looks": { "name": "Visible fault in something shown", "text": "a page, image or screen Claude showed or called done is visibly broken: overlapping, cut off, misaligned, unreadable" },
+    "memory": { "name": "Wrong fact, or forgot what was said or on file", "text": "got a fact wrong, or forgot or didn't look up what the user already said, decided, or has on file" },
+    "broken": { "name": "Did not work, or the fix missed", "text": "something doesn't work, or a fix or diagnosis missed; a fault in how it works, not how it looks" },
+    "skipped": { "name": "An ask was skipped", "text": "the user has to repeat an ask, or something asked for was left out or only half done" },
+    "duplicate": { "name": "Made new while one existed", "text": "made or proposed something new although a plan, tool, page or file for it already existed" },
+    "length": { "name": "Too much text or unclear", "text": "too much text or unclear: the user can't follow an answer, plan or page" },
+    "voice": { "name": "Words that don't sound like the user", "text": "words written for the user to say or send don't sound like them, or claim things they wouldn't" },
+    "overreach": { "name": "Went further than asked", "text": "changed, shared, added or spent something unwanted, or asked what was obvious" },
+    "weak": { "name": "Design or idea too weak", "text": "a design or idea is flat, generic or in the wrong style, with nothing broken" }
+  },
+  "limits": {
+    "rules": { "maxWords": 2000, "files": [] },
+    "notes": { "maxWords": 5000, "folders": [] }
+  },
+  "prices": {
+    "read": "2026-12-23",
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "perMillion": {
+      "claude-fable-5-2": { "in": 8, "read": 0.2, "out": 40 },
+      "claude-opus-5-6": { "in": 4, "read": 0.2, "out": 20 },
+      "claude-sonnet-5-6": { "in": 2, "read": 0.1, "out": 10 },
+      "claude-opus-5-5": { "in": 4, "read": 0.2, "out": 20 },
+      "claude-sonnet-5-5": { "in": 2, "read": 0.1, "out": 10 },
+      "claude-haiku-5-5": { "in": 0.1, "read": 0.01, "out": 0.5, "over": { "tokens": 100000, "in": 0.5, "read": 0.05, "out": 2.5 } }
+    }
+  }
+}

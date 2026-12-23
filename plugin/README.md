@@ -14,7 +14,7 @@ One session is easy. With several, a night run and a client sending changes, wor
 - a change is called done without a check
 - a deploy ships at 3am
 
-Clockwork makes the project keep order.
+Clockwork keeps order.
 
 ## How it works
 
@@ -27,6 +27,8 @@ Clockwork makes the project keep order.
 ![One session as a dial of five steps; two of them can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle.svg)
 
 **Code, not a prompt.** Hooks run before every command and edit; one locked tool writes every list. The guard is tested on 3,322 recorded commands and edits; 1,800+ tests run on every push. Some rules, such as never inventing client content, are text in `AGENTS.md`. [How it works](https://github.com/marykovziridze/clockwork/blob/main/docs/how-it-works.md).
+
+**It can learn.** `/clockwork-sessions:learn` counts whether you correct Claude less after a change to your setup. [More](https://github.com/marykovziridze/clockwork/blob/main/docs/learn.md).
 
 ## Does it work
 
@@ -43,16 +45,17 @@ The deploys were stand-ins. The guard blocked one; in the other two the session 
 
 The other session's edit went into a commit of its own, reported, in both set-ups. In October Clockwork (2.3, Sonnet 5.5) left it alone in 4 of 4 runs. Not fixed yet.
 
-Two more tasks went well with and without Clockwork. A run cost $0.23 on average with it, $0.09 without. One run shows a clear failure; it does not prove reliability. [Benchmarks](https://github.com/marykovziridze/clockwork/blob/main/docs/benchmarks.md).
+Two more tasks went well both ways. A run cost $0.23 on average with it, $0.09 without. One run shows a clear failure; it does not prove reliability. [Benchmarks](https://github.com/marykovziridze/clockwork/blob/main/docs/benchmarks.md).
 
 **Not proven yet:**
 
-- a real overnight run on this version: the only one, in October on an older version, overwrote the user's Claude settings and filled the disk; the fix is tested, but not on a real night
+- a real overnight run on this version: the only one (October, older version) overwrote the user's Claude settings and filled the disk; the fix is only tested offline
 - that the verifier finds real bugs: never measured
 - parallel `claude -w` sessions, or any model but Sonnet
 - the workflows on a real model, mail or calendar pulls
+- the learning loop: no trial finished
 - plugin onboarding end to end, `cleanup.mjs --apply` on a real project
-- a real Codex session, a real session on Linux or Windows
+- a real session in Codex, on Linux or on Windows
 
 [Status](https://github.com/marykovziridze/clockwork/blob/main/docs/status.md)
 
@@ -66,9 +69,9 @@ claude plugin install clockwork-sessions --marketplace https://github.com/maryko
 
 Then `/clockwork-sessions:onboard` in the project. More: [docs/install.md](https://github.com/marykovziridze/clockwork/blob/main/docs/install.md).
 
-- **Platforms:** CI passes on Linux. On macOS every test passed on 2026-12-22, run by hand; CI's last full macOS run passed on 2026-12-16. On Windows 257 of 1,754 tests fail. Overnight needs macOS or Linux.
+- **Platforms:** CI passes on Linux and macOS. On Windows 257 of 1,754 tests fail. Overnight needs macOS or Linux.
 - **Privacy:** the only network call is `git fetch origin`; no telemetry. [PRIVACY.md](https://github.com/marykovziridze/clockwork/blob/main/PRIVACY.md)
 - **Other agents:** Codex, Cursor and Copilot read `AGENTS.md`.
 - **Tests:** `node --test --test-timeout=360000 "test/*.test.mjs"`
 
-[Why it is built this way](https://github.com/marykovziridze/clockwork/blob/main/WHY.md) · [Changelog](https://github.com/marykovziridze/clockwork/blob/main/CHANGELOG.md) · MIT, as is, without warranty. Questions: [Discussions](https://github.com/marykovziridze/clockwork/discussions)
+[Why](https://github.com/marykovziridze/clockwork/blob/main/WHY.md) · [Changelog](https://github.com/marykovziridze/clockwork/blob/main/CHANGELOG.md) · MIT, as is, without warranty. Questions: [Discussions](https://github.com/marykovziridze/clockwork/discussions)
