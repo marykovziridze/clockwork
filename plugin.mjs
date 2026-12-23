@@ -30,7 +30,7 @@ export function pluginSkill(src, v = version) {
   if (!src.includes(`process.env.CLOCKWORK_KIT\` prints, if not \`undefined\`; else \`${PLACEHOLDER}\``)) throw new Error('skill source has no KIT line (process.env.CLOCKWORK_KIT, else the placeholder)');
   return src
     .replace(/^name: clockwork-(onboard|upgrade|learn)$/m, 'name: $1')
-    .replace(/\/clockwork-(onboard|upgrade|learn)\b/g, '/clockwork-sessions:$1')
+    .replace(/(?<!\.claude)\/clockwork-(onboard|upgrade|learn)\b/g, '/clockwork-sessions:$1') // the command, not the folder ~/.claude/clockwork-learn
     .replaceAll(SKILL_VERSION_MARK, v)
     // The plugin skill's folder holds only SKILL.md: the files beside onboard/SKILL.md are in the kit's onboard/ (E-16).
     .replace(/(?<![/\w])(mapping\.md|plan-template\.md|slow-path\.md)/g, '${CLAUDE_PLUGIN_ROOT}/onboard/$1')

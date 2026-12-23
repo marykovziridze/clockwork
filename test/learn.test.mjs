@@ -91,8 +91,73 @@ test('the trial splits on when a session started, is due by messages, and the ju
   talk('cccccccc', 2, no(0)); assert.match(ok('status'), /39 of 30 messages[\s\S]*DUE: the trial has enough messages/);
   ok('collect'); judge((r) => r); const out = ok('import'); assert.match(out, /Judge check .*: of 78 messages read twice, the earlier judge marked 16 as corrections and this one 16\./);
   assert.match(ok('report'), /\| Misread the goal or scope \| 16\/78 \(20\.5%\) \| 0\/39 \(0\.0%\) \| \d+% \| fewer: keep \|/);
-  talk('dddddddd', 1, ['a', 'b']); ok('collect'); judge((r) => r.slice(-1)); assert.match(ok('import'), /marked 16 as corrections and this one 0\. TOO DIFFERENT: this judge is milder/);
-  assert.match(ok('report'), /can't tell: the judge was milder/); assert.equal(ledger().filter((x) => x.other).length, 16, 'reading again changes no label');
+  talk('dddddddd', 1, ['a', 'b']); ok('collect'); judge((r) => r.slice(-1)); const r = run('import');
+  assert.equal(r.code, 1); assert.match(r.out, /nothing imported[\s\S]*marked 16 as corrections and this one 0\. TOO DIFFERENT: this judge is milder[\s\S]*NEXT: /); assert.equal(ledger().length, 120, 'nothing written');
+  ok('import', '--accept'); assert.match(ok('report'), /can't tell: the judge was milder/); assert.equal(ledger().filter((x) => x.other).length, 16, 'reading again changes no label');
+});
+
+const no = (k, g = 'goal', len = 40) => Array.from({ length: len }, (_, i) => (i > 0 && i <= k ? `No, ${g} ${i}` : `Next ${i}`));
+const onTrial = (more = {}) => conf((c) => { c.trialMessages = 30; c.trial = { target: 'goal', what: 'ask first', since: at(5, 0), reviewBy: '2099-01-01', undo: 'x' }; Object.assign(c, more); });
+const line = (out) => out.split('\n').find((l) => l.startsWith('| Misread the goal or scope |'));
+const baseline = () => { ok('init'); talk('aaaaaaaa', 9, no(8)); talk('bbbbbbbb', 8, no(8)); ok('collect'); judge(); ok('import'); onTrial(); };
+
+test('a judge that was too mild stays in the verdict after a later, good count', () => {
+  baseline(); talk('cccccccc', 2, no(8)); ok('collect'); judge((r) => [r[0], r.at(-1)]); assert.equal(run('import').code, 1); ok('import', '--accept');
+  assert.match(line(ok('report')), /can't tell: the judge was milder/);
+  talk('dddddddd', 1, ['a', 'b']); ok('collect'); judge(); ok('import'); assert.match(line(ok('report')), /can't tell: the judge was milder/);
+});
+
+test('no verdict without a usable judge check: files gone, too few corrections to compare, or a judge who moves the subject elsewhere', () => {
+  baseline(); fs.rmSync(path.join(projects, '-Users-x-site'), { recursive: true }); talk('cccccccc', 2, no(0)); ok('collect'); judge(); ok('import');
+  let out = ok('report'); assert.match(line(out), /can't tell: the judge could not be compared/); assert.match(out, /cleanupPeriodDays/);
+  home += ' b'; projects += ' b'; fs.mkdirSync(projects); ok('init'); talk('aaaaaaaa', 9, no(4)); talk('eeeeeeee', 8, no(0, 'goal', 4)); ok('collect'); judge(); ok('import'); onTrial({ minCorrections: 2 });
+  talk('cccccccc', 2, no(0, 'goal', 80)); ok('collect'); judge(); ok('import'); assert.match(line(ok('report')), /can't tell: the judge could not be compared/);
+  home += ' c'; projects += ' c'; fs.mkdirSync(projects); baseline(); talk('cccccccc', 2, no(8)); ok('collect'); judge((r) => r.map((x) => (x.group ? { ...x, group: 'memory' } : x)));
+  assert.match(run('import').out, /nothing imported[\s\S]*Misread the goal or scope: 16 and 0/); ok('import', '--accept'); assert.match(line(ok('report')), /can't tell/);
+});
+
+test('one count that read both sides needs no check, and with nothing before the change there is no verdict', () => {
+  ok('init'); talk('aaaaaaaa', 9, no(12)); talk('cccccccc', 2, no(1)); ok('collect'); judge(); ok('import'); onTrial(); assert.match(line(ok('report')), /fewer: keep/);
+  conf((c) => { c.trial.since = at(30, 0); }); assert.match(line(ok('report')), /no baseline/);
+});
+
+test('the report says that choosing the biggest subject makes a drop by chance likelier', () => { baseline(); assert.match(ok('report'), /If you chose this subject because it was the biggest[\s\S]*1 in 6[\s\S]*1 in 4/); });
+
+test('exclude: spaces, dots, case and paths work as people type them; the folders are named, an entry that matches none is a warning, and it holds after collect', () => {
+  ok('init'); talk('aaaaaaaa', 2, ['secret work'], '-Users-x-client-acme'); talk('bbbbbbbb', 2, ['open work'], '-Users-x-site');
+  for (const x of ['client acme', 'Client-Acme', 'client_acme', 'client.acme', '/Users/x/client acme', 'client-acme/']) {
+    conf((c) => { c.exclude = [x]; }); assert.match(ok('status'), /^1 messages not counted yet[\s\S]*Left out by "[^"]*": -Users-x-client-acme/, x);
+  }
+  conf((c) => { c.exclude = ['client-acne']; }); assert.match(ok('status'), /WARNING: "client-acne" in exclude matches no project/);
+  conf((c) => { c.exclude = ['  ']; }); assert.match(run('status').out, /^ERR .*exclude/); conf((c) => { c.exclude = []; });
+  ok('collect'); judge(); conf((c) => { c.exclude = ['client acme']; }); assert.match(run('import').out, /ERR .*exclude.*discard/); assert.ok(!fs.existsSync(path.join(home, 'data', 'ledger.jsonl')));
+});
+
+test('a quote is 1 to 20 whole words of the message', () => {
+  ok('init'); const long = `No, goal ${'very '.repeat(40)}wrong`; talk('aaaaaaaa', 2, ['Start', long]); ok('collect');
+  for (const q of [long, ' ', 'o', 'oal', 7, null]) { judge((r) => [{ ...r[0], quote: q }, r[1]]); const r = run('import'); assert.equal(r.code, 1, String(q)); assert.match(r.out, /quote/); }
+  judge((r) => [null, ...r]); assert.equal(run('import').code, 1); judge((r) => [{ ...r[0], quote: 'No, goal very' }, r[1]]); ok('import');
+});
+
+test('a rule label counts whether its id is written as a number or as text', () => {
+  ok('init'); conf((c) => { c.rules = [{ id: 1, short: 'Ask', text: 't', counts: 'c', notCounts: 'n', since: at(0, 0) }]; }); talk('aaaaaaaa', 2, ['Start', 'No, a', 'No, b']); ok('collect');
+  judge((r) => [...r.slice(0, -1).map(({ group, ...x }, i) => ({ ...x, rule: i ? 1 : '1' })), r.at(-1)]); ok('import'); assert.match(ok('report'), /\| 1\. Ask \| 2\/2 /);
+});
+
+test('messages typed while Claude works count; summaries, helper and hidden lines do not; an odd line stops nothing', () => {
+  ok('init'); const q = (ts, prompt, origin, commandMode) => ({ type: 'attachment', timestamp: ts, attachment: { type: 'queued_command', prompt, origin, commandMode, timestamp: ts } });
+  session('aaaaaaaa', [null, 7, { type: 'user', timestamp: 5, origin: { kind: 'human' }, message: { content: 'numeric time' } }, { type: 'user', timestamp: at(2, 0), origin: { kind: 'human' }, message: { content: { a: 1 } } },
+    { type: 'user', timestamp: at(2, 1), origin: { kind: 'human' }, message: { content: [null, { type: 'text', text: 'Typed one' }] } }, claude(at(2, 2), 'a', 'ok'), q(at(2, 3), 'Typed while working', { kind: 'human' }, 'prompt'), q(at(2, 4), [{ type: 'text', text: 'Typed with a picture' }], { kind: 'human' }, 'prompt'),
+    q(at(2, 5), 'a helper is done', { kind: 'task-notification' }, 'task-notification'), q(at(2, 6), 'from a peer', { kind: 'peer' }, 'prompt'),
+    ...['isMeta', 'isSidechain', 'isCompactSummary'].map((k, i) => ({ ...user(at(2, 7 + i), `hidden ${k}`), [k]: true }))]);
+  assert.match(ok('status'), /^3 messages not counted yet/); ok('cost');
+});
+
+test('the work folder holds no full reply of Claude; waiting batches are named; an import that is run again does not compare the judge with itself', () => {
+  ok('init'); session('aaaaaaaa', [user(at(2, 0), 'Start'), claude(at(2, 1), 'a', `begin ${'x '.repeat(400)}MIDDLE ${'y '.repeat(400)}end`), user(at(2, 2), 'No, goal is a list')]); ok('collect');
+  assert.doesNotMatch(fs.readdirSync(path.join(home, 'data', 'work')).map((f) => fs.readFileSync(path.join(home, 'data', 'work', f), 'utf8')).join(''), /MIDDLE/); assert.match(ok('status'), /batches .* still wait/);
+  judge(); const w = path.join(home, 'data', 'work'), copy = `${w} copy`; fs.cpSync(w, copy, { recursive: true }); ok('import'); fs.renameSync(copy, w); ok('import');
+  assert.equal(ledger().length, 2); assert.ok(!fs.existsSync(path.join(home, 'data', 'control.jsonl')));
 });
 
 test('the arithmetic: exact chance, the smallest visible drop, each verdict', () => {
@@ -100,8 +165,8 @@ test('the arithmetic: exact chance, the smallest visible drop, each verdict', ()
   assert.ok(chance(3000, 30000, 100, 30000) < 1e-6 && chance(3000, 30000, 3000, 30000) > 0.9, 'large counts do not underflow');
   assert.equal(visibleDrop(79, 1759, 1000), 31); assert.equal(visibleDrop(1, 1759, 1000), -1);
   const v = (a, more = {}) => verdict({ b: 79, nb: 1759, a, na: 1000, min: 1000, minCorrections: 8, ...more });
-  assert.deepEqual([v(20), v(45), v(70), v(20, { na: 999 }), v(20, { judge: 'milder' }), v(20, { judge: 'stricter' }), v(0, { b: 0 })],
-    ['fewer: keep', 'no clear change', 'more: rework', 'too early', "can't tell: the judge was milder", 'fewer: keep', 'never seen']);
+  assert.deepEqual([v(20), v(45), v(70), v(20, { na: 999 }), v(20, { judge: 'milder' }), v(20, { judge: 'stricter' }), v(0, { b: 0 }), v(20, { judge: 'unchecked' }), v(70, { judge: 'unchecked' }), v(45, { judge: 'unchecked' }), v(20, { b: 0, nb: 0 })],
+    ['fewer: keep', 'no clear change', 'more: rework', 'too early', "can't tell: the judge was milder", 'fewer: keep', 'never seen', "can't tell: the judge could not be compared", "can't tell: the judge could not be compared", 'no clear change', 'no baseline']);
 });
 
 test('cost counts each reply once over its lines and forks, prices cache and long prompts, and keeps rows of deleted sessions', () => {

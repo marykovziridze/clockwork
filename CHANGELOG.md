@@ -13,8 +13,8 @@ In plain words, third change: Clockwork can test your own setup. `/clockwork-ses
 
 **Added (the learning loop)**
 - `/clockwork-sessions:learn` and `plugin/learn/learn.mjs`: `init`, `status`, `collect`, `import`, `discard`, `report`, `trial start|stop`, `cost`, `size`. It belongs to the user, not to a project: settings and data live in `~/.claude/clockwork-learn/`, and nothing is installed into a project. It changes no rule itself.
-- One change at a time: a second `trial start` is refused. A report says how large a drop your number of messages can show, and "can't tell" when a judge marked very differently from the last one.
-- Only messages Claude Code marks as typed by a person count, never scripts or scheduled runs.
+- One change at a time: a second `trial start` is refused. A report says how large a drop your number of messages can show, and "can't tell" when a judge marked very differently from the earlier one or could not be compared with it. It also says that a subject chosen for being the biggest often drops by chance.
+- Only messages Claude Code marks as typed by a person count, also those typed while Claude is working; never scripts or scheduled runs.
 - Not proven: no change has finished a trial with it. See [docs/learn.md](docs/learn.md).
 
 In plain words, second change: a builder's "build ok · test ok" is no longer its own word. One command, `node .claude/tools/isolate.mjs check`, has the tool run the project's configured build, lint and test and record what happened for that commit; `🔧 BUILT` is taken only with that record, and the row says `checks: build ok, test ok (tool ran them on abc1234)`.

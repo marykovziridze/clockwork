@@ -32,7 +32,7 @@ Six outcome tasks, one run each with and without Clockwork. One run shows a clea
 - a real night on this version: none since 2026-10-19, so none with the isolate tool, the task records, `verdict`, the takeover or the morning report; and no usage-limit reset during a night;
 - 16 of the 22 outcome tasks in `evals/` on a real model, among them every task on whether a real verifier finds a planted bug, on a night, and on what the client said (`evals/run.mjs` bills real sessions);
 - any outcome task more than once, or on another model than Sonnet;
-- the learning loop (`plugin/learn/`) end to end: its counting was compared with the author's own version on 1,759 real messages and gave the same shares (2026-12-21), but no judge has labelled through this version, and no change has finished a trial;
+- the learning loop (`plugin/learn/`) end to end: its counting was compared with the author's own version on 1,759 real messages and gave the same shares (2026-12-21); since then it also counts messages typed while Claude is working. No judge has labelled through this version, and no change has finished a trial;
 - `claude -w` with a name used a second time: whether the overwritten branch keeps its reflog is not known (see [how-it-works.md](how-it-works.md), "A worktree name used twice");
 - a real `claude -w` session writing tasks;
 - the verify, intake and onboarding workflows on a real model (their tests use mocks);

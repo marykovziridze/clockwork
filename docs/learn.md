@@ -18,7 +18,7 @@ It suggests; you decide. It works across all your projects and installs nothing 
 | `rules` | optional: rules you want counted by name (`id`, `short`, `text`, `since`, `counts`, `notCounts`) |
 | `trialMessages` | messages before a verdict (1,000) |
 | `limits` | words for your rule files and for each note, and the note folders to watch |
-| `exclude` | parts of project folder names to leave out |
+| `exclude` | projects to leave out: a path or part of one. `status` names the folders each entry leaves out |
 | `prices` | list prices with their date and source; check them now and then |
 
 To take it to another computer, copy `config.json`. Leave `data/` behind: it quotes your sessions.
@@ -28,8 +28,9 @@ To take it to another computer, copy `config.json`. Leave `data/` behind: it quo
 - It sees only what you correct, not mistakes you never mention.
 - Small effects stay invisible. The report says how large a drop your numbers can show.
 - It does not know that one week held more design work than another.
-- Judges differ. Each count reads about 300 earlier messages again; if the new judge marks far more or fewer, the verdict can be "can't tell".
-- Claude Code deletes session files after 30 days by default (`cleanupPeriodDays`), so count at least monthly.
-- Counting uses tokens: agents read every new message.
+- Judges differ. Each count reads 300 to 900 messages from before the change again. If the new judge marks far more or fewer, or too few can be compared, the verdict is "can't tell".
+- That needs the old session files, and Claude Code deletes them after 30 days by default. Set `cleanupPeriodDays` to 90 in its settings while a change is on trial, and count at least monthly.
+- **Chance.** The biggest subject is often big partly by luck, and then drops by itself. Simulated with ten equally common subjects and no real change, about 1 in 6 trials still said "fewer: keep" with 1,000 messages before the change, and 1 in 4 with 500. Looking again and again adds to it.
+- Counting uses tokens: agents read every new message, and what they read goes to your model provider like any conversation.
 
 **Not proven yet:** no change has finished a trial with it.
