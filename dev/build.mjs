@@ -24,7 +24,7 @@ const TARGETS = {
   'guard-bash': {
     out: 'plugin/templates/claude/hooks/guard-bash.mjs',
     order: ['context', 'parse-shell', 'normalize', 'inputs', 'powershell', 'flatten', 'git', 'production-helpers', 'production-table',
-      'production-verdict', 'guard-paths', 'guard-writes', 'git-checks', 'scripts', 'evaluate', 'config', 'main'],
+      'production-verdict', 'guard-paths', 'guard-writes', 'git-checks', 'unsaved', 'scripts', 'evaluate', 'config', 'main'],
     // What guard-bash.mjs exports (the tests and other kit tools import these).
     public: ['OLD_DEFAULT_PATTERNS', 'PRODUCTION_TABLE', 'TABLE_PROGS', 'commandTexts', 'configBroken', 'configOffloaded',
       'configShapeError', 'ctxFromConfig', 'deployScriptReport', 'directUpload', 'effectWord', 'evaluate', 'guardFileWrite', 'isDeployScript',

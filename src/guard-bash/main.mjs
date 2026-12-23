@@ -275,6 +275,7 @@ async function main() {
     projectDir: process.env.CLAUDE_PROJECT_DIR || cwd,
     overnight: process.env.OVERNIGHT === '1',
     powershell,
+    sessionId: typeof input.session_id === 'string' ? input.session_id : '',
   };
   if (ctx.overnight) { ctx.stateDir = stateDir(cwd); ctx.stopped = nightStopped(ctx.stateDir); nightSeen(input, ctx.stateDir, cwd); }
   // Read every call (one small file), so a broken clockwork.json is named every time, not only when a pattern counts.
