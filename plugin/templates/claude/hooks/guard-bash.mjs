@@ -2304,8 +2304,13 @@ function noteOf(ctx) {
 }
 // The changed files (tracked or new) these pathspecs name, as paths from the top of the checkout. Before the first
 // commit there is nothing to compare with: then every file git tracks counts.
-const changedIn = (ctx, dir, specs) => (specs.length ? [...listOf(ctx, dir, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...specs]) || listOf(ctx, dir, ['ls-files', '--full-name', '-z', '--', ...specs]) || [],
-  ...listOf(ctx, dir, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ...specs]) || []] : []);
+// null: git refuses one of the pathspecs (a path outside the checkout, say), and then `git add` takes none of them.
+function changed(ctx, dir, specs) {
+  if (!specs.length) return [];
+  const known = listOf(ctx, dir, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...specs]) || listOf(ctx, dir, ['ls-files', '--full-name', '-z', '--', ...specs]);
+  return known && [...known, ...listOf(ctx, dir, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ...specs]) || []];
+}
+const changedIn = (ctx, dir, specs) => changed(ctx, dir, specs) || [];
 const topOf = (ctx, dir) => { const m = (ctx.unsavedTops ||= new Map()); if (!m.has(dir)) { const t = listOf(ctx, dir, ['rev-parse', '--show-toplevel'])?.[0]; m.set(dir, t ? realp(t) : ''); } return m.get(dir); };
 
 // Called for every git command of the line, in order. `line` (one Map per line) keeps the steps that change the index
@@ -2331,16 +2336,18 @@ function unsavedCommit(e, g, ctx, line) {
     const s = here[i], drop = (specs) => { for (const f of changedIn(ctx, s.dir, specs)) at.staged.delete(f); };
     if (s.sub === 'restore') { if (s.flags.includes('-S') || s.flags.some((f) => isLong(f, '--staged', 4))) drop(s.pos); continue; }
     if (s.sub === 'reset') {
-      if (s.flags.includes('--soft')) continue;
+      if (s.flags.includes('--soft') || s.flags.includes('-p') || s.flags.includes('--patch')) continue; // which hunks go is not known: nothing is taken off
       const rev = s.pos.length && (/^(HEAD|@)([~^@{].*)?$/.test(s.pos[0]) || !!listOf(ctx, s.dir, ['rev-parse', '--verify', '-q', `${s.pos[0]}^{commit}`])), paths = rev ? s.pos.slice(1) : s.pos;
       if (paths.length) drop(paths); else { at.staged.clear(); at.blind = false; }
       continue;
     }
-    const specs = []; // steps that add, one after the other in one folder, are asked about together
-    for (; i < here.length && here[i].dir === s.dir && ['add', 'stage', 'rm', 'mv'].includes(here[i].sub); i++) { at.blind ||= here[i].blind; specs.push(...(here[i].sub === 'mv' ? here[i].pos.slice(0, -1) : here[i].pos)); }
-    i--;
-    // one wrong name makes git refuse only its own step, so nothing is concluded from it here
-    for (const f of changedIn(ctx, s.dir, specs)) at.staged.add(f);
+    // Steps that add, one after the other in one folder, are asked about together, but not one with a pathspec that
+    // starts with ":" (it may exclude, and would then exclude for all). Git refuses one: each is asked about by itself.
+    const adds = (x) => ['add', 'stage', 'rm', 'mv'].includes(x.sub), alone = (x) => x.pos.some((f) => f.startsWith(':')), names = (x) => (x.sub === 'mv' ? x.pos.slice(0, -1) : x.pos);
+    let end = i + 1; if (!alone(s)) while (end < here.length && here[end].dir === s.dir && adds(here[end]) && !alone(here[end])) end++;
+    const group = here.slice(i, end); i = end - 1;
+    if (group.some((x) => x.blind)) at.blind = true;
+    for (const f of changed(ctx, s.dir, group.flatMap(names)) || group.flatMap((x) => changedIn(ctx, x.dir, names(x)))) at.staged.add(f);
   }
   const own = changedIn(ctx, dir, pos), files = new Set(mine.files), folders = mine.files.filter((f) => f.endsWith('/')), theirs = (f) => files.has(f) || folders.some((d) => f.startsWith(d));
   const only = (pos.length > 0 || blind) && !flags.includes('-i') && !flags.some((f) => isLong(f, '--include', 5));

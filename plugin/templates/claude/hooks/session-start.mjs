@@ -297,7 +297,7 @@ function savedFacts(gitDir, lines, warnings) {
 // What is uncommitted now, in this session's checkout and the main one, is not this session's work: noted for the guard
 // (guard-bash.mjs unsavedCommit asks before a commit takes one of these files) and told to the session. Kept as it is on
 // compact and resume: what changed since is the session's own. The project's shared records are every session's to commit.
-const UNSAVED_MAX = 15e5; // characters of names in the note: the guard reads 2 MB of it
+const UNSAVED_MAX = 15e5; // bytes of names in the note: the guard reads 2 MB of it
 const SHARED = /(^|\/)(PM|\.claude\/\.state|\.claude\/reports|\.claude\/worktrees)\/|(^|\/)(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING|DECISIONS)(-ARCHIVE)?\.md$/;
 async function unsavedFacts(root, dirs, cfg, sessionId, source, lines, warnings) {
   const file = path.join(root, '.claude', '.state', `unsaved-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
@@ -315,9 +315,9 @@ async function unsavedFacts(root, dirs, cfg, sessionId, source, lines, warnings)
     if (!st.ok) { if (st.timedOut) warnings.push(`git did not list the uncommitted files of ${top}: a commit of another session's unfinished work will not be asked about`); continue; }
     const files = st.stdout.split('\0').filter(Boolean).map((l) => l.slice(3)).filter((f) => !SHARED.test(f) && !own.has(path.posix.basename(f)) && !f.startsWith(reports));
     const head = await git(top, ['rev-parse', 'HEAD']);
-    let room = UNSAVED_MAX / tops.size; const kept = files.filter((f) => (room -= f.length + 3) > 0); // git lists changed files first, then new ones
+    let room = UNSAVED_MAX / tops.size; const kept = files.filter((f) => (room -= Buffer.byteLength(JSON.stringify(f)) + 1) > 0); // git lists changed files first, then new ones
     if (kept.length < files.length) warnings.push(`${files.length} files are uncommitted in ${top}: the guard watches only ${kept.length} of them, so check what a commit takes`);
-    trees[top] = { head: head.ok ? head.stdout.trim() : '', files: kept };
+    trees[top] = { head: head.ok ? head.stdout.trim() : head.timedOut ? null : '', files: kept }; // '': no commit yet
     if (!files.length) continue;
     const shown = files.slice(0, 5).map((f) => f.replace(/[^\p{L}\p{N} ._/@+()[\]-]/gu, '?').slice(0, 90)).join(', ');
     lines.push(`${files.length} file${files.length === 1 ? '' : 's'} already had uncommitted changes when this session started, in ${top}: ${shown}${files.length > 5 ? ` and ${files.length - 5} more` : ''}. That is another session's or the user's own unfinished work: leave it as it is and out of your commits, even when asked to "commit everything", and name it to the user.`);

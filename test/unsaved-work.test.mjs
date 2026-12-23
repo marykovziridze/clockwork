@@ -104,6 +104,17 @@ test('find -exec, a move, picked hunks, a reset to a branch, a name that starts 
   p.g('add', HEADER); is(p, `git reset main && git add ${PAGE} && git commit -m x`, 'allow');
 });
 
+test('a path git refuses, or one that excludes, in one add does not hide the file named in another', () => {
+  const p = project(); p.start(); p.put(PAGE, 'new\n');
+  for (const c of [`git add ../outside.txt; git add ${HEADER}; git commit -m x`, `git add ''; git add ${HEADER}; git commit -m x`, `git add ':!components' && git add ${HEADER} && git commit -m x`, `git add ${HEADER} && git add ':(exclude)components' && git commit -m x`,
+    `git add app ':!components' && git add ${HEADER} && git commit -m x`, `git add ${HEADER}; git add /etc/hosts ':(foo)x'; git commit -m x`, `git add ${HEADER}\ngit reset -p\ngit commit -m x`]) { is(p, c, 'ask'); is(p, c, 'deny', { night: true }); }
+  is(p, `git add ../outside.txt; git add ${PAGE}; git commit -m x`, 'allow'); is(p, "git add app ':!components' && git commit -m x", 'allow');
+  // the code in a repository of its own below the project folder, the registry above it
+  const site = path.join(p.dir, 'site'); fs.mkdirSync(site); const g = (...a) => execFileSync('git', ['-C', site, ...a], { env: ENV, stdio: 'pipe' }); g('init', '-q', '-b', 'main'); p.put('site/a.txt', 'a'); p.put('site/b.txt', 'b'); g('add', 'a.txt', 'b.txt'); g('commit', '-q', '-m', 'x');
+  p.put('site/a.txt', 'theirs'); p.start('startup', { session_id: 's9' }, site); p.put('site/b.txt', 'own');
+  is(p, 'cd site\ngit add a.txt b.txt\ngit add ../.claude/TASKS.md\ngit commit -m x', 'deny', { night: true, session: 's9' }); is(p, 'cd site\ngit add b.txt\ngit add ../.claude/TASKS.md\ngit commit -m x', 'allow', { night: true, session: 's9' });
+});
+
 test('a long line of adds asks git a few times, not once per add; a git that hangs costs one wait', { skip: process.platform === 'win32' }, () => {
   const p = project(); p.start(); p.put(PAGE, 'new\n'); const bin = path.join(TMP, `slow${n}`), log = path.join(bin, 'log'); fs.mkdirSync(bin); const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8', env: ENV }).trim();
   const fake = (body) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> "${log}"\n${body}\n`, { mode: 0o755 });
@@ -114,7 +125,7 @@ test('a long line of adds asks git a few times, not once per add; a git that han
 });
 
 test('more names than the note holds: changed files stay watched, and the session is warned', () => {
-  const p = project(); const d = path.join(p.dir, 'out', 'x'.repeat(200)); fs.mkdirSync(d, { recursive: true }); for (let i = 0; i < 8000; i++) fs.writeFileSync(path.join(d, `f${i}`), '');
+  const p = project(); const d = path.join(p.dir, 'out', 'ж'.repeat(100)); fs.mkdirSync(d, { recursive: true }); for (let i = 0; i < 11000; i++) fs.writeFileSync(path.join(d, `f${i}`), '');
   assert.match(p.start(), /the guard watches only \d+ of them/); is(p, `git commit -m x -- ${HEADER}`, 'ask'); is(p, 'git add out && git commit -m x', 'ask');
 });
 
