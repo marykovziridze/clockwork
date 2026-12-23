@@ -4,7 +4,7 @@
 
 `node --test --test-timeout=360000 "test/*.test.mjs"` in the kit folder runs every test offline; a hung test fails after 6 minutes, the limit CI uses. Tests that need real projects or the `claude` binary run only with `CLOCKWORK_LIVE=1` and are skipped otherwise.
 
-CI (`.github/workflows/test.yml`) runs them on every push: branches on Linux (Node 22 and 24), main also on macOS, and both must pass; before a merge they also run on a Mac. Windows runs on main too but does not fail the build: on 2026-12-22, 257 of 1,754 Windows tests failed (101 of 1,344 on 2026-12-08), some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
+CI (`.github/workflows/test.yml`) runs them on every push: branches on Linux (Node 22 and 24), main also on macOS, and both must pass; before a merge they also run on a Mac. Windows runs on main too but does not fail the build: on 2026-12-23, 269 of 1,810 Windows tests failed and one test file ran out of time (257 of 1,754 on 2026-12-22, 101 of 1,344 on 2026-12-08), some because the tests assume macOS and some from real path bugs (a short `RUNNER~1` path and its long form are taken for two different folders).
 
 What CI proves on 2026-12-23 (main, commit `f11ee72`): every offline test passes on real Linux and macOS machines. On Linux the guard gives its recorded answer to each of 3,322 inputs (`dev/guard-corpus.mjs`; each is asked by day and overnight).
 

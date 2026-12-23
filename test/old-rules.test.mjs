@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { KIT, TOOL, ENV } from './task-kit.mjs';
 
-const REG = await import(TOOL);
+const REG = await import(pathToFileURL(TOOL).href);
 const PLUGIN = path.join(KIT, 'plugin'), TPL = path.join(PLUGIN, 'templates');
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-old-rules-')));
 after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
