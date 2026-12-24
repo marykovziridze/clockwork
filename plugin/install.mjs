@@ -701,7 +701,7 @@ function main() {
     const r = RETIRED[f];
     if (!r) { notices.push(soloUnused(f) ? `${f} is not used in solo mode — left in place; delete it by hand once its content is moved` : `${f} is no longer shipped by the kit — left in place; delete it by hand if nothing uses it`); continue; }
     if (!exists(P(f))) continue; // already gone: the manifest drops it
-    const edited = textHash(fs.readFileSync(P(f))) !== manifest.files[f];
+    const edited = !recMatches(fs.readFileSync(P(f)), manifest.files[f]);
     if (!edited) plan.push({ action: 'remove', dest: f, note: `${r.why}; no local edits` });
     else if (r.edited === 'move') plan.push({ action: 'remove', dest: f, backup: true, note: `${r.why}; edited locally: your copy is backed up first (merge your edits into the new file by hand)` });
     else { plan.push({ action: 'keep', dest: f, note: `${r.why}; edited locally, so left in place (delete it by hand if nothing uses it)` }); newFiles[f] = manifest.files[f]; }

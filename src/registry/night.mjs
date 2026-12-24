@@ -78,7 +78,7 @@ export function nightMark(root, cwd = '') {
 // command is shown in the report and in chat. Never throws; false = not written (no night, or the disk refused).
 const MAX_LINE = 500;
 const SAVE_GRACE = 30 * 60;
-const KEYISH = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|((?:authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)?\s*|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?\s*[=: ]\s*["']?))[^\s"'&]{6,}/gi;
+const KEYISH = /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|((?:authorization["']?\s*[:=]\s*(?:["']\s*)?(?:(?:bearer|basic|token)\s*)?|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?(?:\s*[=:]\s*|\s+)["']?))[^\s"'&]{6,}/gi;
 const cut = (s, n) => { const c = [...String(s ?? '').replace(/\s+/g, ' ').trim()]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : c.join(''); };
 function whatOf(root, tool, input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -400,7 +400,7 @@ function saveNight(root, r) {
         return { path: rel, wrote: true, provisional, replaced: true };
       }
       // the name kept being taken and gone again: stop here, not under the second name (that is another launch's)
-      if (!other) throw new Error(`${rel} could not be written: the name was taken and gone again ${3} times. Run registry.mjs night --write again`);
+      if (!other) throw new Error(`${rel} could not be written: the name was taken and gone again 3 times. Run registry.mjs night --write again`);
     }
   } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort: the temp copy never outlives a save */ } }
   throw new Error(`.claude/.state/reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);

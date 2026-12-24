@@ -1,5 +1,5 @@
 // guard-bash source: What a command line hands a program besides its words: standard input, xargs input, variables it set. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
-import { progName } from './normalize.mjs';
+import { progName, shellOptions } from './normalize.mjs';
 import { hidden } from './flatten.mjs';
 import { S } from './production-helpers.mjs';
 
@@ -121,14 +121,6 @@ export function startupFile(assigns, interactiveShell) {
 // (no script, `-s`, or a script that is standard input by name). Returns true when it reads standard input.
 const STDIN_NAME = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
 export function shellReadsStdin(args) {
-  for (let k = 0; k < args.length; k++) {
-    const s = args[k].s;
-    if (s === '--') return !args[k + 1] || STDIN_NAME.test(args[k + 1].s);
-    if (s === '-o' || s === '+o' || s === '-O' || s === '+O' || s === '--rcfile' || s === '--init-file') { k++; continue; }
-    if (/^-[A-Za-z]*s[A-Za-z]*$/.test(s)) return true;
-    if (s === '-') return true;
-    if (s.startsWith('-') || s.startsWith('+')) continue;
-    return STDIN_NAME.test(s);
-  }
-  return true;
+  const o = shellOptions(args);
+  return o.s || !args[o.at] || STDIN_NAME.test(args[o.at].s) || STDIN_NAME.test(args[o.at - 1]?.s || '');
 }

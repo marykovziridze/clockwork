@@ -5,13 +5,17 @@ import { MAX_DEPTH } from './context.mjs';
 // parseShell(src) -> flat list of simple commands in execution order:
 //   { words:[{s,dyn,quoted,br}], assigns:[string], redirs:[{op,target,body,quoted}], sep }
 // br: what stood inside each "${…}" of the word, in order (the word's text keeps the marker only).
+// brackets: the "( … )" it stands in, outermost first (an object each; the first 40);
+// after: how many words of its first command stand before it ("if ( … )").
 // sep = the operator that came before the command (null | '&&' | '||' | ';' | '\n' | '|' | '&').
 export function parseShell(src, initSep = null, depth = 0) {
   const out = [];
   if (depth > MAX_DEPTH) return out;
+  brackets = [];
   parseInto(src, 0, null, out, initSep, depth);
   return out;
 }
+let brackets = []; // open at this point of the text; a "$( … )" inside a bracket stands in it too
 
 function parseInto(src, start, closer, out, initSep, depth) {
   const n = src.length;
@@ -20,7 +24,8 @@ function parseInto(src, start, closer, out, initSep, depth) {
   let sepForCmd = initSep;
   let w = null;
   let pendingRedir = null;
-  const pendingHeredocs = [];
+  const pendingHeredocs = [], outer = brackets.length;
+  const closed = () => { if (brackets.length > outer) brackets.pop(); };
 
   const ensureWord = () => { if (!w) w = { s: '', dyn: false, quoted: false, assign: false }; };
   // a quote or escape after "NAME=" keeps the word an env assignment (FOO="x y" git ...)
@@ -43,11 +48,11 @@ function parseInto(src, start, closer, out, initSep, depth) {
     endWord();
     pendingRedir = null;
     if (cmd.words.length || cmd.assigns.length || cmd.redirs.length) {
-      cmd.sep = sepForCmd;
+      cmd.sep = sepForCmd; cmd.brackets = brackets.slice(0, 40);
       out.push(cmd);
       sepForCmd = term;
       cmd = { words: [], assigns: [], redirs: [], sep: null };
-    }
+    } else if (sepForCmd === null && out.length) sepForCmd = term; // "(npm test); x": the operator after the bracket
   };
   const readHeredocs = () => {
     while (pendingHeredocs.length) {
@@ -168,14 +173,14 @@ function parseInto(src, start, closer, out, initSep, depth) {
       continue;
     }
     if (c === '(') { // a "(" that starts a word is a subshell opener ("time (cmd)", "! (cmd)", "(cmd)"); inside a word it is literal ("f(", "a=(1 2)")
-      if (!w) { i++; continue; }
+      if (!w) { brackets.push({ after: cmd.words.length }); i++; continue; }
       w.s += c; i++; continue;
     }
     if (c === ')') {
       endWord();
-      if (closer === ')') { finishCmd(null); return i + 1; }
-      if (!w && cmd.words.length === 0) { i++; continue; }
-      finishCmd(null); i++; continue;
+      if (closer === ')') { finishCmd(null); brackets.length = outer; return i + 1; }
+      if (w || cmd.words.length) finishCmd(null);
+      closed(); i++; continue;
     }
     if (c === '#' && !w) {
       while (i < n && src[i] !== '\n') i++;
@@ -183,7 +188,7 @@ function parseInto(src, start, closer, out, initSep, depth) {
     }
     ensureWord(); w.s += c; i++;
   }
-  finishCmd(null);
+  finishCmd(null); brackets.length = outer;
   return n;
 }
 

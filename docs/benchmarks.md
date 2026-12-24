@@ -106,7 +106,7 @@ Clockwork's process costs tokens: a task ID, a worktree, a file claim and the re
 | Benchmark | Without Clockwork, per run | With Clockwork, per run |
 |---|---|---|
 | Parallel and overnight | $0.16 | $0.24 |
-| Client memory | $0.15 | $0.19 |
+| Client memory | $0.14 | $0.19 |
 | Build quality | $0.16 (rules in `CLAUDE.md`: $0.20) | $0.22 to $0.35 |
 | Outcome tasks | $0.09 | $0.23 |
 

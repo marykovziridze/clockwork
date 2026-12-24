@@ -229,13 +229,14 @@ function clockworkRoot(start) {
 }
 
 // This project's registry file? (the session's own project, resolved to the main copy, or a worktree copy of it)
-// Registry files beyond the built-in names: whatever this project's clockwork.json idPrefixes names (solo: DECISIONS.md).
+// Registry files beyond the built-in names: whatever this project's clockwork.json idPrefixes names (solo: DECISIONS.md),
+// each with the archive `registry.mjs rotate` writes beside it.
 function idPrefixFiles(projectDir) {
   try {
     const f = path.join(projectDir, '.claude', 'clockwork.json');
     if (offloadState(f) === 'offloaded') return new Set();
     const p = JSON.parse(fs.readFileSync(f, 'utf8')).idPrefixes;
-    return new Set(Object.values(p && typeof p === 'object' ? p : {}).filter((x) => typeof x === 'string'));
+    return new Set(Object.values(p && typeof p === 'object' ? p : {}).filter((x) => typeof x === 'string').flatMap((x) => [x, x.replace(/(?:-ARCHIVE)?\.md$/, '-ARCHIVE.md')]));
   } catch { return new Set(); }
 }
 export function registryOfProject(file, projectDir, registryDir = '.claude') {

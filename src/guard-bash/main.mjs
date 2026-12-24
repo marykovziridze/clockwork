@@ -29,11 +29,12 @@
 // In a main checkout that other worktrees use, commands that throw away uncommitted work (reset --hard, restore of a
 // folder (checked on disk), a registry or PM file, clean -f) are asked about like checkout/switch (denied overnight).
 // Any session: a shell write onto a registry file (redirect, sed -i, perl -i, tee, cp/mv/rm) is asked (denied
-// overnight): registries are written by registry.mjs only (AGENTS.md hard rule 3).
+// overnight): registries are written by registry.mjs only (AGENTS.md hard rule 3). So is a commit that also runs when the
+// check before it failed, because a pipe hid the result (piped-checks.mjs).
 //
 // Not covered (a seatbelt, not a boundary; the permission system and auto mode are the other layers):
 // `$VAR add -A` (program unknown), git inside `bash script.sh`, `node -e 'execSync("git ...")'`, `echo … | node`,
-// git aliases, shell functions, and what a script run by name does (`./up.sh` is not read; `bash up.sh` is: WHY.md).
+// git aliases, shell functions, and by day what a script does (`./up.sh`, `bash up.sh`, `npm run x` are read overnight).
 // What a program is handed outside its words (xargs input, a shell's standard input, a variable or BASH_ENV set for an
 // inner shell, `script`) is read where the command line holds it; where it does not (`curl ... | sh`, `cat x | xargs
 // env`) the command is asked about by day and refused overnight (inputs.mjs).
@@ -251,7 +252,7 @@ function bentCheck(command, powershell = false, cwd = undefined) {
   return sets || /(?:^|[\s;&|(])env\s+(?:-\S+\s+)*[A-Za-z_]\w*=/.test(command) || /\$env:\w+\s*=/i.test(command) ? why : null;
 }
 
-async function main() {
+export async function main() {
   let raw = '';
   if (!process.stdin.isTTY) {
     const got = await readStdin();
@@ -314,7 +315,7 @@ async function main() {
 
 // `node guard-bash.mjs --explain "<command>"`: the verdict by day and overnight for this project, and the rule that
 // matched, so a user can check a productionPatterns or notProduction entry before a night depends on it.
-function explain(command) {
+export function explain(command) {
   const cwd = process.cwd();
   const cfg = loadConfig(process.env.CLAUDE_PROJECT_DIR || cwd);
   const lines = [`command: ${command}`];

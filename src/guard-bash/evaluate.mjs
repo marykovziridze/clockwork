@@ -4,12 +4,14 @@ import { parseShell } from './parse-shell.mjs';
 import { PS_NET_WRITE, PS_OPAQUE_TEXT, opaque } from './powershell.mjs';
 import { POSITIONAL, flatten } from './flatten.mjs';
 import { R, effectiveDir, parseGit } from './git.mjs';
+import { posOf } from './production-helpers.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { INTERP, directUpload, effectWord, inlineDeploy, isDeployScript, offloadedScript, tableVerdict, unknownEffect, uploadingScript } from './production-verdict.mjs';
 import { REG_NAME_IN_CODE, readSmall, registryWrite } from './guard-paths.mjs';
 import { cmdText, commandTexts, compilePatterns, guardFileWrite, guardTaint, psTextGuardWrite } from './guard-writes.mjs';
-import { afterStopOK, isErrexit, isPure, prodBranchSet, pushInfo } from './git-checks.mjs';
+import { afterStopOK, checkGit, isErrexit, isPure, prodBranchSet, pushInfo } from './git-checks.mjs';
 import { unsavedCommit } from './unsaved.mjs';
+import { maskedCheck } from './piped-checks.mjs';
 import { killsNightHelper, prodEnvMigrate, viaScript, worktreeForce } from './scripts.mjs';
 import { escRe } from './config.mjs';
 
@@ -86,6 +88,8 @@ export function evaluate(command, ctx) {
     if (g) findings.push(...checkGit(e, g, ctx));
     const unsaved = g && unsavedCommit(e, g, ctx, index);
     if (unsaved) findings.push(unsaved);
+    const masked = g && g.sub === 'commit' && !e.args.includes('--dry-run') && maskedCheck(res, k, command, ctx);
+    if (masked) { const why = R.masked(cmdText(e, g), masked, !!ctx.powershell); findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${why}` } : { ask: why }); }
     const text = cmdText(e, g);
     // Order (deploy-guard-design.md section 2): notProduction and the exact previewDeploy first, then the table, then
     // the project's patterns, then effect words.

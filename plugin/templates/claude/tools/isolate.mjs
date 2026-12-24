@@ -63,10 +63,10 @@ class Refusal extends Error { constructor(message, exit = 1) { super(message); t
 const tmpRoot = () => fs.realpathSync(os.tmpdir());
 const git = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 
-// verify.minFreeGb from the clockwork.json next to this tool's folder; anything but a positive number is the default.
 // This file's real place (a symlink to it, even with node --preserve-symlinks-main, leads here), and its project.
 const SELF = fs.realpathSync(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(path.dirname(path.dirname(SELF)));
+// verify.minFreeGb from the clockwork.json next to this tool's folder; anything but a positive number is the default.
 export function minFreeGb(configFile = path.join(path.dirname(SELF), '..', 'clockwork.json')) {
   try {
     const n = JSON.parse(fs.readFileSync(configFile, 'utf8'))?.verify?.minFreeGb;

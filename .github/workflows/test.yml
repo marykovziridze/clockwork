@@ -27,7 +27,7 @@ jobs:
           node-version: '22'
       - name: No code file grows past its size limit
         run: node dev/check-size.mjs
-      - name: guard-bash.mjs and onboard.mjs are built from src/ and each module imports what it uses
+      - name: guard-bash.mjs, registry.mjs and onboard.mjs are built from src/ and each module imports what it uses
         run: node dev/build.mjs --check
 
   guard-corpus:
@@ -50,7 +50,7 @@ jobs:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # Windows is not green yet (2026-12-08: about 105 failures, a mix of tests that assume macOS and real path bugs).
+    # Windows is not green yet (the count is in docs/status.md: a mix of tests that assume macOS and real path bugs).
     # It runs on every push to main so the count is visible, but does not fail the build until its own step fixes it.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { explain, main } from './main.mjs';
 
 // ---------------------------------------------------------------- git helpers
 export function parseGit(args) {
@@ -92,6 +93,8 @@ export const R = {
   addSweep: (what) => `Blocked: "git add ${what}" stages every file in the checkout, including other sessions' unfinished work. Stage exact paths instead: git add <file> <file> && git commit -m "…".`,
   commitAll: 'Blocked: "git commit -a" stages every tracked change, including other sessions\' work. Stage exact paths first: git add <file> <file> && git commit -m "…".',
   unsaved: (t, list, unread, dark) => `${dark ? 'Blocked during an overnight run: ' : ''}"${t.length > 160 ? `${t.slice(0, 160)}…` : t}" ${unread ? 'takes files whose names cannot be read from the command line, so it could commit' : 'would commit'} ${list}: uncommitted already when this session started, so another session's or the user's own unfinished work. Commit only what this session changed, by path (git commit -m "…" -- <file>), and name the rest to the user${dark ? ' in the handover.' : '. Approve only if the user wants those changes in this commit too.'}`,
+  masked: (t, check, ps) => `"${t.length > 80 ? `${t.slice(0, 80)}…` : t}" also runs when "${check}" failed: its output goes into a pipe, and a pipe reports only its last command. Let the commit wait for the check: ${ps
+    ? `${check} | Select-Object -Last 20; if ($LASTEXITCODE -eq 0) { git commit … }.` : `set -o pipefail; ${check} | tail -20 && git add <file> && git commit -m "…".`}`,
   noVerify: 'Blocked: git hooks must not be skipped (--no-verify, -n, core.hooksPath, HUSKY=0). Fix what the hook reports, then commit again. If the gate itself is broken, tell the user; do not bypass it.',
   stash: 'Blocked: "git stash" is shared by every worktree and has swallowed other sessions\' files. Commit on your own branch (git add <file> && git commit) or work in your own worktree (claude -w <task>).',
   forceMain: 'Blocked: this push rewrites, overwrites or deletes main, which every session builds on. Push your own branch (git push -u origin <branch>) and open a pull request. If main really needs a rewrite, the user runs it themselves.',

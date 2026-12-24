@@ -277,6 +277,10 @@ test('an empty commands.previewDeploy is a WARN naming how to get a preview; a s
   const fx = fixture();
   fs.writeFileSync(path.join(fx.project, '.claude/clockwork.json'), JSON.stringify({ stack: 'nextjs', commands: { previewDeploy: 'vercel deploy' }, overnight: { stopAt: '06:00', sessionName: 'x-overnight' } }));
   has(run(fx, ['--dry-run']).out, /PASS {2}clockwork\.json commands\.previewDeploy is set/);
+  // no web page: the verifier's `checks` route closes the task, so the launch does not say that every item ends FLAGGED
+  fs.writeFileSync(path.join(fx.project, '.claude/clockwork.json'), JSON.stringify({ stack: 'other', commands: {}, overnight: { stopAt: '06:00', sessionName: 'x-overnight' } }));
+  const other = run(fx, ['--dry-run']).out;
+  has(other, /WARN {2}clockwork\.json commands\.previewDeploy is empty \(stack other\): fine for a project without a web page/); assert.doesNotMatch(other, /every item ends FLAGGED/);
 });
 
 test('usage errors exit 2', opts, () => {

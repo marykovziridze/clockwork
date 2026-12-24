@@ -196,7 +196,7 @@ function importLabels(c) {
   if (!fs.existsSync(WORK)) refuse('no batches: run collect first');
   const idx = new Map(readL(path.join(WORK, 'index.jsonl')).map((m) => [m.id, m])), add = [], bad = [];
   const out = [...idx.values()].find((m) => excludedBy(c, m.project)); if (out) refuse(`exclude now leaves out ${out.project}, which is in these batches: run discard, then collect again`);
-  const at = JSON.parse(fs.readFileSync(path.join(WORK, 'count.json'), 'utf8')).at;
+  let at; try { at = JSON.parse(fs.readFileSync(path.join(WORK, 'count.json'), 'utf8')).at; } catch { refuse('the last collect did not finish (its count.json is missing or unreadable): run discard, then collect again'); }
   for (const b of fs.readdirSync(WORK).filter((f) => /^batch-\d+\.txt$/.test(f)).sort()) {
     const ids = [...fs.readFileSync(path.join(WORK, b), 'utf8').matchAll(/^\[([0-9a-f]{10})\]$/gm)].map((x) => x[1]).filter((i) => idx.has(i));
     const file = path.join(WORK, b.replace('batch', 'labels').replace('.txt', '.jsonl')); if (!fs.existsSync(file)) { bad.push(`${b}: no labels file`); continue; }

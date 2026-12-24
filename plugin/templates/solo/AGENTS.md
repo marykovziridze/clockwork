@@ -7,7 +7,7 @@ Tool-neutral project rules. Solo mode: no client; the user owns it and is the on
 - Build: `{{commands.build}}` · lint: `{{commands.lint}}` · test: `{{commands.test}}`
 - Preview deploy: `{{commands.previewDeploy}}` · production deploy: `{{commands.productionDeploy}}` (the user only)
 - Empty command = none set up: say so, never guess.
-- Tools (registry.mjs, overnight.sh, measure.js): `node .claude/tools/<tool>` from the project or worktree root, any shell (no `.claude/tools` there: the absolute path session start prints).
+- Tools (registry.mjs, isolate.mjs, cleanup.mjs; `bash` overnight.sh): `node .claude/tools/<tool>` from a project or worktree root, any shell (else: the absolute path session start prints).
 - First session: fill each `{{…}}` in `.claude/rules/design-system.md` from the design source (tokens, theme.json, Tailwind, Figma variables); the user gives each "decide per project" value.
 
 ## Session lifecycle

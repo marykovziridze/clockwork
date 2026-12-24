@@ -35,7 +35,7 @@
 //   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
-//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
+//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; prints the place and the match's first 4 characters)
 //   --root <dir> before or after the command: use <dir>'s registries (a staging copy), like CLOCKWORK_ROOT=<dir>
 //   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
 //   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
@@ -94,7 +94,9 @@ function cmdPort(ctx, a) {
   pids = [...new Set(pids)];
   return pids.length ? `port ${port}: pid ${pids.join(', ')} (stop only a server you started: kill <pid>)` : `port ${port}: nothing listening`;
 }
-const SECRET_RE = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
+// "sk-" at the end of a word (task-…, risk-…, disk-…) starts no key; right after an escaped line end or sign (\nsk-…,
+// %20sk-…) it can.
+const SECRET_RE = /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
 function cmdSecrets(ctx, a) {
   const target = a._[1];
   if (!target) refuse('usage: secrets <file-or-folder>');

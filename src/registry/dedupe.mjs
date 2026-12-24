@@ -1,7 +1,7 @@
 // registry source: dedupe and backup: one row per ID, and registry backups. Built into plugin/templates/claude/tools/registry.mjs by dev/build.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { refuse, say } from './defs.mjs';
+import { REGISTRIES, refuse, say } from './defs.mjs';
 import { exists, keyOf, offloadNote, offloadState, sha, stampNow, today } from './helpers.mjs';
 import { archiveOf, regPath } from './config.mjs';
 import { readReg, statusOf } from './parse.mjs';

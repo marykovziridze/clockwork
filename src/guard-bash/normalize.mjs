@@ -7,7 +7,7 @@ import { RUNNERS, RUNNER_BUILTIN } from './production-verdict.mjs';
 
 // ---------------------------------------------------------------- normalising commands
 export const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '{', '}', '!']);
-export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh']);
 // One normaliser for a program name, on every platform and for both tools (deploy-guard-design.md section 6, verify-g1
 // N10): the last path segment (split on / and \), lower case (default macOS and Windows disks ignore case), one trailing
 // .exe/.cmd/.bat/.com/.ps1 removed (npm writes .cmd and .ps1 shims on Windows), and a name@version suffix removed
@@ -28,6 +28,18 @@ function skipFlags(words, argFlags = new Set()) {
     if (argFlags.has(f)) i++;
   }
   return words.slice(i);
+}
+
+// env -S '<text>' (-S<text>, -iS …, --split-string=…): env splits the text into words, which take its place. Quotes
+// group, and ${NAME} is env's own variable (GNU coreutils manual, "env invocation"; the macOS one works the same).
+const ENV_SPLIT = /^(?:-[0iv]*S|--split-string(?:=|$))/;
+function splitEnvText(w) {
+  const out = [];
+  for (const m of w.s.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\])+/gs)) {
+    const s = m[0].replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs, (x, one, two, esc) => one ?? (two !== undefined ? two.replace(/\\(.)/gs, '$1') : esc));
+    out.push({ s, dyn: w.dyn ? /[$`]/.test(s) : /\$\{/.test(m[0]), quoted: false });
+  }
+  return out;
 }
 
 // Returns the words after the wrapper, or null when the command does not run anything (e.g. `command -v`).
@@ -63,16 +75,23 @@ export function unwrap(prog, words, assigns) {
       // env's OWN options only (before the program): -u NAME / -uNAME / --unset[=]NAME removes a variable and -i / - removes
       // all of them; recorded as "NAME=" so changesNight (evaluate.mjs) sees OVERNIGHT go. The program's arguments are
       // never read here (grep -i is not env -i).
+      for (let k = 0; k < words.length && (words[k].s.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k].s)); k++) {
+        const w = words[k], m = ENV_SPLIT.exec(w.s);
+        if (!m) { if (/^(-u|-C|-P|-a|--unset|--chdir|--argv0)$/.test(w.s)) k++; continue; }
+        const glued = w.s.length > m[0].length || m[0].endsWith('='), text = glued ? { ...w, s: w.s.slice(m[0].length) } : words[k + 1];
+        words = [...words.slice(0, k), ...(/^-[0v]*i/.test(m[0]) ? [{ s: '-i', dyn: false, quoted: false }] : []), ...(text ? splitEnvText(text) : []), ...words.slice(k + (glued ? 1 : 2))];
+        k--;
+      }
       for (let k = 0; k < words.length; k++) {
         const w = words[k].s;
         if ((w === '-u' || w === '--unset') && words[k + 1]) { assigns.push(`${words[k + 1].s}=`); k++; }
         else if (/^-u./.test(w)) assigns.push(`${w.slice(2)}=`);
         else if (/^--unset=/.test(w)) assigns.push(`${w.slice(8)}=`);
         else if (/^(-i|--ignore-environment|-)$/.test(w)) assigns.push('OVERNIGHT=');
-        else if (/^(-C|-S|--chdir)$/.test(w)) k++;
+        else if (/^(-C|-P|-a|--chdir|--argv0)$/.test(w)) k++;
         else if (!w.startsWith('-') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) break;
       }
-      let rest = skipFlags(words, new Set(['-u', '-C', '-S', '--unset', '--chdir']));
+      let rest = skipFlags(words, new Set(['-u', '-C', '-P', '-a', '--unset', '--chdir', '--argv0']));
       while (rest.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0].s)) { assigns.push(rest[0].s); rest = rest.slice(1); }
       return rest;
     }
@@ -161,33 +180,56 @@ function pkgBin(words) {
 const DOCKER_RUN_VF = new Set(['-v', '--volume', '-w', '--workdir', '-e', '--env', '-p', '--publish', '--name', '--network', '--net', '--entrypoint', '-u', '--user', '--env-file', '--mount', '--platform', '-l', '--label',
   '--add-host', '--cpus', '-m', '--memory', '--restart', '-h', '--hostname', '--device', '--gpus', '--pull', '--cap-add', '--cap-drop', '--security-opt', '--tmpfs', '--ulimit', '--log-driver', '--log-opt', '--shm-size',
   '--ipc', '--pid', '--dns', '--link', '--volumes-from', '--cidfile', '--stop-signal', '--stop-timeout', '--expose', '--group-add', '--runtime', '-a', '--attach', '--detach-keys', '-c', '--cpu-shares', '--memory-swap']);
+// { lists, fed }: the inner command, and whether what this one reads on its standard input reaches it. With --entrypoint
+// there are two: that program with the words after the image (sh … -c "<text>"), and those words alone, which is what an
+// entry script (docker-entrypoint.sh npm publish) or tini (-- npm publish) runs; options without a "--" are the program's.
 export function innerCommand(prog, args) {
   if (prog === 'find') {
     const k = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a.s));
     if (k < 0) return null;
     const end = args.findIndex((a, j) => j > k && (a.s === ';' || a.s === '+' || a.s === '\\;'));
-    return args.slice(k + 1, end < 0 ? undefined : end).filter((a) => a.s !== '{}');
+    return { lists: [args.slice(k + 1, end < 0 ? undefined : end).filter((a) => a.s !== '{}')], fed: true };
   }
   if (prog !== 'docker' && prog !== 'podman') return null;
   let k = 0;
   while (k < args.length && args[k].s.startsWith('-')) { if (['-H', '--host', '-c', '--context', '--config', '-l', '--log-level'].includes(args[k].s)) k++; k++; }
-  let sub = args[k] && args[k].s;
+  let sub = args[k] && args[k].s, fed = false;
   if (sub === 'container') sub = args[++k] && args[k].s;
-  if (sub === 'compose') { k++; while (k < args.length && args[k].s.startsWith('-')) { if (['-f', '--file', '-p', '--project-name', '--profile', '--env-file'].includes(args[k].s)) k++; k++; } sub = args[k] && args[k].s; if (!['run', 'exec'].includes(sub)) return null; }
+  if (sub === 'compose') { k++; while (k < args.length && args[k].s.startsWith('-')) { if (['-f', '--file', '-p', '--project-name', '--profile', '--env-file'].includes(args[k].s)) k++; k++; } sub = args[k] && args[k].s; if (!['run', 'exec'].includes(sub)) return null; fed = true; }
   if (sub !== 'run' && sub !== 'exec') return null;
   k++;
-  while (k < args.length && args[k].s.startsWith('-')) { if (DOCKER_RUN_VF.has(args[k].s)) k++; k++; }
-  return args.slice(k + 1); // after the image (run) or the container (exec)
-}
-
-export function findDashC(args) {
-  for (let k = 0; k < args.length; k++) {
-    const s = args[k].s;
-    if (s === '--') return undefined;
-    if (/^-[A-Za-z]+$/.test(s) && s.includes('c')) return args[k + 1] ? args[k + 1].s : undefined;
-    if (s === '-o' || s === '+o' || s === '-O' || s === '+O') { k++; continue; }
-    if (!s.startsWith('-') && !s.startsWith('+')) return undefined;
+  let entry = null;
+  for (; k < args.length && args[k].s.startsWith('-'); k++) {
+    const f = args[k].s;
+    if (/^-[a-z]*i[a-z]*$/.test(f) || /^--interactive(=true)?$/.test(f)) fed = true;
+    if (f === '--entrypoint') entry = args[k + 1] || null; else if (f.startsWith('--entrypoint=')) entry = { ...args[k], s: f.slice(13) };
+    if (DOCKER_RUN_VF.has(f)) k++;
   }
-  return undefined;
+  const rest = args.slice(k + 1); // after the image (run) or the container (exec)
+  if (!entry || !entry.s) return { lists: [rest], fed };
+  const alone = rest[0]?.s.startsWith('-') ? rest.slice(rest.findIndex((w) => w.s === '--') + 1 || rest.length) : rest;
+  return { lists: [[entry, ...rest], alone], fed };
 }
 
+// A shell's own options, read as the shell does: every "o" or "O" in a cluster takes the next word (-eo pipefail), and
+// with a "c" the first word after all the options is the text to run. bash takes its long options with one dash too
+// (-login, -posix). { at: where that word stands, c, s, n, e: the letters set, pipefail }.
+const SHELL_LONG = /^--?(?:debug|debugger|dump-strings|dump-po-strings|help|init-file|login|noediting|noprofile|norc|posix|pretty-print|rcfile|restricted|verbose|version|wordexp)$/;
+export function shellOptions(args) {
+  const o = { c: false, s: false, n: false, e: false, pipefail: false };
+  let k = 0;
+  for (; k < args.length; k++) {
+    const w = args[k].s;
+    if (w === '--' || w === '-') { k++; break; }
+    if (!/^[-+]./.test(w)) break;
+    if (SHELL_LONG.test(w) || w.startsWith('--')) { if (/^--?(rcfile|init-file)$/.test(w)) k++; continue; }
+    const named = args.slice(k + 1, k + 1 + (w.match(/[oO]/g) || []).length).map((a) => a.s);
+    if (w[0] === '-') { for (const f of 'csne') o[f] ||= w.includes(f); o.pipefail ||= named.includes('pipefail'); o.e ||= named.includes('errexit'); }
+    k += named.length;
+  }
+  return { at: k, ...o };
+}
+export function findDashC(args) {
+  const o = shellOptions(args);
+  return o.c && args[o.at] ? args[o.at].s : undefined;
+}

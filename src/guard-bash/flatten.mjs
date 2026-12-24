@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { MAX_DEPTH, offloadState } from './context.mjs';
 import { parseShell } from './parse-shell.mjs';
-import { RESERVED, SHELLS, base, findDashC, innerCommand, isolateRun, progName, unwrap } from './normalize.mjs';
+import { RESERVED, SHELLS, base, findDashC, innerCommand, isolateRun, progName, shellOptions, unwrap } from './normalize.mjs';
 import { fillVars, setVar, shellReadsStdin, startupFile, stdinOf, xargsRun } from './inputs.mjs';
 import { PS_CD, PS_SHELLS, psFlatten } from './powershell.mjs';
+import { groupTracker } from './groups.mjs';
 import { R } from './git.mjs';
 import { TABLE_PROGS } from './production-table.mjs';
 import { INTERP, NO_EFFECT, tableVerdict } from './production-verdict.mjs';
@@ -42,7 +43,7 @@ function carried(prog, args, e, ctx) {
     const w = args[k];
     if (w.dyn || w.quoted || w.s.startsWith('-')) continue;
     const p = base(w.s), rest = args.slice(k + 1);
-    if (SHELLS.has(p) && findDashC(rest) !== undefined) return args.slice(k);
+    if (SHELLS.has(p) && (findDashC(rest) !== undefined || (CARRIERS.has(prog) && shellReadsStdin(rest)))) return args.slice(k);
     if (TABLE_PROGS.has(p) && !rest.some((x) => x.dyn) && tableVerdict({ ...e, prog: p, args: rest.map((x) => x.s) }, { cwd: e.vdir || ctx.cwd })?.cls === 'prod') return args.slice(k);
   }
   return null;
@@ -57,8 +58,10 @@ export function flatten(cmds, ctx, res, state, depth) {
     Object.assign(state, over, { fill: true });
     try { flatten(parseShell(text, c.sep, depth + 1), ctx, res, state, depth + 1); } finally { Object.assign(state, keep); }
   };
+  const groups = groupTracker(res);
   for (let ci = 0; ci < cmds.length; ci++) {
     const c = cmds[ci];
+    groups.enter(c);
     // "$HOME/.bun/bin/vercel", "$env:APPDATA/npm/vercel.cmd": a program under a known folder is still that program
     let words = fillVars(c.words, state.fill ? state.vars : null).map((w, i) => (i === 0 && w.dyn && /^(\$\{?(HOME|PWD|CLAUDE_PROJECT_DIR|USERPROFILE)\}?|\$env:\w+|~)[\\/][^$`]*$/.test(w.s) ? { ...w, dyn: false } : w));
     const assigns = c.assigns.slice();
@@ -133,16 +136,28 @@ export function flatten(cmds, ctx, res, state, depth) {
       if (psFlatten(prog, args, c, ctx, res, state, depth)) continue;
     } else if ((prog === 'cmd' || PS_SHELLS.has(prog)) && psFlatten(prog, args, c, { ...ctx, powershell: true }, res, state, depth)) continue; // Git Bash on Windows: cmd.exe /c, powershell.exe -Command (verify-g4 N7)
     // A command run inside another: docker run <image> <cmd…>, docker exec <container> <cmd…>, find … -exec <cmd> ;
-    // The inner command is judged too (verify-g4: docker run … npx vercel --prod passed).
-    const inner = innerCommand(prog, args);
-    if (inner && inner.length) { const t = inner.map((w) => w.s).join(' '); if (inner.some((w) => w.dyn)) res.push(unreadable(`${prog} runs a command held in a variable`, c, state)); else flatten(parseShell(t, c.sep, depth + 1), ctx, res, state, depth + 1); }
+    // The inner command is judged too (verify-g4: docker run … npx vercel --prod passed), in two readings, so the
+    // stricter one counts. As one text: finds a deploy after "&&" whatever runs the text (gosu node sh -c). With its words kept whole: sh -c "npx vercel --prod", which as one text reads as `sh -c npx`.
+    // It reads this command's standard input (echo '…' | docker exec -i web sh), unless docker was not given -i.
+    const sin = stdinOf(c, ci, cmds, state);
+    const within = (list, st, stdin) => { const keep = st.stdin; st.stdin = stdin && { ...stdin, own: false }; try { flatten(list, ctx, res, st, depth + 1); } finally { st.stdin = keep; } };
+    const { lists = [], fed } = innerCommand(prog, args) || {}, start = { ...state };
+    for (const inner of lists) if (inner.length) { if (inner.some((w) => w.dyn)) res.push(unreadable(`${prog} runs a command held in a variable`, c, state)); else {
+      within(parseShell(inner.map((w) => w.s).join(' '), c.sep, depth + 1), inner === lists[0] ? state : { ...start }, fed ? sin : null);
+      if (inner.some((w) => /[\s;&|<>()]/.test(w.s))) within([{ ...c, words: inner, assigns: [], redirs: [] }], { ...start }, fed ? sin : null);
+    } }
     const tail = carried(prog, args, { assigns, vdir: state.vdir }, ctx);
-    if (tail) flatten([{ ...c, words: tail, assigns: [], redirs: [] }], ctx, res, state, depth + 1);
+    if (tail) within([{ ...c, words: tail, assigns: [], redirs: [] }], state, sin);
     if (SHELLS.has(prog)) {
       const script = findDashC(args);
-      const sin = stdinOf(c, ci, cmds, state);
       const into = { vars: innerVars, stdin: sin && { ...sin, own: false }, viaXargs: under };
-      if (script !== undefined) { keepRedirs(c, ctx, res, state); nest(script, c, into); continue; }
+      if (script !== undefined) {
+        keepRedirs(c, ctx, res, state);
+        const own = shellOptions(args), at = res.length;
+        nest(script, c, into);
+        for (const x of res.slice(at)) x.fresh = own;
+        continue;
+      }
       for (const r of c.redirs) {
         if ((r.op === '<<' || r.op === '<<-') && r.body != null) nest(r.body, c, { vars: innerVars });
         else if (r.op === '<<<') nest(r.target, c, { vars: innerVars });
@@ -150,7 +165,7 @@ export function flatten(cmds, ctx, res, state, depth) {
       // No -c text and no script file: the shell runs its standard input (echo '…' | sh, sh < file, sh <&3), or under
       // xargs the file xargs's input names. A here-document of its own was read just above.
       const piped = sin && sin.cat && offloadState(path.resolve(state.vdir || ctx.cwd, sin.cat)) === 'local' ? { file: sin.cat } : sin; // cat <file> | sh, the file on disk: sh <file>
-      if (args.some((a) => /^-[A-Za-z]*n[A-Za-z]*$/.test(a.s))) { /* sh -n reads the script and runs nothing */ } else if (shellReadsStdin(args) && !(sin && sin.own)) {
+      if (shellOptions(args).n) { /* sh -n reads the script and runs nothing */ } else if (shellReadsStdin(args) && !(sin && sin.own)) {
         if (viaXargs) res.push(hidden(prog, `xargs gives ${prog} the script to run from its input`, c, state));
         else if (sin && sin.text != null) nest(sin.text, c, { vars: innerVars, stdin: null });
         else if (piped && piped.file) res.push({ prog, args: [piped.file], argw: [{ s: piped.file, dyn: false, quoted: true }], sep: c.sep, assigns, vdir: state.vdir, redirs: [] });
@@ -172,5 +187,6 @@ export function flatten(cmds, ctx, res, state, depth) {
       else state.vdir = path.resolve(state.vdir || ctx.cwd, t.s.startsWith('~') ? path.join(os.homedir(), t.s.slice(1)) : t.s);
     }
   }
+  groups.settle();
 }
 

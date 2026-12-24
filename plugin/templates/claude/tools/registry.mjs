@@ -35,7 +35,7 @@
 //   … reopen T-12 --reason "<what the user said>"   the user un-parks a task, by day only; the counts start again
 //   … now                       local date and time, "YYYY-MM-DD HH:MM +hh:mm" (any shell; instead of `date`)
 //   … port 3000                 the PID listening on a TCP port (lsof, ss or netstat underneath), to stop your own server
-//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; the match is never printed)
+//   … secrets <file-or-folder>  key-shaped strings in files to be sent (exit 1 when any; prints the place and the match's first 4 characters)
 //   --root <dir> before or after the command: use <dir>'s registries (a staging copy), like CLOCKWORK_ROOT=<dir>
 //   … dedupe T-12 [--keep <line>]     one row per ID: drops identical copies; with --keep, renumbers the others
 //   … compact T-12 [--keep 1]         moves older status text to <registryDir>/reports/T-12-history.md (appended, never
@@ -298,8 +298,8 @@ function lockOwner(lock) { try { return JSON.parse(fs.readFileSync(path.join(loc
 function staleReason(lock) {
   const o = lockOwner(lock);
   if (o && o.host === os.hostname() && Number.isInteger(o.pid)) {
-    // A holder alive on this machine is never broken, however old its lock (cross-check B-9): a slow git call or a
-    // long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
+    // A holder alive on this machine keeps its lock past LOCK_STALE_MS (cross-check B-9), up to LOCK_LIVE_MAX_MS: a slow
+    // git call or a long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
     try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; }
     // The PID may belong to a new, unrelated process (a crash left the lock, the number was handed out again):
     // a process that started after the lock was taken cannot be its holder.
@@ -2370,7 +2370,7 @@ export function nightMark(root, cwd = '') {
 // command is shown in the report and in chat. Never throws; false = not written (no night, or the disk refused).
 const MAX_LINE = 500;
 const SAVE_GRACE = 30 * 60;
-const KEYISH = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|((?:authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)?\s*|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?\s*[=: ]\s*["']?))[^\s"'&]{6,}/gi;
+const KEYISH = /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|((?:authorization["']?\s*[:=]\s*(?:["']\s*)?(?:(?:bearer|basic|token)\s*)?|(?:token|secret|passw(?:or)?d|api[_-]?key|bearer)["']?(?:\s*[=:]\s*|\s+)["']?))[^\s"'&]{6,}/gi;
 const cut = (s, n) => { const c = [...String(s ?? '').replace(/\s+/g, ' ').trim()]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : c.join(''); };
 function whatOf(root, tool, input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -2692,7 +2692,7 @@ function saveNight(root, r) {
         return { path: rel, wrote: true, provisional, replaced: true };
       }
       // the name kept being taken and gone again: stop here, not under the second name (that is another launch's)
-      if (!other) throw new Error(`${rel} could not be written: the name was taken and gone again ${3} times. Run registry.mjs night --write again`);
+      if (!other) throw new Error(`${rel} could not be written: the name was taken and gone again 3 times. Run registry.mjs night --write again`);
     }
   } finally { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch { /* best effort: the temp copy never outlives a save */ } }
   throw new Error(`.claude/.state/reports/NIGHT-${r.date}*.md exist for other launches; a settled report is never overwritten`);
@@ -2880,7 +2880,9 @@ function cmdPort(ctx, a) {
   pids = [...new Set(pids)];
   return pids.length ? `port ${port}: pid ${pids.join(', ')} (stop only a server you started: kill <pid>)` : `port ${port}: nothing listening`;
 }
-const SECRET_RE = /sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
+// "sk-" at the end of a word (task-…, risk-…, disk-…) starts no key; right after an escaped line end or sign (\nsk-…,
+// %20sk-…) it can.
+const SECRET_RE = /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|(?:api|secret)[_-]?key/i;
 function cmdSecrets(ctx, a) {
   const target = a._[1];
   if (!target) refuse('usage: secrets <file-or-folder>');

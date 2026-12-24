@@ -18,9 +18,9 @@
 // own answer in the session sets ✅ VERIFIED or ship (plan and apply list what to ask them).
 //   node intake.mjs landed <manifest.json> <n> --confirmed --line "exact text" [--write [--replace "<exact old line>"]]
 //   node intake.mjs landed <manifest.json> <n> --declined     the user said no: nothing is written, verify accepts it
-// Path arguments may be relative to the project root (as `start` prints them) or to the current folder, so every
-// command works from a worktree too; all writes go to the main copy through registry.mjs."
 //   node intake.mjs verify <manifest.json>            quotes, rows, hand edits, MEETING-LOG hash
+// Path arguments may be relative to the project root (as `start` prints them) or to the current folder, so every
+// command works from a worktree too; all writes go to the main copy through registry.mjs.
 // Exit 0 ok · 1 refused or a check failed · 2 crash · 3 already ingested. Last line: OK … / ERR … / ALREADY …
 // `start` on a source that was saved but never routed (no manifest.json, no MEETING-LOG hash) prints its JSON with
 // "resume" and OK: the session died between steps, so the work continues instead of being refused.
@@ -314,6 +314,8 @@ function project() {
   const logs = noLog ? ['PM/INTAKE-LOG.md'] : ['MEETING-LOG.md', 'MEETING-LOG-ARCHIVE.md'];
   return { root, arg, reg, read, noLog, logs, sectionExists: (f, s) => read(reg(f)).split('\n').some((l) => l.trim() === s.trim()) };
 }
+// A file named on the command line: from the current folder, else from the project root (as `start` prints it).
+const readArg = (f) => readUtf8(exists(f) ? f : project().arg(f));
 const loadJSON = (p) => { const text = readUtf8(p); try { return JSON.parse(text); } catch (e) { refuse(`${p}: ${e.message}`); } };
 const schema = () => loadJSON(path.join(HERE, 'item.schema.json'));
 function routesOrRefuse() {
@@ -375,7 +377,7 @@ function lineHint(P, x) {
 
 // ---------- subcommands ----------
 const CMD = {
-  hash(a) { return hashText(readUtf8(a._[1] || refuse('usage: hash <file>'))); },
+  hash(a) { return hashText(readArg(a._[1] || refuse('usage: hash <file>'))); },
   start(a) {
     const P = project();
     if (!a.file) refuse('--file <raw paste or export> is required');
@@ -407,13 +409,13 @@ const CMD = {
     say(JSON.stringify({ folder, source: rel, hash, bytes, lines: raw.split('\n').length, useWorkflow: bytes > 8000, items: sideFile(file, 'items') }));
     return rel;
   },
-  chunks(a) { say(JSON.stringify(chunkLines(readUtf8(a._[1] || refuse('usage: chunks <source.md>')), Number(a.max) || 8000))); return 'chunks'; },
+  chunks(a) { say(JSON.stringify(chunkLines(readArg(a._[1] || refuse('usage: chunks <source.md>')), Number(a.max) || 8000))); return 'chunks'; },
   agents(a) {
     const files = a._.slice(1);
     if (!files.length) refuse('usage: agents <source.md> [<source.md> …]');
     // Each chunk carries its text: the extractor has no file tools and reads only its brief (cross-check D-6).
     const runs = planRuns(files.map((f) => {
-      const text = readUtf8(f), lines = text.split('\n');
+      const text = readArg(f), lines = text.split('\n');
       const max = Math.min(CHUNK_MAX, Number(a.max) || 8000);
       return { source: f, header: splitSource(text).header.replace(MARKER, '').trim(),
         chunks: chunkLines(text, max).map((c) => {

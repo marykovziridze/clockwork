@@ -107,12 +107,14 @@ export function ctxFromConfig(cfg, base) {
     ...base,
     productionPatterns: () => productionPatternsOf(cfg),
     previewTexts: () => previewTextsOf(cfg),
+    checkTexts: () => ['test', 'lint', 'build'].flatMap((k) => (cfg.commands && typeof cfg.commands[k] === 'string' ? commandTexts(cfg.commands[k]) : [])),
     notProduction: () => list('notProduction'),
     productionBranches: () => list('productionBranches'),
     deployRemotes: () => list('deployRemotes'),
     productionByDay: cfg.productionByDay !== false,
     registryDir: () => (typeof cfg.registryDir === 'string' ? cfg.registryDir : '.claude'),
-    regNames: () => new Set(Object.values(cfg.idPrefixes && typeof cfg.idPrefixes === 'object' ? cfg.idPrefixes : {}).filter((x) => typeof x === 'string')),
+    // the project's own registry files, each with the archive `registry.mjs rotate` writes beside it
+    regNames: () => new Set(Object.values(cfg.idPrefixes && typeof cfg.idPrefixes === 'object' ? cfg.idPrefixes : {}).filter((x) => typeof x === 'string').flatMap((x) => [x, x.replace(/(?:-ARCHIVE)?\.md$/, '-ARCHIVE.md')])),
   };
 }
 

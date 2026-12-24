@@ -69,8 +69,25 @@ function realish(abs) {
 }
 const VAR_TEXT = /\$\{…\}|\$\(\(…\)\)|\$\(…\)|`…`|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$[0-9@*#?!$-]/g;
 export const hasVar = (s) => /[$`]/.test(s);
+// A set in a file name pattern, read as the shell does: [!a] and [^a] mean "not a", and a "]" right after the start is
+// an ordinary member. One JavaScript would read differently ([[:alpha:]], []g], [z-ag]) counts as any one character,
+// which can only match more; a "[" that opens no set (grep "foo[" file) is an ordinary character.
+// Read by hand, sign by sign: a pattern for it took minutes on "[:[:[:…". Longer than any file name: it matches all.
 function globSegRe(seg) {
-  return new RegExp(`^${seg.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, CI_FS ? 'i' : '');
+  const flags = CI_FS ? 'i' : '', plain = (s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.');
+  if (seg.length > 1000) return /^/;
+  let out = '', from = 0;
+  for (let i = seg.indexOf('['); i >= 0; i = seg.indexOf('[', Math.max(from, i + 1))) {
+    const not = /[!^]/.test(seg[i + 1] || ''), start = i + (not ? 2 : 1);
+    let j = seg[start] === ']' ? start + 1 : start; // the closing "]", past any [:class:] inside
+    while (j < seg.length && seg[j] !== ']') { const end = seg[j] === '[' && /[:.=]/.test(seg[j + 1] || '') ? seg.indexOf(`${seg[j + 1]}]`, j + 2) : -1; j = end > 0 ? end + 2 : j + 1; }
+    if (j >= seg.length) continue; // opens no set
+    const text = seg.slice(start, j);
+    let set = '.';
+    if (!/[[\]\\]/.test(text)) { const s = `[${not ? '^' : ''}${text}]`; try { new RegExp(s); set = s; } catch { /* any one character */ } }
+    out += plain(seg.slice(from, i)) + set; from = j + 1;
+  }
+  return new RegExp(`^${out}${plain(seg.slice(from))}$`, flags);
 }
 // Glob expansion on disk (as the shell would: a leading "." is matched only by a pattern that starts with ".").
 function globExpand(abs) {
@@ -133,7 +150,7 @@ export const PS_READERS = new Set(['get-content', 'gc', 'type', 'select-string',
   'out-string', 'out-host', 'out-null', 'get-location', 'gl', 'pop-location', 'copy-item', 'cpi', 'copy']);
 export const GIT_READS = new Set([...PURE_GIT_LIST(), 'add', 'commit', 'check-ignore', 'check-attr', 'ls-tree', 'fetch', 'branch', 'tag', 'remote', 'config', 'push',
   'notes', 'reflog', 'var', 'help', 'version', 'init', 'worktree', 'hash-object', 'count-objects', 'fsck', 'archive', 'bundle', 'format-patch', 'range-diff']);
-function PURE_GIT_LIST() { return ['log', 'status', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-remote', 'merge-base', 'cat-file', 'describe', 'shortlog', 'blame', 'grep', 'diff-tree', 'show-ref']; }
+export function PURE_GIT_LIST() { return ['log', 'status', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-remote', 'merge-base', 'cat-file', 'describe', 'shortlog', 'blame', 'grep', 'diff-tree', 'show-ref']; }
 export const GUARD_CODE_WRITES = new RegExp(`${CODE_WRITES.source}|\\b(?:rm|rmdir|rmdirSync|rmtree|chmod(?:Sync)?|chown(?:Sync)?|symlink(?:Sync)?|link(?:Sync)?|cp(?:Sync)?|copytree|utimes(?:Sync)?|createWriteStream|Set-Content|Remove-Item|Out-File)\\s*\\(|\\bos\\.(?:remove|unlink|rmdir|rename|replace|symlink|chmod|truncate)\\b|\\bshutil\\.|\\bFile\\.(?:Delete|Move|Copy|Replace|Write)`);
 // Path-like strings inside code or text: quoted literals and bare words that mention .claude/ or .codex/.
 export function codePaths(code) {

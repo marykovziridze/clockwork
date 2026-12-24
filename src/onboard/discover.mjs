@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { syncedRoots, syncedRootOf as syncedRootOfShared, claudeSpawn, shellArgs } from './platform.mjs';
-import { BIG, DOC_TEXT, HEAVY, ID_RE, cut, dupOf, exists, git, kb, now, readText, real, refuse, slugOf, walk } from './common.mjs';
+import { BIG, DOC_TEXT, HEAVY, ID_RE, cut, dupOf, exists, git, kb, now, offloadLines, readText, real, refuse, slugOf, walk } from './common.mjs';
 import { BACKUP_DIR, docKind, isDesignDoc, isTextDoc, keyOf, parseCounterLine, parseRegistry, registryInfo } from './registries.mjs';
 import { gitFacts, gitRefCopies, installedVersions, liveSessions, stackOf, syncedRootOf } from './sessions.mjs';
 import { clean } from './stage.mjs';

@@ -392,7 +392,7 @@ export const PRODUCTION_TABLE = [
       if (pr === 'gsutil') { const q = p.filter((x) => x !== '-m'); return ['ls', 'cat', 'du', 'stat', 'version', 'help', 'hash'].includes(q[0]) ? SAFE : ['cp', 'rsync', 'mv'].includes(q[0]) && !/^gs:\/\//.test(q[q.length - 1] || '') ? SAFE : unv(`gsutil ${q[0] || ''} changes a bucket`); }
       if (pr === 'argocd') return ['list', 'get', 'diff', 'history', 'manifests', 'resources', 'logs'].includes(p[1]) || ['version', 'login', 'logout', 'context', 'account'].includes(p[0]) ? SAFE : unv(`argocd ${p.slice(0, 2).join(' ')} changes a cluster`);
       if (pr === 'doctl') return p.some((w) => /^(list|get|ls)$/.test(w)) || ['auth', 'version', 'account'].includes(p[0]) ? SAFE : unv(`doctl ${p.slice(0, 3).join(' ')} changes a DigitalOcean resource`);
-      if (pr === 'eas') return ['update', 'submit', 'deploy'].includes(p[0].split(':')[0]) ? unv(`eas ${p[0]} publishes to users or stores`) : ['build', 'login', 'logout', 'whoami', 'config', 'diagnostics', 'init', 'project:info', 'build:list', 'build:view'].includes(p[0]) ? SAFE : null;
+      if (pr === 'eas') return p[0] === undefined ? SAFE : ['update', 'submit', 'deploy'].includes(p[0].split(':')[0]) ? unv(`eas ${p[0]} publishes to users or stores`) : ['build', 'login', 'logout', 'whoami', 'config', 'diagnostics', 'init', 'project:info', 'build:list', 'build:view'].includes(p[0]) ? SAFE : null;
       return unv(`${pr} deploys to the servers in its configuration`);
     } },
 ];

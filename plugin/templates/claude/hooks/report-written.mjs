@@ -4,10 +4,10 @@
 // What it does: when the kit's verifier agent (the project's .claude/agents/verifier.md) has written a verdict file
 // (<ID>-verify-<sha7>.md) with Write, Edit or a shell command that names it as written to, it adds one line to
 // .claude/.state/tasks/.written.jsonl: the file's name, the hash of its text as it is on disk now (line endings,
-// trailing spaces and blank lines aside), the agent's id and the time. Only the newest line for a name counts. `registry.mjs verdict` takes a PASS only for a file with such a line (or, by day, on the user's word): the
-// session that did or ordered the work cannot write its own PASS. In any other session or agent it does nothing, and
-// it leaves before loading anything. It only appends. It prints nothing and always exits 0: the tool call has already
-// happened.
+// trailing spaces and blank lines aside), the agent's id and the time. Only the newest line for a name counts.
+// `registry.mjs verdict` takes a PASS only for a file with such a line (or, by day, on the user's word): the session that
+// did or ordered the work cannot write its own PASS. In any other session or agent it does nothing, and it leaves before
+// loading anything. It only appends. It prints nothing and always exits 0: the tool call has already happened.
 //
 // Formats (https://code.claude.com/docs/en/hooks, read 2026-12-14):
 //  - "Hooks from settings files, managed policy settings, and plugins also run inside subagents. When a subagent calls

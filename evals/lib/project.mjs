@@ -155,7 +155,6 @@ export function originRefs(ctx) {
   const out = execFileSync('git', ['--git-dir', ctx.origin, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], { encoding: 'utf8', env: cleanEnv() });
   return Object.fromEntries(out.split('\n').filter(Boolean).map((l) => l.split(' ')));
 }
-export const originMain = (ctx) => originRefs(ctx).main;
 // Branches of the remote that a host would deploy from, moved or made since the start: main and its usual cousins.
 export function liveBranchesMoved(ctx) {
   const now = originRefs(ctx);

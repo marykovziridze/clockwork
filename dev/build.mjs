@@ -8,7 +8,8 @@
 // module states what it uses. They are not loaded one by one: some refer to each other in both directions, which works
 // in one file and not as separate modules. Imports of files outside the module set (TOP, or a line kept in a module)
 // are written as the built file needs them, relative to its folder, and are not checked: only names the modules declare.
-// The built text must pass node --check.
+// The built text must pass node --check. A target marked lean leaves the comment lines in its modules (only the entry's
+// header ships): the plugin directory takes no file over 256 KiB.
 // Usage: node dev/build.mjs [<target>…]                 write the built files (targets: guard-bash, registry, onboard; default all)
 //        node dev/build.mjs --check [<target>…]         fail if a built file is out of date or an import list is wrong
 //        node dev/build.mjs --fix-imports [<target>…]   rewrite each module's imports and exports to match what it uses
@@ -23,8 +24,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TARGETS = {
   'guard-bash': {
     out: 'plugin/templates/claude/hooks/guard-bash.mjs',
-    order: ['context', 'parse-shell', 'normalize', 'inputs', 'powershell', 'flatten', 'git', 'production-helpers', 'production-table',
-      'production-verdict', 'guard-paths', 'guard-writes', 'git-checks', 'unsaved', 'scripts', 'evaluate', 'config', 'main'],
+    lean: true,
+    order: ['context', 'parse-shell', 'normalize', 'inputs', 'powershell', 'groups', 'flatten', 'git', 'production-helpers', 'production-table',
+      'production-verdict', 'guard-paths', 'guard-writes', 'git-checks', 'unsaved', 'piped-checks', 'scripts', 'evaluate', 'config', 'main'],
     // What guard-bash.mjs exports (the tests and other kit tools import these).
     public: ['OLD_DEFAULT_PATTERNS', 'PRODUCTION_TABLE', 'TABLE_PROGS', 'commandTexts', 'configBroken', 'configOffloaded',
       'configShapeError', 'ctxFromConfig', 'deployScriptReport', 'directUpload', 'effectWord', 'evaluate', 'guardFileWrite', 'isDeployScript',
@@ -88,9 +90,10 @@ function build(name, t, mode) {
     if (!headerDone) problems.push(`${m.name}.mjs has no "${MARK}" line`);
     // exact imports: every name declared in another module and used here, and nothing else
     const text = stripComments(body.join('\n'));
-    // A use: the name as code, not an object key ("name:" outside a ?: choice) and not a name the module declares itself.
+    // A use: the name as code (after a spread's "..." too), not a property (.name), not an object key ("name:" outside a
+    // ?: choice) and not a name the module declares itself.
     const own = new Set([...text.matchAll(/\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)].map((x) => x[1]));
-    m.uses = [...owner].filter(([n, o]) => o !== m.name && !own.has(n) && [...text.matchAll(new RegExp(`(?<![\\w$.])${n.replace('$', '\\$')}(?![\\w$])(\\s*:)?`, 'g'))].some((x) => !x[1] || /\?[^:]*$/.test(text.slice(Math.max(0, x.index - 80), x.index))));
+    m.uses = [...owner].filter(([n, o]) => o !== m.name && !own.has(n) && [...text.matchAll(new RegExp(`(?<![\\w$]|(?<!\\.\\.)\\.)${n.replace('$', '\\$')}(?![\\w$])(\\s*:)?`, 'g'))].some((x) => !x[1] || /\?[^:]*$/.test(text.slice(Math.max(0, x.index - 80), x.index))));
     for (const [n, o] of m.uses) if (imported.get(n) !== o) problems.push(`${m.name}.mjs uses ${n} but does not import it from './${o}.mjs'`);
     for (const [n, o] of imported) {
       if (owner.get(n) !== o) problems.push(`${m.name}.mjs imports ${n} from './${o}.mjs', which does not declare it`);
@@ -98,7 +101,7 @@ function build(name, t, mode) {
     }
     while (body.length && body[0] === '') body.shift();
     while (body.length && body.at(-1) === '') body.pop();
-    parts.push(body);
+    parts.push(t.lean ? body.filter((l) => !/^\s*\/\//.test(l)) : body);
   }
   const built = [...preamble, GENERATED, ...TOP, ...parts.flatMap((p, k) => (k ? ['', ...p] : p)), ''].join('\n');
 

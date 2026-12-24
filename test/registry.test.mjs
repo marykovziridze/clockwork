@@ -10,7 +10,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verifierWrote } from './verifier-wrote.mjs'; // a verifier agent wrote this report (the hook's record)
 import { loadPrivate, PRIVATE_FILE } from './private.mjs';
-import { offloadNote as platformNote, re as offRe, MAC } from './offload-words.mjs';
+import { re as offRe, MAC } from './offload-words.mjs';
 
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'templates', 'claude', 'tools', 'registry.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cw registry test '));

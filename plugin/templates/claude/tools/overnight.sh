@@ -67,7 +67,7 @@ Usage: overnight.sh --project <dir> --plan <file> [--until HH:MM] [--name <n>] [
                    .claude/skills/overnight/plan-template.md). The night follows exactly this file.
   --until HH:MM    stop time; overrides the plan's "Stop time:" line
   --name <n>       session name (default: clockwork.json overnight.sessionName, else <folder>-overnight)
-  --dry-run        run every preflight check, print PASS/WARN/FAIL, launch nothing, write nothing
+  --dry-run        run every preflight check, print PASS/WARN/FAIL, launch nothing (it runs the project's checks, which leave their record)
   --allow-battery  allow a run on battery (WARN instead of FAIL; the Mac will sleep when the battery dies)
   --allow-servers  comma-separated MCP server names from overnight.mcpServers that are not a browser and that you
                    trust whole for this night (a server on the night's list can use every tool it has)
@@ -182,7 +182,7 @@ section_lines() { # $1 = text the "## " heading contains; prints the count of fi
 }
 abs_dir() { (cd "$1" 2>/dev/null && pwd -P) || true; }
 as_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-pid_is_ours() { # alive AND looks like overnight.sh / claude / caffeinate (guards against a recycled PID)
+pid_is_ours() { # alive AND looks like overnight.sh / claude (guards against a recycled PID)
   local p="$1" cmd
   [[ "$p" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$p" 2>/dev/null || return 1
@@ -215,7 +215,7 @@ LOCK="$STATE/overnight.lock"
 SETTINGS_REL=".claude/overnight-settings.json"
 MERGED_REL=".claude/.state/overnight-settings.json"
 MCP_REL=".claude/.state/overnight-mcp.json"
-MANAGED_MCP="${CLOCKWORK_MANAGED_MCP:-/Library/Application Support/ClaudeCode/managed-mcp.json}"
+if [ "$OS_NAME" = "Darwin" ]; then MANAGED_DIR="/Library/Application Support/ClaudeCode"; else MANAGED_DIR="/etc/claude-code"; fi; MANAGED_MCP="${CLOCKWORK_MANAGED_MCP:-$MANAGED_DIR/managed-mcp.json}" # an administrator's folder: managed-settings.md, read 2026-12-24
 USE_MCP_FLAGS=1
 # the plan as the night session will read it: relative to the project when it is inside it
 case "$PLAN" in "$PROJECT"/*) PLAN_REL="${PLAN#"$PROJECT"/}" ;; *) PLAN_REL="$PLAN" ;; esac
@@ -338,7 +338,7 @@ fi
 #     limit a server to some of its tools), so anything but a browser server needs --allow-servers on this launch.
 MCP_CHECK=$(node -e '
   const fs = require("fs"), path = require("path");
-  const [project, home, allowArg, managed, kitSettings] = process.argv.slice(1);
+  const [project, home, allowArg, managed, kitSettings, userSettings] = process.argv.slice(1);
   const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
   const cfg = read(path.join(project, ".claude/clockwork.json")) || {};
   const o = cfg.overnight && typeof cfg.overnight === "object" ? cfg.overnight : {};
@@ -349,12 +349,12 @@ MCP_CHECK=$(node -e '
   // verify-g4 N17: the name, or the program and package that start it; not any text (a --no-browser flag is not a browser)
   const isBrowser = (n) => { const d = defs[n] || {}; const words = [n, d.command, d.url, ...(Array.isArray(d.args) ? d.args : []).filter((a) => typeof a === "string" && !a.startsWith("-"))]; return words.some((w) => typeof w === "string" && /chrome|playwright|puppeteer|browser/i.test(w.replace(/^.*[\\/]/, ""))); };
   const k = read(kitSettings) || {};
-  const userSet = read(path.join(home, ".claude/settings.json")) || {};
+  const userSet = read(userSettings) || {};
   console.log(JSON.stringify({ set: names !== null, names: names || [], missing: (names || []).filter((n) => !defs[n]), extra: (names || []).filter((n) => defs[n] && !isBrowser(n) && !allow.has(n)),
     allowed: (names || []).filter((n) => allow.has(n)), managed: fs.existsSync(managed),
     kitOk: k.disableClaudeAiConnectors === true && !!(k.permissions && k.permissions.denyInsteadOfPrompting === true),
     userAllow: Array.isArray(userSet.allowedMcpServers) ? userSet.allowedMcpServers.length : -1 }));
-' "$PROJECT" "$HOME" "$ALLOW_SERVERS" "$MANAGED_MCP" "$PROJECT/$SETTINGS_REL" 2>/dev/null || echo '{"error":true}')
+' "$PROJECT" "$HOME" "$ALLOW_SERVERS" "$MANAGED_MCP" "$PROJECT/$SETTINGS_REL" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null || echo '{"error":true}')
 mcp_get() { printf '%s' "$MCP_CHECK" | node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const j=JSON.parse(t||"{}");const v=j[process.argv[1]];console.log(Array.isArray(v)?v.join(", "):String(v))})' "$1" 2>/dev/null || true; }
 case "$MCP_CHECK" in
   *'"error"'*) fail "could not read the MCP server lists (~/.claude.json, .mcp.json, clockwork.json)" ;;
@@ -596,7 +596,7 @@ fi
 # 8b. auto mode: a session launched with --permission-mode auto starts in MANUAL when auto mode is unavailable, and the
 # night then waits at its first prompt (permission-modes.md). A settings file with disableAutoMode "disable" (top level
 # or under permissions; settings-reference.md) is one cause the preflight can see. Managed file: managed-settings.md.
-MANAGED_SETTINGS="${CLOCKWORK_MANAGED_SETTINGS:-/Library/Application Support/ClaudeCode/managed-settings.json}"
+MANAGED_SETTINGS="${CLOCKWORK_MANAGED_SETTINGS:-$MANAGED_DIR/managed-settings.json}"
 AUTO_OFF=$(node -e '
   const fs = require("fs"); const hits = [];
   for (const f of process.argv.slice(1)) { let j; try { j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { continue; }
@@ -630,10 +630,10 @@ else
 fi
 warn "on a Pro plan workflows stay off until turned on in /config (Dynamic workflows); check that row once before the first night"
 
-# 8c. a preview to verify on: the night marks an item VERIFIED only after a fresh verifier on a preview of that sha
+# 8c. a preview to verify on: a fresh verifier passes an item on a preview of its sha (no web page: on the project's checks, see verify-task)
 PREVIEW=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(((c.commands || {}).previewDeploy || "").trim() ? "set" : (c.stack || "unknown")); } catch { console.log("unknown"); }' "$PROJECT/.claude/clockwork.json" 2>/dev/null || echo unknown)
-if [ "$PREVIEW" = "set" ]; then
-  pass "clockwork.json commands.previewDeploy is set (the verifier gets a preview of each sha)"
+if [ "$PREVIEW" = "set" ]; then pass "clockwork.json commands.previewDeploy is set (the verifier gets a preview of each sha)"
+elif [ "$PREVIEW" = "other" ] || [ "$PREVIEW" = "python" ]; then warn "clockwork.json commands.previewDeploy is empty (stack ${PREVIEW}): fine for a project without a web page (a CLI, library, API or script), where the verifier runs the project's checks on the sha. With pages, an item needs a preview of its sha: set previewDeploy, or push the named branch if your host builds one for it (git push -u origin <branch>); else it ends FLAGGED"
 else
   warn "clockwork.json commands.previewDeploy is empty (stack ${PREVIEW}): a Bucket 1 item reaches VERIFIED only on a preview of its sha. If your host builds a preview for each pushed branch, pushing the named branch makes one (git push -u origin <branch>). WordPress or no preview route: set previewDeploy or a staging URL first, or every item ends FLAGGED"
 fi
@@ -680,7 +680,7 @@ if [ "$FAILS" -gt 0 ]; then
   exit 1
 fi
 if [ "$DRY" -eq 1 ]; then
-  echo "DRY-RUN OK: all preflight checks passed; nothing launched, nothing written."
+  echo "DRY-RUN OK: all preflight checks passed; nothing launched. Written: only the record and log of the project's checks (.claude/.state/tasks/checks)."
   exit 0
 fi
 

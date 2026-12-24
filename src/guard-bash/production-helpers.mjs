@@ -15,9 +15,9 @@ import { readSmall } from './guard-paths.mjs';
 // Each row: the tool, the programs (after progName), the official CLI page and the date it was read; check(args, env)
 // returns null (no opinion), SAFE (preview, dry run or read) or a production verdict. Kit-managed: an upgrade
 // refreshes the rows; between upgrades a tool can change a command's meaning (Vercel added --environment=production).
-// Not caught (stated in WHY.md): a script run by name (./up.sh), a tool with no verb and no row (surge), and which
-// environment a command hits when the text does not say (prisma migrate deploy, kubectl apply, railway up): the
-// night denies those whatever they point at.
+// Not caught: by day, what a script does (./up.sh, bash up.sh, npm run x: read overnight only, scripts.mjs); a tool with
+// no verb and no row; and which environment a command hits when the text does not say (prisma migrate deploy, kubectl
+// apply, railway up): the night denies those whatever they point at.
 export const READ = '2026-11-17';
 export const SAFE = { cls: 'safe' };
 export const prod = (why, more = {}) => ({ cls: 'prod', why, ...more });

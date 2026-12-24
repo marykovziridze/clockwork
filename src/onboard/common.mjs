@@ -149,7 +149,7 @@ export function dirBytes(abs, offloaded = null) {
   return n;
 }
 // One NOT CHECKED line per offloaded file (a long list is cut, with the full list in the JSON).
-const offloadLines = (root, rels, max = 10) => [...rels.slice(0, max).map((r) => offloadNote(path.join(root, r))),
+export const offloadLines = (root, rels, max = 10) => [...rels.slice(0, max).map((r) => offloadNote(path.join(root, r))),
   ...(rels.length > max ? [`not checked: ${rels.length - max} more offloaded file(s) (all of them: "offloaded" in --json)`] : [])];
 
 // ── classification ───────────────────────────────────────────────────────────

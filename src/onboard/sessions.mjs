@@ -98,8 +98,8 @@ export function installedVersions(root) {
 // ── quotes: the sweep's quote check, in code (cross-check F-15: one agent per unit did a text match) ──
 // items.json = [{ id, path, textPath?, from?, to?, quote }]: textPath (or path) relative to the staging copy, lines
 // from..to (the whole file without them). A quote counts when it is in those lines after whitespace, quote-mark and
-// dash normalisation and is at least 8 characters long; `exact` is the source text it matched, so the row cites the
-// source's own words. A PDF cannot be read here: it is listed as not checkable.
+// dash normalisation and is at least 8 characters long; `exact` is that quote as it was given. A PDF cannot be read
+// here: it is listed as not checkable.
 const normQ = (t) => String(t || '').normalize('NFC').replace(/[\u200B-\u200D\u2060]/g, '').replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\s+/gu, ' ').trim();
 export function quotes(stagingArg, items) {
   const st = real(path.resolve(stagingArg));

@@ -117,6 +117,7 @@ function main() {
 
   // The kit as committed, without the excluded paths.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clockwork-publish-'));
+  process.on('exit', () => fs.rmSync(work, { recursive: true, force: true })); // on every way out, a refusal too
   const tree = path.join(work, 'tree');
   fs.mkdirSync(tree);
   const tar = git(['archive', '--format=tar', prefix ? `HEAD:${prefix}` : 'HEAD'], { cwd: top, encoding: null });
@@ -133,11 +134,10 @@ function main() {
   if (hits.length) {
     for (const h of hits.slice(0, 60)) console.log(`  PRIVATE ${h}`);
     if (hits.length > 60) console.log(`  … ${hits.length - 60} more`);
-    fs.rmSync(work, { recursive: true, force: true });
     fail(`${hits.length} private reference(s) in files that would be published; nothing published`);
   }
   console.log(`  checked against ${priv.terms.length} private term(s), ${priv.words.length} private word(s) and ${home}${priv.allow.length ? `, with ${priv.allow.length} allowed string(s)` : ''}: clean`);
-  if (!o.apply) { fs.rmSync(work, { recursive: true, force: true }); console.log('OK dry run; nothing published (add --apply)'); return 0; }
+  if (!o.apply) { console.log('OK dry run; nothing published (add --apply)'); return 0; }
 
   const repo = path.join(work, 'repo');
   const remoteHead = git(['ls-remote', o.remote, `refs/heads/${o.branch}`], { allowFail: true });
@@ -154,7 +154,6 @@ function main() {
   }
   git(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { cwd: repo, input: files.join('\0') });
   if (!git(['status', '--porcelain'], { cwd: repo }).stdout.trim()) {
-    fs.rmSync(work, { recursive: true, force: true });
     console.log(`OK ${o.remote} ${o.branch} already holds this kit; nothing published`);
     return 0;
   }
@@ -162,7 +161,6 @@ function main() {
   const sha = git(['rev-parse', '--short', 'HEAD'], { cwd: repo }).stdout.trim();
   if (before && o.fresh) console.log(`  replacing ${o.branch} at ${before.slice(0, 7)}: its old history is no longer reachable from ${o.remote}`);
   git(['push', '-q', ...(o.fresh ? ['--force'] : []), o.remote, `HEAD:refs/heads/${o.branch}`], { cwd: repo });
-  fs.rmSync(work, { recursive: true, force: true });
   console.log(`OK published ${files.length} file(s) as ${sha} "Clockwork ${version}" to ${o.remote} ${o.branch}`);
   return 0;
 }

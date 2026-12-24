@@ -599,7 +599,7 @@ function checkClientAsks() {
 const SELF_OPEN = ['still open', 'remains open', 'still to be decided', 'not yet decided', 'to be decided', 'still undecided', 'open question', 'tbd'];
 const STOP = new Set('the and for not but with from this that only never also both into over than then they been was are its his her who what when which because stated decided settled closed reversal decision original wording update updated corrected'.split(' '));
 const flat = (s) => s.toLowerCase().replace(/[`~*_]/g, '').replace(/[^a-z0-9/\- ]/g, ' ').replace(/\s+/g, ' ');
-function checkDecisions() {
+function checkDecisions() { if (!ROWS) return; // the row reader could not be loaded: said above, once
   const own = new Set(flat(String(cfg.project || '')).split(' ').filter(Boolean)); // the project's own name is in every row
   // Solo mode (D17): decisions are D rows in ## Decisions, and the open rows that must not re-ask them are A rows.
   const solo = cfg.mode === 'solo';

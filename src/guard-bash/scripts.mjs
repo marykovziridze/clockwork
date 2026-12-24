@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { offloadState } from './context.mjs';
-import { SHELLS, progName } from './normalize.mjs';
+import { SHELLS, progName, shellOptions } from './normalize.mjs';
 import { R } from './git.mjs';
 import { S, prod, scriptsAt, valF } from './production-helpers.mjs';
 import { RUNNERS, runnerScript } from './production-verdict.mjs';
@@ -86,7 +86,8 @@ export function scriptBodies(e, ctx) {
   }
   if (e.prog === 'make' || e.prog === 'gmake') return makeBodies(e, ctx);
   let file = null;
-  if (SHELLS.has(e.prog) || e.prog === 'source' || e.prog === '.') file = e.args.find((a) => !a.startsWith('-') && !a.startsWith('+'));
+  if (SHELLS.has(e.prog)) file = e.args[shellOptions(e.args.map((s) => ({ s }))).at];
+  else if (e.prog === 'source' || e.prog === '.') file = e.args.find((a) => !a.startsWith('-') && !a.startsWith('+'));
   else if (e.raw && /[\\/]/.test(e.raw) && !/(^|[\\/])node_modules[\\/]/.test(e.raw)) file = e.raw;
   else if (e.raw && SHELL_FILE.test(e.raw)) file = e.raw;
   if (!file) return null;

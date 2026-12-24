@@ -115,7 +115,7 @@ const UPLOAD_SIGNS = [
 ];
 const REST_WRITE = /\brequests\.(?:post|put|patch|delete)\s*\(|method\s*[=:]\s*['"](?:POST|PUT|PATCH|DELETE)['"]|\s-X\s*(?:POST|PUT|PATCH|DELETE)\b/;
 // The script file an interpreter runs (python3 x.py, bash up.sh …), resolved; null when no interpreter is named in
-// front of it (./up.sh run by name is not read: a limit WHY.md states).
+// front of it (./up.sh: overnight scripts.mjs reads it).
 function scriptOf(e, cwd) {
   if (!INTERP.has(path.basename(String(e.prog || '')).replace(/[\d.]+$/, ''))) return null;
   const arg = e.args.find((a) => !a.startsWith('-'));

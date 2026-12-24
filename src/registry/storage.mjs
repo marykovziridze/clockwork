@@ -12,8 +12,8 @@ function lockOwner(lock) { try { return JSON.parse(fs.readFileSync(path.join(loc
 function staleReason(lock) {
   const o = lockOwner(lock);
   if (o && o.host === os.hostname() && Number.isInteger(o.pid)) {
-    // A holder alive on this machine is never broken, however old its lock (cross-check B-9): a slow git call or a
-    // long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
+    // A holder alive on this machine keeps its lock past LOCK_STALE_MS (cross-check B-9), up to LOCK_LIVE_MAX_MS: a slow
+    // git call or a long rotate would otherwise let a second writer in. Callers wait, then refuse with the holder named.
     try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return { why: `holder PID ${o.pid} is not running`, token: o.token }; }
     // The PID may belong to a new, unrelated process (a crash left the lock, the number was handed out again):
     // a process that started after the lock was taken cannot be its holder.

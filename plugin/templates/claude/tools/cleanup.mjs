@@ -43,8 +43,8 @@ const args = process.argv.slice(2);
 const has = (f) => args.includes(f);
 const opt = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
 const APPLY = has('--apply'), SUMMARY = has('--summary');
-const IDLE_MIN = Number(opt('--idle-minutes') ?? 60);
-const UNUSED_H = Number(opt('--unused-hours') ?? 24);
+const num = (f, d) => (has(f) ? (opt(f)?.trim() ? Number(opt(f)) : NaN) : d); // an empty value is no 0
+const IDLE_MIN = num('--idle-minutes', 60), UNUSED_H = num('--unused-hours', 24);
 // registry.mjs saveWork: a copy of every worktree-* branch that has no folder and holds commits not on the default
 // branch (refs/clockwork/saved/). Not for --summary: session-start, which asks for it, makes the copies itself.
 const REG = SUMMARY ? null : await import(new URL('./registry.mjs', import.meta.url).href).catch(() => null);
@@ -103,8 +103,6 @@ export function parseLsof(text) {
   }
   return out;
 }
-// Every process's working folder, its parent, and the ports it listens on. null when this cannot be known for sure:
-// lsof missing, timed out, or a list without this very process in it (then it did not see everything).
 // Run in a sandbox? SANDBOX_RUNTIME is what Claude Code's sandbox sets; else git's worktree list cannot be written.
 export function sandboxed(commonDir, env = process.env) {
   if (env.SANDBOX_RUNTIME === '1') return true;
@@ -113,6 +111,8 @@ export function sandboxed(commonDir, env = process.env) {
 const SANDBOX_GAP = 'runs in a sandbox, which hides other sessions\' programs, so it cannot tell whether one works in it';
 // Why the last processes() call returned null, in words for the KEEP line.
 export let processGap = '';
+// Every process's working folder, its parent, and the ports it listens on. null when this cannot be known for sure:
+// lsof missing, timed out, or a list without this very process in it (then it did not see everything).
 export function processes() {
   const cwds = sh('lsof', ['-nP', '-a', '-d', 'cwd', '-Fpcn'], { timeout: 20000 });
   if (cwds.missing) { processGap = 'lsof is not installed, so it cannot tell whether a session works in it. Install lsof (Debian/Ubuntu: sudo apt install lsof; Fedora: sudo dnf install lsof), then run it again'; return null; }
@@ -277,7 +277,9 @@ export function judge(w, { main, refs, procs, mine, here, idleMin = IDLE_MIN, un
 
 // Returns { ok, msg }. A process that exited but was not yet reaped by its parent (ps state Z) counts as stopped.
 function stop(p, dir, needPort) {
-  const again = processes()?.find((q) => q.pid === p.pid);
+  const seen = processes();
+  if (!seen) return { ok: false, msg: `${p.cmd} (${p.pid}) not stopped: ${processGap}` };
+  const again = seen.find((q) => q.pid === p.pid);
   if (!again || !inside(again.cwd, real(dir)) || again.cmd !== p.cmd || (needPort && !again.ports)) return { ok: true, msg: `${p.cmd} (${p.pid}) already stopped or changed; left alone` };
   try { process.kill(p.pid, 'SIGTERM'); } catch (e) { return { ok: e.code === 'ESRCH', msg: `could not stop ${p.cmd} (${p.pid}): ${e.code}` }; }
   const gone = () => { const r = sh('ps', ['-o', 'stat=', '-p', String(p.pid)]); return !r.ok || !r.out || r.out.startsWith('Z'); };
@@ -288,6 +290,10 @@ function stop(p, dir, needPort) {
 function main() {
   const refusal = platformRefusal();
   if (refusal) fail(refusal);
+  // An empty --path (an unset variable in the caller's shell), or --path=<dir>, would otherwise mean every worktree.
+  if (has('--path') && (!opt('--path') || opt('--path').startsWith('--'))) fail('--path needs the folder of one worktree');
+  const VALUED = ['--path', '--idle-minutes', '--unused-hours'], odd = args.find((a, i) => ![...VALUED, '--apply', '--summary'].includes(a) && !VALUED.includes(args[i - 1]));
+  if (odd !== undefined) fail(`unknown argument ${JSON.stringify(odd)}. Usage: cleanup.mjs [--path <dir>] [--apply] [--summary] [--idle-minutes <n>] [--unused-hours <n>]`);
   const here = real(process.cwd());
   const list = git(here, ['worktree', 'list', '--porcelain']);
   if (!list.ok) fail(`not inside a git repository (${here})`);

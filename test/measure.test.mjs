@@ -137,7 +137,7 @@ test('onGrid: multiples of 4 pass, one-off values fail', () => {
 
 test('charsPerLine = text length over the line count read from ink height', () => {
   assert.equal(cw.charsPerLine(300, 96, 24), 75); // 4 lines
-  assert.equal(cw.charsPerLine(300, 72, 24), 100); // 3 lines: over the 75 cap
+  assert.equal(cw.charsPerLine(300, 72, 24), 100); // 3 lines: over the cap of 80
   assert.equal(cw.charsPerLine(40, 20, 24), 40, 'one line');
   assert.equal(cw.charsPerLine(40, 0, 24), null, 'no ink: no number, never a pass');
 });

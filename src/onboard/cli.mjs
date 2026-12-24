@@ -274,7 +274,7 @@ function main(argv) {
       return `${v} · node ${process.versions.node}${pv}`;
     }
     default:
-      refuse('usage: onboard.mjs discover|stage|census|migrate|compare|sources|coverage|rebase|apply|restore|version … (see the top of this file)');
+      refuse('usage: onboard.mjs discover|stage|clean|estimate|census|migrate|compare|sources|quotes|allow|rebase|coverage|apply|restore|version … (see the top of this file)');
   }
 }
 

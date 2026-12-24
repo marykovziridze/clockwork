@@ -5,6 +5,7 @@ import { HOOKED_SUBS, MAIN_BRANCHES, NIGHT_BRANCHES } from './context.mjs';
 import { WRITE_REDIR } from './flatten.mjs';
 import { EXCLUDE_ONLY, R, SWEEP, effectiveDir, git, isLong, isNoVerify, mainCheckoutWithPeers, parseGit, realp, scanOpts } from './git.mjs';
 import { INTERP } from './production-verdict.mjs';
+import { PURE_GIT_LIST } from './guard-paths.mjs';
 import { cmdText } from './guard-writes.mjs';
 import { resolveRoot } from './config.mjs';
 
@@ -66,7 +67,7 @@ export function pushInfo(g, dir, ctx) {
   return { force, targetsMain, rewritesMain, why, night };
 }
 
-function checkGit(e, g, ctx) {
+export function checkGit(e, g, ctx) {
   const found = [];
   const sub = g.sub;
   if (!sub) return found;
