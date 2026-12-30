@@ -232,10 +232,10 @@ describe('Fix 18: cleanup --apply needs the user; a fresh worktree is not "merge
   const GUARD = path.join(HOOKS, 'guard-bash.mjs');
   const guard = (command, night) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ session_id: 's', cwd: TMP, tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8',
     env: { ...GIT_ENV, OVERNIGHT: night ? '1' : '', CLAUDE_PROJECT_DIR: TMP, CLOCKWORK_ROOT: '' } });
-  test('guard-bash asks before cleanup.mjs --apply by day and refuses it overnight; the report alone passes', () => {
+  test('guard-bash refuses cleanup.mjs --apply to an agent by day (the user runs it) and overnight; the report alone passes', () => {
     for (const c of ['node "$CLOCKWORK_TOOLS/cleanup.mjs" --path ../wt --apply', 'node .claude/tools/cleanup.mjs --apply']) {
       const day = guard(c, false);
-      assert.equal(day.status, 0); assert.equal(JSON.parse(day.stdout).hookSpecificOutput.permissionDecision, 'ask', c);
+      assert.equal(day.status, 2); assert.equal(JSON.parse(day.stdout).hookSpecificOutput.permissionDecision, 'deny', c);
       assert.match(JSON.parse(day.stdout).hookSpecificOutput.permissionDecisionReason, /deletes finished worktree folders and stops the dev servers/);
       assert.equal(guard(c, true).status, 2, `overnight: ${c}`);
     }
@@ -299,15 +299,15 @@ describe('Codex: hook wiring and guard behaviour', () => {
   });
   const hook = (file, input, env = {}) => spawnSync(process.execPath, [path.join(HOOKS, file)], { input: JSON.stringify(input), encoding: 'utf8', env: { ...GIT_ENV, ...env }, timeout: 30000 });
   const patchOf = (f) => `*** Begin Patch\n*** Update File: ${f}\n@@\n-a\n+b\n*** End Patch`;
-  test('guard-edit: an apply_patch in the main checkout is denied under Codex (no "ask" there), asked about in Claude Code', () => {
+  test('guard-edit: an apply_patch in the main checkout is denied under Codex and in Claude Code alike', () => {
     const main = repo();
     const wt = worktree(main, 't1');
     const input = { session_id: 's', cwd: main, hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: patchOf('a.txt') } };
     const codex = JSON.parse(hook('guard-edit.mjs', input, { CLOCKWORK_HOST: 'codex', CLAUDE_PROJECT_DIR: main }).stdout);
     assert.equal(codex.hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(codex.hookSpecificOutput.permissionDecisionReason, /^Codex cannot pause for the user's OK.*MAIN checkout.*git worktree add/);
+    assert.match(codex.hookSpecificOutput.permissionDecisionReason, /^Blocked: .*MAIN checkout.*git worktree add/);
     const claude = JSON.parse(hook('guard-edit.mjs', { ...input, tool_name: 'Edit', tool_input: { file_path: path.join(main, 'a.txt') } }, { CLAUDE_PROJECT_DIR: main }).stdout);
-    assert.equal(claude.hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(claude.hookSpecificOutput.permissionDecision, 'deny');
     const inWt = hook('guard-edit.mjs', { ...input, cwd: wt }, { CLOCKWORK_HOST: 'codex', CLAUDE_PROJECT_DIR: main });
     assert.equal(inWt.status, 0);
     assert.equal(inWt.stdout.trim(), '', 'an edit in your own worktree passes silently');
@@ -317,18 +317,18 @@ describe('Codex: hook wiring and guard behaviour', () => {
     const r = hook('guard-edit.mjs', { session_id: 's', cwd: main, tool_name: 'apply_patch', tool_input: { command: 'garbage' } }, { CLOCKWORK_HOST: 'codex' });
     assert.match(JSON.parse(r.stdout).systemMessage, /apply_patch named no file.*NOT checked/);
   });
-  test('guard-bash: an "ask" becomes a deny with exit 2 under Codex; a deny stays a deny', () => {
+  test('guard-bash: the same deny with exit 2 in Claude Code and under Codex', () => {
     const main = repo();
     worktree(main, 't1');
     g(main, 'branch', 'other');
     const input = { session_id: 's', cwd: main, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git checkout other' } };
     const claude = hook('guard-bash.mjs', input);
-    assert.equal(JSON.parse(claude.stdout).hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(claude.status, 2);
     const codex = hook('guard-bash.mjs', input, { CLOCKWORK_HOST: 'codex' });
     assert.equal(codex.status, 2);
     const out = JSON.parse(codex.stdout).hookSpecificOutput;
     assert.equal(out.permissionDecision, 'deny');
-    assert.match(out.permissionDecisionReason, /^Codex cannot pause/);
+    assert.match(out.permissionDecisionReason, /^Blocked: You are in the main checkout/); assert.equal(codex.stdout, claude.stdout);
     const addAll = hook('guard-bash.mjs', { ...input, tool_input: { command: 'git add -A' } }, { CLOCKWORK_HOST: 'codex' });
     assert.equal(addAll.status, 2);
     assert.match(JSON.parse(addAll.stdout).hookSpecificOutput.permissionDecisionReason, /^Blocked: "git add -A"/);

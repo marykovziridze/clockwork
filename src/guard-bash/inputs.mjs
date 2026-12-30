@@ -7,7 +7,7 @@ import { S } from './production-helpers.mjs';
 // no script reads its commands there; xargs reads arguments there), a variable the same command line gave a value
 // (V=--prod sh -c 'vercel $V'), and a start-up file named in the environment (BASH_ENV). Where the command line itself
 // holds the text (echo … |, a here-document, an assignment) it is filled in and the real command is judged. Where it
-// does not (cat list | xargs env, curl … | sh), the guard cannot read what will run: asked by day, refused overnight.
+// does not (cat list | xargs env, curl … | sh), the guard cannot read what will run: refused by day and overnight.
 
 // The text `echo a b` or `printf 'a\n'` writes, when every word is written out; else null.
 function echoText(c) {

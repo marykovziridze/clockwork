@@ -20,7 +20,7 @@ export function prodBranchSet(dir, ctx, remote) {
 }
 const TAG_REF = /^(refs\/tags\/.+|v\d[\w.+-]*|\d+\.\d+[\w.+-]*)$/;
 const HEROKU_URL = /(^|[@/.])heroku\.com[:/]/i;
-// What a push changes. certain: a production branch, a deploy remote, --all/--mirror (by day: ask; overnight: deny).
+// What a push changes. certain: a production branch, a deploy remote, --all/--mirror (refused by day unless productionByDay is false; overnight always).
 // nightOnly: a branch hosts commonly deploy from (production, prod, release, live, gh-pages) or a tag push.
 export function pushInfo(g, dir, ctx) {
   const { flags, pos } = scanOpts(g.rest, { shortArg: 'o', longArg: new Set(['--push-option', '--repo', '--receive-pack', '--exec']) });
@@ -36,7 +36,7 @@ export function pushInfo(g, dir, ctx) {
   let targetsMain = false; let rewritesMain = false; let why = ''; let night = '';
   const deployRemote = remote && (ctx.deployRemotes ? ctx.deployRemotes() : []).includes(remote);
   if (deployRemote) { targetsMain = true; why = `${remote} is a deploy remote in clockwork.json deployRemotes`; }
-  else if (remote && NIGHT_BRANCHES.has(remote)) night = `a remote named ${remote} is usually a deploy target (add it to clockwork.json deployRemotes to have it asked about by day)`;
+  else if (remote && NIGHT_BRANCHES.has(remote)) night = `a remote named ${remote} is usually a deploy target (add it to clockwork.json deployRemotes to have it refused by day too)`;
   if (mirror) { targetsMain = true; rewritesMain = true; why = why || 'git push --mirror overwrites every branch'; }
   if (all) { targetsMain = true; if (force) rewritesMain = true; why = why || 'git push --all pushes the production branch too'; }
   const dsts = [];
@@ -114,12 +114,12 @@ function checkGit(e, g, ctx) {
   let discarded = false;
   if (discardsWork(g, effectiveDir(e, g, ctx))) {
     const info = mainCheckoutWithPeers(effectiveDir(e, g, ctx));
-    if (info) { discarded = true; const why = R.discard(cmdText(e, g), info.others); found.push(ctx.overnight ? { deny: why } : { ask: why }); }
+    if (info) { discarded = true; const why = R.discard(cmdText(e, g), info.others, ctx.overnight); found.push(ctx.overnight ? { deny: why } : { ask: why }); }
   }
   // Hard rule 3 also covers git: restoring a registry from a commit wipes the rows every session minted since, with or
   // without other worktrees (PM and intake sessions share the main checkout).
   const reg = !discarded && restoresRegistry(g, effectiveDir(e, g, ctx), ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
-  if (reg) found.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
+  if (reg) found.push(ctx.overnight ? { deny: R.registry(reg, true) } : { ask: R.registry(reg) });
   return found;
 }
 

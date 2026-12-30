@@ -11,7 +11,7 @@ import { REGISTRY_FILE } from './git-checks.mjs';
 
 // Hard rule 3: registry files are written only by registry.mjs (under its lock). A shell write onto one (redirect,
 // sed -i, perl -i, awk -i inplace, tee, cp/rsync/dd onto it, mv from or onto it, rm, inline python/node code that
-// writes it) is asked about by day and denied overnight. Returns the file, or null.
+// writes it) is refused by day and overnight. Returns the file, or null.
 const WRITERS = { tee: 'all', cp: 'last', mv: 'all', install: 'last', rsync: 'last', ditto: 'last', rm: 'all', unlink: 'all', truncate: 'all',
   sed: 'inplace', gsed: 'inplace', perl: 'inplace', awk: 'awk', gawk: 'awk', dd: 'of' };
 export const REG_NAME_IN_CODE = /[\w./~-]*\b(?:TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING)(?:-ARCHIVE)?\.md\b/;

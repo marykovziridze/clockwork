@@ -230,7 +230,7 @@ test('run asks the guard: a production command is refused however the wrapper ca
     const r = sh(pr, line);
     // through xargs the shell reports xargs's own code for a failed command: 1 from BSD xargs, 123 from GNU xargs
     assert.ok(r.code === 1 || (line.includes('| xargs ') && r.code === 123), `exit ${r.code}: ${line}\n${r.out}${r.err}`);
-    assert.match(r.out.trim().split('\n').pop(), /^ERR guard: .*Run it without the isolate\.mjs wrapper, so that you are asked\.$/, line);
+    assert.match(r.out.trim().split('\n').pop(), /^ERR guard: Blocked: /, line);
     assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')), `it ran: ${line}`);
   }
 });
@@ -239,7 +239,7 @@ test('run: by day a guard refusal is exit 1, overnight exit 3', unix, () => {
   const pr = project('night');
   assert.equal(sh(pr, `${ISO} run -- vercel deploy --prod`).code, 1);
   const n = sh(pr, `${ISO} run -- vercel deploy --prod`, { OVERNIGHT: '1' });
-  assert.equal(n.code, 3, n.out + n.err); assert.match(n.out, /^ERR guard: Blocked/m); assert.doesNotMatch(n.out, /so that you are asked/);
+  assert.equal(n.code, 3, n.out + n.err); assert.match(n.out, /^ERR guard: Blocked/m); assert.match(n.out, /overnight run/);
   assert.ok(!fs.existsSync(path.join(pr.p, 'DEPLOYED')));
 });
 

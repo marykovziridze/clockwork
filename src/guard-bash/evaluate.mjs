@@ -32,7 +32,7 @@ export function evaluate(command, ctx) {
     const extra = ctx.regNames ? ctx.regNames() : new Set();
     if (PS_NET_WRITE.test(command)) {
       const m = REG_NAME_IN_CODE.exec(command) || [...extra].map((n) => new RegExp(`[\\w./~-]*\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(command)).find(Boolean);
-      if (m) findings.push(ctx.overnight ? { deny: R.registry(m[0]) } : { ask: R.registry(m[0]) });
+      if (m) findings.push(ctx.overnight ? { deny: R.registry(m[0], true) } : { ask: R.registry(m[0]) });
     }
     const gm = ctx.overnight && psTextGuardWrite(command, ctx);
     if (gm) findings.push({ deny: R.guardFile(gm) });
@@ -99,12 +99,12 @@ export function evaluate(command, ctx) {
         rules.push(`built-in table, ${t.row.tool}${t.nightOnly ? ' (overnight only)' : ''}: ${t.why}. Source: ${t.row.src}, read ${t.row.read}`);
       } else if (t && t.cls === 'unknown') {
         // verify-g4 N1: a table tool's sub-command the row does not know is not cleared. Overnight it is refused; by
-        // day it asks only when its words hold an effect word.
+        // day only when its words hold an effect word.
         const what = `"${[e.prog, ...posOf(e.args).slice(0, 2)].join(' ')}" is not a sub-command Clockwork's table knows as a read, preview or dry run`;
         const w = unknownEffect(e);
         if (ctx.overnight) nightOnly = `${t.row.tool}: ${what}`;
         else if (w) certain = `${t.row.tool}: ${w}`;
-        rules.push(`built-in table, ${t.row.tool}: ${what} (overnight: refused; by day: ${w ? 'asked, effect word' : 'no question'})`);
+        rules.push(`built-in table, ${t.row.tool}: ${what} (overnight: refused; by day: ${w ? 'refused, effect word' : 'runs'})`);
       } else if (t) rules.push(`built-in table, ${t.row.tool}: a preview, dry run or read`);
       if (t && e.viaXargs && ctx.overnight && !certain && !nightOnly) { nightOnly = `${e.prog} takes more arguments from a pipe (xargs), which cannot be read`; rules.push(`xargs (overnight only): ${nightOnly}`); }
       // By day the same, when no sub-command is written out: xargs's input picks what the tool does (cat list | xargs vercel).
@@ -141,10 +141,10 @@ export function evaluate(command, ctx) {
       else if (why) { findings.push({ deny: R.overnight(`${text} [${why}]`) }); rules.push(`upload check (overnight only): ${why}`); }
     } else if (!ctx.overnight && certain && byDay) findings.push({ ask: R.prodAsk(text, certain) });
     const reg = registryWrite(e, ctx.cwd, ctx.registryDir ? ctx.registryDir() : '.claude', ctx.regNames ? ctx.regNames() : undefined);
-    if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg) } : { ask: R.registry(reg) });
-    // Fix 18 (cross-check B-5): cleanup.mjs --apply removes folders and stops processes: the user's go by day, never overnight
+    if (reg) findings.push(ctx.overnight ? { deny: R.registry(reg, true) } : { ask: R.registry(reg) });
+    // Fix 18 (cross-check B-5): cleanup.mjs --apply removes folders and stops processes: the user runs it, never a session
     if (INTERP.has(e.prog.replace(/[\d.]+$/, '')) && /(^|[\\/])cleanup\.mjs$/.test(e.args.find((a) => !a.startsWith('-')) || '') && e.args.includes('--apply')) {
-      findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text)}` } : { ask: R.cleanup(text) });
+      findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.cleanup(text, true)}` } : { ask: R.cleanup(text) });
     }
     // The night is marked by OVERNIGHT=1; the night may not change or remove it (registry.mjs and the guards read it).
     if (ctx.overnight && changesNight(e)) findings.push({ deny: R.nightVar(text) });
@@ -152,7 +152,7 @@ export function evaluate(command, ctx) {
     const kp = ctx.overnight && killsNightHelper(e, ctx, command);
     if (kp) findings.push({ deny: R.selfKill(kp) });
     const wf = worktreeForce(e, g, ctx);
-    if (wf) findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.worktreeForce(wf)}` } : { ask: R.worktreeForce(wf) });
+    if (wf) findings.push(ctx.overnight ? { deny: `Blocked during an overnight run: ${R.worktreeForce(wf, true)}` } : { ask: R.worktreeForce(wf) });
     const gf = ctx.overnight && guardFileWrite(e, ctx.cwd, ctx, k, res, taint);
     if (gf) findings.push({ deny: R.guardFile(gf) });
     // A deploy/merge must be chained with && (never ; newline || &), unless nothing that can fail ran before it

@@ -90,11 +90,11 @@ test('A-1 SIMULATED: PowerShell commands get the same git checks as Bash', () =>
     assert.equal(ps(c, root).kind, 'allow', c);
 });
 
-test('A-1 SIMULATED: PowerShell writes onto a registry are asked about by day and denied overnight; reads pass', () => {
+test('A-1 SIMULATED: PowerShell writes onto a registry are denied by day and overnight; reads pass', () => {
   const root = repo();
   for (const c of ['Set-Content .claude\\TASKS.md "x"', 'Add-Content -Path .claude/TASKS.md -Value x', '"x" | Out-File .claude\\TASKS.md', 'Remove-Item .claude\\TASKS.md',
     '[IO.File]::WriteAllText(".claude/TASKS.md", "x")', 'echo x > .claude\\TASKS.md', 'Move-Item .claude\\TASKS.md old.md']) {
-    assert.equal(ps(c, root).kind, 'ask', c);
+    assert.equal(ps(c, root).kind, 'deny', c);
     assert.equal(ps(c, root, { OVERNIGHT: '1' }).kind, 'deny', `${c} overnight`);
   }
   for (const c of ['Get-Content .claude\\TASKS.md', 'Select-String -Path .claude/TASKS.md -Pattern T-1', 'node .claude/tools/registry.mjs status T-1 BUILT'])
@@ -108,10 +108,10 @@ test('A-1 SIMULATED: overnight, PowerShell production commands and guard-file wr
     assert.equal(ps(c, root, N).kind, 'deny', c);
   assert.equal(ps('Remove-Item .claude\\hooks\\guard-bash.mjs', root).kind, 'allow', 'by day: not this rule');
   // A command whose text the guard cannot read at all (base64) is denied day and night; Invoke-Expression of a variable
-  // and Start-Process of git hide the command: asked by day, denied overnight.
+  // and Start-Process of git hide the command: denied by day and overnight.
   assert.equal(ps('powershell -EncodedCommand ZwBpAHQAIABhAGQAZAAgAC0AQQA=', root).kind, 'deny');
   for (const c of ['Invoke-Expression $cmd', 'iex $c', 'Start-Process pwsh -ArgumentList $a', 'Invoke-Command -ScriptBlock ([scriptblock]::Create($s))']) {
-    assert.equal(ps(c, root).kind, 'ask', c);
+    assert.equal(ps(c, root).kind, 'deny', c);
     assert.equal(ps(c, root, N).kind, 'deny', `${c} overnight`);
   }
   // verify-g4: Start-Process of a written-out program and arguments is read as that command (git add -A: the sweep rule)
@@ -125,7 +125,7 @@ test('A-12 SIMULATED: guard-edit judges a NotebookEdit (notebook_path) like an E
   execFileSync('git', ['worktree', 'add', '-q', path.join(TMP, `wt-${path.basename(root)}`), '-b', `b-${path.basename(root)}`], { cwd: root });
   const e = Object.assign({}, process.env, { CLAUDE_PROJECT_DIR: root }); delete e.OVERNIGHT;
   const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ session_id: 's', cwd: root, tool_name: 'NotebookEdit', tool_input: { notebook_path: path.join(root, 'nb.ipynb'), new_source: 'x' } }), encoding: 'utf8', cwd: root, env: e });
-  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'ask', r.stdout);
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny', r.stdout);
 });
 
 // verify-g1 N3: script blocks hid the command (the closing "}" was read as a path, so "git add -A }" was "add one file").

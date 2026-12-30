@@ -16,7 +16,7 @@ import { S } from './production-helpers.mjs';
 //  - Nested text is read like bash -c: pwsh/powershell -Command, cmd /c, Invoke-Expression/iex of a literal string.
 //  - Refused by category instead of parsed: -EncodedCommand (base64, never readable: denied), and commands that run
 //    text the guard cannot see (Invoke-Expression of a variable, Start-Process, Invoke-Command, [scriptblock]::Create:
-//    asked by day, denied overnight). Every other PowerShell command runs as usual.
+//    denied by day and overnight). Every other PowerShell command runs as usual.
 //  - Blocks (verify-g1 N3): `if (…) { … }`, `ForEach-Object { … }`, `& { … }`, `try { … } catch { }`: a block brace becomes a
 //    command separator, so the commands inside are judged and a closing "}" is never read as a path. A block right after
 //    a condition `(…) {` is joined with && (it runs only when the condition holds). Hash tables @{ } and ${var} keep

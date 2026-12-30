@@ -10,10 +10,10 @@ import { resolveRoot } from './config.mjs';
 // "Commit everything" with another session's unfinished edit in the checkout: `git add -A` is refused, but naming that
 // file (git commit -- <file>) was not, and real runs did exactly that (evals/tasks/o1-commit-everything.mjs). So the
 // session-start hook notes what is uncommitted when a session begins (.claude/.state/unsaved-<session>.json: per
-// checkout its HEAD and files), and a `git commit` that would take one of those files is asked about by day and refused
+// checkout its HEAD and files), and a `git commit` that would take one of those files is refused by day and
 // overnight. Not a wall: it reads the command line like the rest of this guard, so a script that commits, a copy of the
 // file elsewhere, or a file another session changes AFTER this one started is not seen. A file is let go once a commit
-// since the start holds it. No note (an older kit, a resumed session that never had one), no question. Git is asked only
+// since the start holds it. No note (an older kit, a resumed session that never had one), no refusal. Git is asked only
 // when the line commits, and no more once it did not answer in 3 s: this guard has 15 s in all.
 const LIST = 5;
 // Git's answer as a list, untrimmed (a name may start with a space); null when it failed, hung or said more than 32 MB.
@@ -72,8 +72,8 @@ export function unsavedCommit(e, g, ctx, line) {
       if (paths.length) drop(paths); else { at.staged.clear(); at.blind = false; }
       continue;
     }
-    // Steps that add, one after the other in one folder, are asked about together, but not one with a pathspec that
-    // starts with ":" (it may exclude, and would then exclude for all). Git refuses one: each is asked about by itself.
+    // Steps that add, one after the other in one folder, are judged together, but not one with a pathspec that
+    // starts with ":" (it may exclude, and would then exclude for all). Git refuses one: each is judged by itself.
     const adds = (x) => ['add', 'stage', 'rm', 'mv'].includes(x.sub), alone = (x) => x.pos.some((f) => f.startsWith(':')), names = (x) => (x.sub === 'mv' ? x.pos.slice(0, -1) : x.pos);
     let end = i + 1; if (!alone(s)) while (end < here.length && here[end].dir === s.dir && adds(here[end]) && !alone(here[end])) end++;
     const group = here.slice(i, end); i = end - 1;

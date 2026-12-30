@@ -9,8 +9,8 @@
 //   node cleanup.mjs --summary            one line, no sizes (session-start uses this)
 //   Options: --idle-minutes <n> (default 60), --unused-hours <n> (default 24)
 //
-// Who runs --apply: the user, or an agent with the user's go in that session. guard-bash asks before
-// `cleanup.mjs --apply` by day and refuses it overnight: it deletes folders and stops processes (cross-check B-5).
+// Who runs --apply: the user, in their own terminal. guard-bash refuses `cleanup.mjs --apply` to a session, by day and
+// overnight: it deletes folders and stops processes (cross-check B-5).
 // In Claude Code's sandbox --apply refuses to run and the report says why: a sandboxed command sees only the processes
 // it started, so a folder another session works in would look idle, and git may not write its worktree list there.
 // Runs on macOS and Linux with lsof and ps installed; on Windows it refuses to run (B-8).
@@ -301,7 +301,7 @@ function main() {
     if (!linked.length) fail(`${want} is not a linked worktree of ${main}`);
   }
   const boxed = sandboxed(git(here, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out);
-  if (boxed && APPLY) fail('nothing removed: this runs in a sandbox (Claude Code\'s, most likely), which hides other sessions\' programs and does not let git remove a worktree. Run the same command outside it: in your own terminal, or let the agent run it once with the sandbox off, which asks you first');
+  if (boxed && APPLY) fail('nothing removed: this runs in a sandbox (Claude Code\'s, most likely), which hides other sessions\' programs and does not let git remove a worktree. Run the same command in your own terminal');
   if (boxed) processGap = SANDBOX_GAP;
   const mine = boxed ? new Set() : ancestors();
   const ctx = { main, refs: baseRefs(main), procs: boxed ? null : processes(), mine, here };

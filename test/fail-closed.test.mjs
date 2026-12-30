@@ -82,10 +82,10 @@ test('A-5 guard-bash: a clockwork.json that is not valid JSON is named on every 
   assert.equal(bash('netlify deploy --prod', fixed, NIGHT).code, 2);
 });
 
-test('A-5 guard-edit: with a broken clockwork.json every check still runs by day (registry edit asked), overnight it denies', () => {
+test('A-5 guard-edit: with a broken clockwork.json every check still runs by day (registry edit refused), overnight it denies', () => {
   const root = project('{"registryDir": ".claude",}');
   const day = edit('.claude/TASKS.md', root);
-  assert.equal(day.code, 0); assert.equal(decision(day), 'ask', day.out); assert.match(day.json.systemMessage, /clockwork\.json is not valid JSON/);
+  assert.equal(day.code, 0); assert.equal(decision(day), 'deny', day.out); assert.match(day.json.systemMessage, /clockwork\.json is not valid JSON/);
   const night = edit('src/a.ts', root, NIGHT);
   assert.equal(night.code, 2, night.out); assert.equal(decision(night), 'deny'); assert.match(night.err, /clockwork\.json is not valid JSON/);
 });

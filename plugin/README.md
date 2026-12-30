@@ -21,7 +21,7 @@ Clockwork keeps order.
 1. **Everything goes to its own list.** Briefs, meetings and emails become tasks, facts, client questions and approvals. Each task says what closes it.
 2. **Sessions do not collide.** Each works in its own copy (a git worktree) and claims its files; the others are told.
 3. **A separate check.** A fresh agent checks the work. VERIFIED needs its PASS report for that commit.
-4. **You stay in control.** A deploy, publish or push to main asks you first; overnight it waits for you.
+4. **You stay in control.** A deploy, publish or push to main is yours to run; overnight it waits for you.
 5. **Overnight runs.** A night ends at its stop time. The next session opens with what was done and what waits.
 
 ![One session as a dial of five steps; two of them can refuse](https://github.com/marykovziridze/clockwork/raw/main/docs/assets/cycle.svg)

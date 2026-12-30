@@ -72,12 +72,12 @@ describe('guard-bash protocol', () => {
     const r = bash('git status && git diff --stat', TMP);
     assert.equal(r.code, 0); assert.equal(r.stdout, ''); assert.equal(r.stderr, '');
   });
-  test('ask: exit 0 with permissionDecision ask (main checkout while other worktrees exist)', () => {
+  test('a rule the user may overrule: deny and exit 2, never a permission window (main checkout while other worktrees exist)', () => {
     const main = repo('ask'); const wt = path.join(mk('wt-parent'), 'wt');
     g(main, 'worktree', 'add', '-q', '-b', 'feat', wt);
     const r = bash('git checkout feat-x', main);
-    assert.equal(r.code, 0);
-    assert.equal(r.json.hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(r.code, 2);
+    assert.equal(r.json.hookSpecificOutput.permissionDecision, 'deny');
     assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /claude -w <task>/);
   });
   test('ask becomes deny when OVERNIGHT=1 (nobody is there to answer, and ask would stall the run)', () => {
@@ -112,7 +112,7 @@ describe('guard-bash protocol', () => {
     const denied = bash('pnpm deploy:prod', root, { OVERNIGHT: '1', CLAUDE_PROJECT_DIR: root });
     assert.equal(denied.code, 2);
     assert.match(denied.json.hookSpecificOutput.permissionDecisionReason, /overnight/);
-    assert.equal(bash('pnpm deploy:prod', root, { CLAUDE_PROJECT_DIR: root }).code, 0, 'not overnight: allowed');
+    assert.match(bash('pnpm deploy:prod', root, { CLAUDE_PROJECT_DIR: root }).stderr, /ask them in chat/, 'by day: refused, the user runs it');
     assert.equal(bash('pnpm build', root, { OVERNIGHT: '1', CLAUDE_PROJECT_DIR: root }).code, 0);
   });
   // Changed by Fix 2 (cross-check A-5): a broken file used to mean "the defaults" silently; now it is named on every
@@ -924,29 +924,29 @@ describe('guard-edit: code edits in the main checkout while other worktrees exis
     const root = repo();
     execFileSync('git', ['worktree', 'add', '-q', '-b', 't1-x', path.join(root, '.claude', 'worktrees', 't1-x')], { cwd: root });
     const day = edit(path.join(root, 'src/a.css'), root);
-    assert.equal(day.json.hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(day.json.hookSpecificOutput.permissionDecision, 'deny');
     assert.match(day.json.hookSpecificOutput.permissionDecisionReason, /MAIN checkout.*claude -w/);
     assert.equal(edit(path.join(root, 'src/a.css'), root, { OVERNIGHT: '1' }).json.hookSpecificOutput.permissionDecision, 'deny');
     assert.equal(edit(path.join(root, '.claude/reports/HANDOVER-x.md'), root).stdout, '', 'report files are written in the main copy');
-    assert.equal(edit(path.join(root, 'src/new-file.css'), root).json.hookSpecificOutput.permissionDecision, 'ask', 'a new file too');
+    assert.equal(edit(path.join(root, 'src/new-file.css'), root).json.hookSpecificOutput.permissionDecision, 'deny', 'a new file too');
     const wt = path.join(root, '.claude', 'worktrees', 't1-x');
     assert.equal(edit(path.join(wt, 'src/a.css'), wt).stdout, '', 'editing inside your own worktree passes');
   });
-  test('hard rule 3: an Edit/Write of this project\'s registry file (main or a worktree copy) is asked by day, denied overnight; another project\'s is not judged', () => {
+  test('hard rule 3: an Edit/Write of this project\'s registry file (main or a worktree copy) is denied by day and overnight; another project\'s is not judged', () => {
     const root = repo();
     for (const f of ['.claude/TASKS.md', '.claude/CLIENT-ARCHIVE.md', '.claude/FACTS.md']) {
       const d = edit(path.join(root, f), root);
-      assert.equal(d.json.hookSpecificOutput.permissionDecision, 'ask', f);
+      assert.equal(d.json.hookSpecificOutput.permissionDecision, 'deny', f);
       assert.match(d.json.hookSpecificOutput.permissionDecisionReason, /registry\.mjs.*hard rule 3/);
       assert.equal(edit(path.join(root, f), root, { OVERNIGHT: '1' }).json.hookSpecificOutput.permissionDecision, 'deny', `${f} overnight`);
     }
     assert.equal(edit(path.join(root, 'docs/TASKS.md'), root).stdout, '', 'a file that only shares the name is not a registry');
     const wt = path.join(root, '.claude', 'worktrees', 't2-y'); execFileSync('git', ['worktree', 'add', '-q', '-b', 't2-y', wt], { cwd: root });
-    assert.equal(edit(path.join(wt, '.claude/TASKS.md'), wt).json.hookSpecificOutput.permissionDecision, 'ask', 'a worktree copy too');
+    assert.equal(edit(path.join(wt, '.claude/TASKS.md'), wt).json.hookSpecificOutput.permissionDecision, 'deny', 'a worktree copy too');
     const staging = mk('staging-copy'); fs.mkdirSync(path.join(staging, '.claude'), { recursive: true });
     assert.equal(edit(path.join(staging, '.claude/TASKS.md'), root).stdout, '', 'another project (an onboarding staging copy) is not judged');
   });
-  test('D13: an edit of a gitignored kit copy inside a worktree (design-system.md) is asked by day, denied overnight, and names the main copy (final BLOCK)', () => {
+  test('D13: an edit of a gitignored kit copy inside a worktree (design-system.md) is denied by day and overnight, and names the main copy (final BLOCK)', () => {
     const root = mk('ge-d13');
     for (const [f, c] of [['src/a.css', 'a{}\n'], ['.gitignore', '.claude/\n'], ['.claude/rules/design-system.md', '| SP-1 | 8px |\n']]) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), c); }
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root }); execFileSync('git', ['add', '.'], { cwd: root });
@@ -954,7 +954,7 @@ describe('guard-edit: code edits in the main checkout while other worktrees exis
     const wt = path.join(root, '..', `ge-d13-wt-${Date.now()}`); execFileSync('git', ['worktree', 'add', '-q', '-b', 't1', wt], { cwd: root });
     fs.mkdirSync(path.join(wt, '.claude', 'rules'), { recursive: true }); fs.copyFileSync(path.join(root, '.claude/rules/design-system.md'), path.join(wt, '.claude/rules/design-system.md'));
     const d = edit(path.join(wt, '.claude/rules/design-system.md'), wt);
-    assert.equal(d.json.hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(d.json.hookSpecificOutput.permissionDecision, 'deny');
     assert.match(d.json.hookSpecificOutput.permissionDecisionReason, /gitignored copy.*deletes it/);
     assert.ok(d.json.hookSpecificOutput.permissionDecisionReason.includes(path.join(fs.realpathSync(root), '.claude/rules/design-system.md')), 'names the main copy');
     assert.equal(edit(path.join(wt, '.claude/rules/design-system.md'), wt, { OVERNIGHT: '1' }).json.hookSpecificOutput.permissionDecision, 'deny');
@@ -1011,7 +1011,7 @@ describe('guard-bash: round-3 fixes (remote writes overnight, folder restores, r
     }
     assert.equal(verdict('git restore src/a.ts', ctxFor(main)).kind, 'allow', 'one exact code file stays allowed');
   });
-  test('a shell write onto a registry file (redirect, sed -i, tee, cp, rm) is asked by day and denied overnight; reads pass', () => {
+  test('a shell write onto a registry file (redirect, sed -i, tee, cp, rm) is denied by day and overnight; reads pass', () => {
     const root = mk('regwrite');
     const writes = ["sed -i '' 's/OPEN/BUILT/' .claude/TASKS.md", "echo '| T-99 | x |' >> .claude/TASKS.md", 'printf x > .claude/FACTS.md', 'tee -a .claude/CLIENT.md < x',
       'cp /tmp/old.md .claude/TASKS.md', 'rm .claude/OPEN-ASKS.md', "perl -pi -e 's/a/b/' .claude/TASKS-ARCHIVE.md", 'cd .claude && echo x >> TASKS.md'];
@@ -1096,7 +1096,7 @@ describe('guard-bash: round-2 fixes (Monitor, discarding work in a shared checko
 describe('guard-edit: claims held by other sessions', () => {
   const EDIT = path.join(HOOKS, 'guard-edit.mjs');
   const REG = path.join(CLAUDE_DIR, 'tools', 'registry.mjs');
-  test('an edit of a file another session claimed (any spelling, from its worktree) is asked about; your own claim passes', () => {
+  test('an edit of a file another session claimed (any spelling, from its worktree) is refused; your own claim passes', () => {
     const root = mk('claims');
     fs.mkdirSync(path.join(root, '.claude', 'hooks'), { recursive: true }); fs.mkdirSync(path.join(root, '.claude', 'tools'), { recursive: true });
     fs.copyFileSync(EDIT, path.join(root, '.claude', 'hooks', 'guard-edit.mjs')); fs.copyFileSync(REG, path.join(root, '.claude', 'tools', 'registry.mjs'));
@@ -1110,7 +1110,7 @@ describe('guard-edit: claims held by other sessions', () => {
     const hook = path.join(root, '.claude', 'hooks', 'guard-edit.mjs');
     const edit = (file, sid, env = {}) => runHook(hook, { session_id: sid, tool_name: 'Edit', cwd: wt, tool_input: { file_path: file, old_string: 'a', new_string: 'b' } }, { env: { ...CLEAN_ENV, CLAUDE_PROJECT_DIR: wt, ...env }, cwd: wt });
     const other = edit(path.join(wt, 'src', 'hero.css'), 'sid-nav');
-    assert.equal(other.json?.hookSpecificOutput?.permissionDecision, 'ask', other.stdout);
+    assert.equal(other.json?.hookSpecificOutput?.permissionDecision, 'deny', other.stdout);
     assert.match(other.json.hookSpecificOutput.permissionDecisionReason, /claimed by session acme-hero/);
     assert.equal(edit(path.join(wt, 'src', 'hero.css'), 'sid-nav', { OVERNIGHT: '1' }).json?.hookSpecificOutput?.permissionDecision, 'deny');
     const mine = edit(path.join(wt, 'src', 'hero.css'), 'sid-hero');
@@ -1213,7 +1213,7 @@ describe('iCloud offload (faked): guard-bash and guard-edit never read an offloa
     assert.equal(plain.json.hookSpecificOutput, undefined, 'fails open: no decision');
     assert.equal(edit('src/a.css').stdout, '', 'control: silent when the file is local');
     const reg = edit('.claude/TASKS.md', { CLOCKWORK_FAKE_OFFLOADED: cfg });
-    assert.equal(reg.json.hookSpecificOutput.permissionDecision, 'ask', 'the registry check still runs (default folder .claude)');
+    assert.equal(reg.json.hookSpecificOutput.permissionDecision, 'deny', 'the registry check still runs (default folder .claude)');
     assert.match(reg.json.systemMessage, offRe('{W}'));
   });
   test('guard-edit, a rule file offloaded: left out of the path-rules list for a new file and named in the warning', () => {

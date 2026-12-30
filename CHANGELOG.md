@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+**Changed (the hooks open no permission window)**
+- `guard-bash` and `guard-edit` no longer answer "ask" by day: such an answer opened a permission window on top of Claude Code's own permission setting, with "bypass permissions" on as well. They now refuse, and the reason names the safe path. Where only you can decide (a production push or deploy, `cleanup.mjs --apply`, forced removal of a worktree, throwing work away), Claude asks in chat and, after your yes, gives you the exact command to run in your own terminal. `"productionByDay": false` still lets sessions run production commands by day. Overnight nothing changes. The agents and skills now say to write the folder of `isolate.mjs run --in` out as a full path: a variable there was refused or asked about, as the guard cannot read it.
+
 ## 2.8.0 (2026-12-23)
 
 In plain words, what changes for you:

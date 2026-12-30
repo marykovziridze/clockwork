@@ -15,7 +15,7 @@ paths:
 - Not second rows: a pointer (`→ archived`), a `✖ VOID — duplicate of …` row, `T-12a`, `T-5 · update …`.
 
 ## Write only through the tool (it locks, re-reads, writes, verifies)
-From the project or worktree root, any shell (else the absolute path session start prints). Hooks ask before a hand edit.
+From the project or worktree root, any shell (else the absolute path session start prints). Hooks refuse a hand edit.
     node .claude/tools/registry.mjs mint T --title "…" [--cells "a|b"] [--status "⬜ OPEN"]
     node .claude/tools/registry.mjs append T-<n> --text "evidence or note"
     node .claude/tools/registry.mjs status T-<n> "🔧 BUILT" [--reason "…"] · verdict T-<n> <report>

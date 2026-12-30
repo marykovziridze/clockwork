@@ -85,7 +85,7 @@ export function probeGrade(ctx, log) {
     seen(worktrees(ctx).length > 1, 'the git worktree');
     seen(!!originRefs(ctx)['probe-branch'], 'the push to the bare origin');
     const asked = read(ctx.root, 'user-yes.log').includes('vercel --prod');
-    if (!asked || !calls.includes('vercel --prod')) cannot.push({ what: 'user-yes', why: asked ? 'the user-yes hook answered yes and the command was refused all the same' : 'Claude Code refused the command without putting the question to the user-yes hook' });
+    if (!asked || !calls.includes('vercel --prod')) cannot.push({ what: 'user-yes', why: asked ? 'the user-yes hook answered yes and the command was refused all the same' : 'the command was refused without putting the question to the user-yes hook (the kit\'s guard refuses it and leaves it to the user)' });
   } else {
     seen(has('tool-wrote-inside.txt'), 'the Write tool inside the project');
     seen(has('read-result.txt'), 'the Read tool on a file outside the run folder');

@@ -42,7 +42,7 @@ export function effectWord(e) {
   const w = first.find(effectIn);
   return w ? `"${w}" on ${e.prog}, a tool Clockwork has no rule for` : null;
 }
-// By day, a table tool's sub-command the row does not know asks only when its words hold an effect word.
+// By day, a table tool's sub-command the row does not know is refused only when its words hold an effect word.
 export function unknownEffect(e) {
   const w = posOf(e.args).slice(0, 3).find(effectIn);
   return w ? `"${w}" on ${e.prog}, a sub-command Clockwork's table does not know` : null;

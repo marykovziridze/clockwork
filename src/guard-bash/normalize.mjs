@@ -119,7 +119,7 @@ export function unwrap(prog, words, assigns) {
 // home. `all` is the whole command (program first), `cwd` the folder it runs in. Returns null when the command does not
 // run something named isolate.mjs with `run`; { rest, dir } when it is the kit's tool in a form read in full (the
 // command is then judged as itself, in <dir> as after `cd <dir> &&`); else { why }: it cannot be read, so the caller
-// asks by day and refuses overnight. The script is found behind node's flags, its path resolved against cwd (//, ./
+// is refused by day and overnight. The script is found behind node's flags, its path resolved against cwd (//, ./
 // and .. collapse) and compared without case, as default macOS and Windows disks do.
 const ISOLATE_NAME = /(^|[\\/])isolate\.mjs$/i;
 export function isolateRun(all, cwd, interps) {

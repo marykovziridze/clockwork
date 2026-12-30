@@ -23,7 +23,7 @@ export function keepRedirs(c, ctx, res, state) {
 // A command the guard cannot read (its program is a variable, or it is nested past MAX_DEPTH): by day nothing changes;
 // overnight it is denied, because what cannot be read cannot be cleared (deploy-guard-design.md section 6.3, verify-g1 N8).
 const unreadable = (why, c, state) => ({ prog: '', args: [], argw: [], sep: c ? c.sep : null, assigns: [], vdir: state.vdir, redirs: [], unreadable: why });
-// What will run is given to the program outside its words (inputs.mjs) and is not on the command line: asked by day,
+// What will run is given to the program outside its words (inputs.mjs) and is not on the command line: refused by day,
 // refused overnight.
 export const hidden = (prog, why, c, state) => ({ prog, args: [], argw: [], sep: c.sep, assigns: [], vdir: state.vdir, redirs: [], opaque: { why, text: R.hidden(why) } });
 // "$@", "$1": inside double quotes the parser keeps a positional parameter as text; under xargs it is xargs's input.
@@ -102,7 +102,7 @@ export function flatten(cmds, ctx, res, state, depth) {
     // xargs <wrapper only> (xargs env, xargs sudo, xargs npx): the program itself comes from xargs's input.
     if (ok && viaXargs && !words.length && !xargsBare) { res.push(hidden('xargs', 'xargs takes the program to run from its input', c, state)); continue; }
     // isolate.mjs run [--in <dir>] -- <command…>: the command is judged as itself, in <dir> as after `cd <dir> &&` (the
-    // folder change ends with the command); a form that cannot be read in full is asked by day and refused overnight.
+    // folder change ends with the command); a form that cannot be read in full is refused, by day and overnight.
     if (iso) {
       keepRedirs(c, ctx, res, state);
       if (iso.why) { res.push({ prog: 'isolate.mjs', args: [], argw: [], sep: c.sep, assigns, vdir: state.vdir, redirs: [], opaque: { why: iso.why, text: R.isolate(iso.why) } }); continue; }

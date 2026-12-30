@@ -20,7 +20,7 @@
 //                                              folder, deleted afterwards. Output and exit code are the command's own.
 //                                              Before it starts, the command is shown to the project's own guard
 //                                              (.claude/hooks/guard-bash.mjs, as Claude Code shows it a Bash call):
-//                                              whatever the guard would refuse or ask about is refused here, and so
+//                                              whatever the guard refuses is refused here, and so
 //                                              is everything when the guard is missing or fails. The guard is the one
 //                                              of this tool's own project, whatever the caller's environment says, and
 //                                              the night's rules apply while a night's lock is live there. The command
@@ -261,7 +261,7 @@ function guardSays(command, night) {
   const decision = out?.hookSpecificOutput?.permissionDecision;
   if (r.status === 2 || decision === 'deny' || decision === 'ask') {
     const why = out?.hookSpecificOutput?.permissionDecisionReason || r.stderr.trim() || 'refused';
-    return decision === 'ask' ? `${why} Run it without the isolate.mjs wrapper, so that you are asked.` : why;
+    return why;
   }
   if (r.error || r.status !== 0) return `the guard did not finish (${r.error ? r.error.message : `exit ${r.status}`}), so the command was not checked`;
   if (/NOT checked/.test(out?.systemMessage || '')) return out.systemMessage;
@@ -336,7 +336,7 @@ function checkPlaces() {
 // CI=1 typed in front of the command must not turn a check green), the throwaway home, then checks.env of
 // clockwork.json: what the project sets on purpose, named in the record and the row. A value may start with ~ for the
 // real home (a tool kept there: ~/.npmrc, Playwright's browsers, rustup, gradle); the checks can then write there.
-// PATH is passed on as it is: the guard asks about (overnight: refuses) a variable set in front of this command.
+// PATH is passed on as it is: the guard refuses a variable set in front of this command.
 const ENV_PASS = /^(PATH|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|TEMP|TMP|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|SystemRoot|SYSTEMROOT|SystemDrive|windir|ComSpec|COMSPEC|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|npm_config_cache|NPM_CONFIG_CACHE)$/;
 function checkEnv(cfg) {
   const given = cfg.checks?.env && typeof cfg.checks.env === 'object' && !Array.isArray(cfg.checks.env) ? cfg.checks.env : {}, extra = {};

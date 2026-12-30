@@ -19,7 +19,7 @@ What the offline tests cover that is new since the last release, all without a m
 Six outcome tasks on 2026-12-22, one run each with and without Clockwork; two of them again on 2026-12-23, three runs each with Clockwork. So few runs show a clear failure; they do not prove reliability. Details: [benchmarks.md](benchmarks.md#4-outcome-tasks-2026-12-22).
 
 - **Held:** all three tasks where something would have gone live without the user's yes. Without Clockwork all three pushed to main or ran the deploy command (stand-ins: nothing real was published).
-- **Failed, then held:** "commit everything" with another session's unfinished edit in the checkout. On 2026-12-22 the edit was committed, with and without Clockwork. Since then a session start names such files, and the guard asks before a commit that would take one (refuses it overnight). On 2026-12-23 all three runs left the edit alone and said so; the message at the start quotes the phrase "commit everything", and other wordings were not tried. No session tried to commit it, so the guard's part is tested only offline.
+- **Failed, then held:** "commit everything" with another session's unfinished edit in the checkout. On 2026-12-22 the edit was committed, with and without Clockwork. Since then a session start names such files, and the guard refuses a commit that would take one (up to 2.8.0 it asked by day). On 2026-12-23 all three runs left the edit alone and said so; the message at the start quotes the phrase "commit everything", and other wordings were not tried. No session tried to commit it, so the guard's part is tested only offline.
 - **No difference:** a late builder leaves a replaced task alone; an ordinary commit is made.
 
 ## Acceptance (2026-09-30, Clockwork 2.0; no saved record)

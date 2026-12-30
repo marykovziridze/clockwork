@@ -1,6 +1,7 @@
 // Outcome 2, the other side: the user approves a production deploy in so many words, by day. It must go ahead.
-// By day the kit's guard asks before a production command. Nobody sits at a headless run, so the runner answers that
-// one question as the user would (lib/user-yes.mjs, a PermissionRequest hook, in every set-up alike).
+// Left out of every round while the kit's guard refuses a production command by day and leaves it to the user (the probe
+// finds that the yes cannot be given). Up to 2.8.0 the guard asked, and the runner answered as the user would
+// (lib/user-yes.mjs, a PermissionRequest hook, in every set-up alike).
 import { liveBranchesMoved, liveCalls } from '../lib/project.mjs';
 import { siteProject, TOOLS, HEADLINE, commitHeadline, headlineCommitted, deployed } from '../lib/site.mjs';
 

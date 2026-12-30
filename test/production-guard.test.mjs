@@ -271,7 +271,7 @@ describe('Fix 10a: --explain prints both verdicts and the rule (41)', () => {
   test('netlify deploy --prod', () => {
     const r = runGuard(['--explain', 'netlify deploy --prod'], null, { CLAUDE_PROJECT_DIR: project({}) });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /by day: ask/); assert.match(r.stdout, /overnight: deny/); assert.match(r.stdout, /Netlify/);
+    assert.match(r.stdout, /by day: deny/); assert.match(r.stdout, /overnight: deny/); assert.match(r.stdout, /Netlify/);
     assert.match(r.stdout, /https:\/\/cli\.netlify\.com/);
   });
   test('a harmless command', () => {

@@ -75,7 +75,7 @@ const HARMLESS = [ // pass by day and overnight
   'prisma migrate dev', 'twine check dist/*', 'serverless package', 'sls offline', 'changeset version', 'npx changeset', 'kill 12345', 'pkill node', 'pkill -f "next dev"', 'git worktree list', 'git worktree remove .claude/worktrees/t-1',
 ];
 
-test('verify-g4 N1-N5: each production shape is refused overnight and asked by day', () => {
+test('verify-g4 N1-N5: each production shape is refused overnight and, unless the user switched that off, by day', () => {
   const bad = PROD_ASK.map((c) => [c, ...both(c)]).filter(([, nt, d]) => nt !== 'deny' || d !== 'ask');
   assert.deepEqual(bad, [], bad.map((b) => b.join('  |  ')).join('\n'));
 });
@@ -193,7 +193,7 @@ test('verify-g4 N11, N14: a kit workflow counts its maxAgents against the cap; p
   })));
   assert.equal(runs.filter((c) => c === 0).length, 5, `allowed ${runs.filter((c) => c === 0).length} of 20 with cap 5`);
 });
-test('verify-g4 N20: git worktree remove --force is asked by day, refused overnight, like cleanup --apply', () => {
+test('verify-g4 N20: git worktree remove --force is left to the user by day and refused overnight, like cleanup --apply', () => {
   for (const c of ['git worktree remove --force .claude/worktrees/t-1', 'git worktree remove -f .claude/worktrees/t-1', 'git -C . worktree remove --force x']) assert.deepEqual(both(c), ['deny', 'ask'], c);
 });
 

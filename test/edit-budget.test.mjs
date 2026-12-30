@@ -47,7 +47,7 @@ function edit(tool, { delay = '0', night = false, budget } = {}) {
 test('N4: one Edit or Write in a main checkout with a worktree asks git at most twice (was 6 and 7)', () => {
   for (const tool of ['Edit', 'Write']) {
     const r = edit(tool);
-    assert.equal(r.decision, 'ask', 'the main-checkout rule still fires');
+    assert.equal(r.decision, 'deny', 'the main-checkout rule still fires');
     assert.ok(r.calls.length <= 2, `${tool}: ${r.calls.length} git calls: ${r.calls.join(' | ')}`);
   }
 });

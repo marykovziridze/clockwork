@@ -173,10 +173,10 @@ test('N9: a redirect on a nested shell command is seen (bash -c, eval, PowerShel
     const night = bash(c, root, NIGHT);
     assert.equal(night.code, 2, `night ${c}: ${night.out}`);
   }
-  assert.equal(bash("bash -c 'echo x' > .claude/TASKS.md", root).decision, 'ask');
-  assert.equal(bash("eval 'echo x' > .claude/TASKS.md", root).decision, 'ask');
+  assert.equal(bash("bash -c 'echo x' > .claude/TASKS.md", root).decision, 'deny');
+  assert.equal(bash("eval 'echo x' > .claude/TASKS.md", root).decision, 'deny');
   for (const c of ['cmd /c echo x > .claude\\TASKS.md', 'iex "\'x\'" > .claude\\TASKS.md']) {
-    assert.equal(ps(c, root).decision, 'ask', `day ${c} (SIMULATED)`);
+    assert.equal(ps(c, root).decision, 'deny', `day ${c} (SIMULATED)`);
     assert.equal(ps(c, root, NIGHT).code, 2, `night ${c} (SIMULATED)`);
   }
   assert.equal(bash("bash -c 'echo x' > /tmp/out.txt", root, NIGHT).code, 0, 'a redirect elsewhere still runs');

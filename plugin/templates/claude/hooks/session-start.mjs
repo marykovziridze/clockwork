@@ -252,7 +252,7 @@ async function cleanupFacts(root, gitDir, warnings, lines) {
   if (!fs.existsSync(tool)) return;
   const r = await run(process.execPath, [tool, '--summary'], { cwd: gitDir, timeout: 20000 });
   if (!r.ok) { warnings.push(r.timedOut ? 'cleanup --summary timed out after 20 s: finished task folders were not counted' : `cleanup --summary failed (${line1(r.stderr) || r.message})`); return; }
-  if (/ are merged, clean and idle/.test(r.stdout)) lines.push(r.stdout.trim().replace('<tools>', path.join(root, '.claude', 'tools')) + ' --apply only with the user\'s go (the guard asks).');
+  if (/ are merged, clean and idle/.test(r.stdout)) lines.push(r.stdout.trim().replace('<tools>', path.join(root, '.claude', 'tools')) + ' --apply only with the user\'s go: they run it, the guard refuses it to a session.');
 }
 
 function claimFacts(root, sessionName, sessionId, lines, warnings) {
@@ -295,7 +295,7 @@ function savedFacts(gitDir, lines, warnings) {
 }
 
 // What is uncommitted now, in this session's checkout and the main one, is not this session's work: noted for the guard
-// (guard-bash.mjs unsavedCommit asks before a commit takes one of these files) and told to the session. Kept as it is on
+// (guard-bash.mjs unsavedCommit refuses a commit that takes one of these files) and told to the session. Kept as it is on
 // compact and resume: what changed since is the session's own. The project's shared records are every session's to commit.
 const UNSAVED_MAX = 15e5; // bytes of names in the note: the guard reads 2 MB of it
 const SHARED = /(^|\/)(PM|\.claude\/\.state|\.claude\/reports|\.claude\/worktrees)\/|(^|\/)(TASKS|CLIENT|CLIENT-REQUESTS|FACTS|MEETING-LOG|OPEN-ASKS|APPROVAL-QUEUE|DOC-MAP|ROUTING|DECISIONS)(-ARCHIVE)?\.md$/;
@@ -312,7 +312,7 @@ async function unsavedFacts(root, dirs, cfg, sessionId, source, lines, warnings)
   for (const top of tops) {
     let st = await git(top, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']);
     if (!st.ok && !st.timedOut) st = await git(top, ['status', '--porcelain', '-z', '--no-renames']); // too many new files to list one by one
-    if (!st.ok) { if (st.timedOut) warnings.push(`git did not list the uncommitted files of ${top}: a commit of another session's unfinished work will not be asked about`); continue; }
+    if (!st.ok) { if (st.timedOut) warnings.push(`git did not list the uncommitted files of ${top}: a commit of another session's unfinished work will not be refused`); continue; }
     const files = st.stdout.split('\0').filter(Boolean).map((l) => l.slice(3)).filter((f) => !SHARED.test(f) && !own.has(path.posix.basename(f)) && !f.startsWith(reports));
     const head = await git(top, ['rev-parse', 'HEAD']);
     let room = UNSAVED_MAX / tops.size; const kept = files.filter((f) => (room -= Buffer.byteLength(JSON.stringify(f)) + 1) > 0); // git lists changed files first, then new ones

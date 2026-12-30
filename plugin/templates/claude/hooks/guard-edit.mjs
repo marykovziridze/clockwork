@@ -6,19 +6,20 @@
 // Formats (verified 2026-09-30 against https://code.claude.com/docs/en/hooks.md, PreToolUse input "Write"/"Edit"):
 //  - stdin: { session_id, cwd, hook_event_name:"PreToolUse", tool_name, tool_input:{ file_path, ... } }
 //    (NotebookEdit's path field is read as notebook_path or file_path; unsure which, both are accepted.)
-//  - stdout: { hookSpecificOutput:{ hookEventName:"PreToolUse", permissionDecision:"ask"|"deny", permissionDecisionReason } }
+//  - stdout: { hookSpecificOutput:{ hookEventName:"PreToolUse", permissionDecision:"deny", permissionDecisionReason } }
+//    Never "ask": it opens a permission window, with "bypass permissions" on as well.
 //
-// What it does (AGENTS.md hard rule 5): a code edit in the MAIN checkout while other worktrees exist is asked
-// about (denied overnight, when nobody can answer). Registry and project files under .claude/, PM/ and reports/
+// What it does (AGENTS.md hard rule 5): a code edit in the MAIN checkout while other worktrees exist is
+// refused. Registry and project files under .claude/, PM/ and reports/
 // are edited in the main copy on purpose and pass. A session isolated in a worktree is already blocked from
 // the main checkout by Claude Code itself (docs: worktrees.md, "How Claude Code enforces isolation").
-// Claims: an edit of a file another session holds (`registry.mjs claim`, any worktree, any spelling) is asked about
-// (denied overnight). "Another session" = a different session_id (registry.mjs records CLAUDE_CODE_SESSION_ID,
+// Claims: an edit of a file another session holds (`registry.mjs claim`, any worktree, any spelling) is refused.
+// "Another session" = a different session_id (registry.mjs records CLAUDE_CODE_SESSION_ID,
 // which docs env-vars.md say equals the hook's session_id), or a different worktree for a claim made by hand.
-// D13 worktree copies: an Edit/Write of a gitignored kit file inside a linked worktree is asked about (denied overnight):
+// D13 worktree copies: an Edit/Write of a gitignored kit file inside a linked worktree is refused:
 // the edit would be lost with the worktree; it belongs in the main copy.
-// Registries (hard rule 3): an Edit/Write of a registry file of THIS project (main copy or a worktree copy) is asked
-// about (denied overnight): rows go through registry.mjs under its lock. Another project's files (an onboarding staging
+// Registries (hard rule 3): an Edit/Write of a registry file of THIS project (main copy or a worktree copy) is
+// refused: rows go through registry.mjs under its lock. Another project's files (an onboarding staging
 // copy) are not judged here.
 // Path-scoped rules load only when Claude READS a matching file (docs memory.md), so a Write that creates a new file
 // gets additionalContext naming the rule files that apply (PreToolUse additionalContext: docs hooks.md).
@@ -273,16 +274,16 @@ export function rulesFor(rel, rulesDir, skipped = []) {
 
 // Codex (CLOCKWORK_HOST=codex, set by .codex/hooks.json) edits through apply_patch: tool_input.command holds the patch,
 // whose "*** Add/Update/Delete File: <path>" and "*** Move to: <path>" lines name every file it touches (paths relative
-// to cwd). Codex has no "ask" (docs learn.chatgpt.com/docs/hooks: an "ask" makes the hook fail and the edit goes ahead),
-// so every ask is a deny there, with a reason that sends the agent to the user.
+// to cwd).
 const CODEX = process.env.CLOCKWORK_HOST === 'codex';
 export function patchFiles(patch) {
   const files = [];
   for (const m of String(patch || '').matchAll(/^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)) files.push({ file: m[2], added: m[1] === 'Add File' || m[1] === 'Move to' });
   return files;
 }
-const CODEX_NOTE = 'Codex cannot pause for the user\'s OK, so Clockwork blocked this. Ask the user in chat; go ahead only on their explicit yes, by the route they choose. ';
-const decide = (reason, overnight) => out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: overnight || CODEX ? 'deny' : 'ask', permissionDecisionReason: CODEX && !overnight ? CODEX_NOTE + reason : reason } });
+// No permission window, in any host: Claude Code has its own permission setting, and an "ask" from a hook opens a window
+// on top of it (in Codex it makes the hook fail and the edit goes ahead: learn.chatgpt.com/docs/hooks).
+const decide = (reason, overnight) => out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: overnight ? reason : `Blocked: ${reason}` } });
 
 // A verdict file is known by its NAME (<ID>-verify-<sha>.md), wherever the path points: "./", "//", "x/../" and a
 // symlinked folder all reach the same file (verify-g5 N-6). The real path is checked too, for a symlinked file.
@@ -388,16 +389,16 @@ async function main() {
     if (gitSlow) note(`${gitSlow}, so this edit was NOT fully checked (main checkout, claims, worktree copies); it goes ahead. A git this slow is often iCloud fetching files: run git status in the project to see. Overnight such an edit is refused`);
     if (regFile) {
       decide(`${path.basename(abs)} is a registry file: registries are written only with registry.mjs, under its lock, so parallel sessions never overwrite each other's rows (AGENTS.md hard rule 3). `
-        + 'Use node .claude/tools/registry.mjs mint/append/status for rows, line <FILE> --section "## …" --text "…" [--replace "<old line>"] for other lines, dedupe <ID> for a duplicate. Approve only a hand edit the user asked for.', overnight);
+        + 'Use node .claude/tools/registry.mjs mint/append/status for rows, line <FILE> --section "## …" --text "…" [--replace "<old line>"] for other lines, dedupe <ID> for a duplicate. A hand edit the user wants is theirs to make, in their own editor.', overnight);
     }
     if (held.length) {
       const c = held[0];
       decide(`${path.basename(abs)} is claimed by session ${c.session} (${c.hit.join(', ')}; branch ${c.branch || '-'}; until ${c.until || c.expires}). `
-        + 'Never edit a file another session holds: send that session the change you need (SendMessage), or ask the user. See the holders: node .claude/tools/registry.mjs claims', overnight);
+        + 'Never edit a file another session holds: send that session the change you need (SendMessage), or tell the user. See the holders: node .claude/tools/registry.mjs claims', overnight);
     }
     if (wtCopy) {
       decide(`${wtCopy.rel} here is this worktree's gitignored copy (.claude/ is gitignored on purpose, D13): git never sees an edit to it and removing the worktree deletes it. `
-        + `Make the change in the main copy, ${wtCopy.main}, from a session in the main checkout (Claude Code blocks edits to the main checkout from a worktree), or ask the user. Approve only a throwaway change.`, overnight);
+        + `Make the change in the main copy, ${wtCopy.main}, from a session in the main checkout (Claude Code blocks edits to the main checkout from a worktree), or tell the user what to change there.`, overnight);
     }
     if (hit) {
       decide(`${hit.rel} is in the MAIN checkout while ${hit.others.length} other worktree(s) exist (${hit.others.slice(0, 3).map((p) => path.basename(p)).join(', ')}). `

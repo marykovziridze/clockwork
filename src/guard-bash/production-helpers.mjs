@@ -4,7 +4,7 @@ import { readSmall } from './guard-paths.mjs';
 
 // ---------------------------------------------------------------- production commands (Fix 10a)
 // Three sources, from deploy-guard-design.md section 2 (cross-check A-4, A-6):
-//  1. This table: a known tool in a known production shape. By day: ask once (clockwork.json "productionByDay": false
+//  1. This table: a known tool in a known production shape. By day: refused, the user runs it (clockwork.json "productionByDay": false
 //     turns the prompt off); overnight: deny. Rows a source page did not confirm are marked `unverified` and act only
 //     overnight, like source 3. A row may also mark one shape nightOnly: it changes something, but the text cannot show
 //     it is production (a test index, a slot, --no-promote).
@@ -48,7 +48,7 @@ export function posOf(a, valueFlags = []) {
 const lead = (a) => { const out = []; for (const x of a) { if (x.startsWith('-')) break; out.push(x); } return out; };
 // Fix 10 follow-up (verify-g4 N1): a row answers SAFE only for a sub-command it positively knows as a read, a preview
 // or a dry run. Anything else it returns null for, "not known": overnight that is refused like a production change,
-// by day it asks only when the words hold an effect word (deploy, publish, …). A tool's own global options are skipped
+// by day it is refused only when the words hold an effect word (deploy, publish, …). A tool's own global options are skipped
 // before its sub-command is read (N2: gcloud --project=x app deploy, npm --prefix a publish, kubectl --as x apply).
 export const READ2 = '2026-11-18';
 const known = (s, set) => s !== undefined && set.has(s);

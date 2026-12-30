@@ -8,9 +8,9 @@
 //    Monitor runs a shell command too (tools-reference.md "Monitor tool": same permission rules as Bash), so it is judged
 //    the same way; a Monitor call with a WebSocket (`ws`) and no command is not a shell command and passes.
 //  - deny: exit 2 + reason on stderr blocks the call; we also print the JSON form
-//    { hookSpecificOutput:{ hookEventName:"PreToolUse", permissionDecision:"deny"|"ask", permissionDecisionReason } }
+//    { hookSpecificOutput:{ hookEventName:"PreToolUse", permissionDecision:"deny", permissionDecisionReason } }
 //  - exit 0 with stderr only is invisible to Claude, so a fail-open warning goes out as JSON "systemMessage".
-//  - "ask" forces a prompt even in auto mode, so with OVERNIGHT=1 (nobody there to answer) ask becomes deny.
+//  - "ask" is never answered: it opens a permission window, with "bypass permissions" on as well (see emit).
 //
 // What it does: parses the command like a shell (quotes, heredocs, $(...), backticks, bash -c, eval,
 // env/sudo/nohup wrappers, `git -C dir`, && || ; | newline) and judges only real commands.
@@ -18,7 +18,7 @@
 //
 // Production commands (see "production commands" below): the built-in table of deploy and publish tools, the project's
 // clockwork.json productionPatterns / commands.productionDeploy / productionBranches / deployRemotes, and overnight a
-// deploy-like word on an unknown tool. By day a table or project match asks (productionByDay: false turns that off);
+// deploy-like word on an unknown tool. By day a table or project match is refused and left to the user (productionByDay: false turns that off);
 // overnight it is denied. Overnight also: any script whose name contains "deploy" (python/node/bash/php … <script>,
 // ./deploy-x.sh, npm|pnpm|yarn|bun run <deploy|release|publish script>) unless it is the project's commands.previewDeploy,
 // + any interpreter-run script whose content uploads (FTP, SFTP/SCP/rsync, curl -T, WordPress REST writes) or runs a
@@ -27,16 +27,16 @@
 // ssh to a non-local host, curl form/data/method writes and wget/HTTPie writes to a remote host, inline -c/-e code
 // that uploads or POSTs to a remote URL, and scripts that run a remote command over ssh.
 // In a main checkout that other worktrees use, commands that throw away uncommitted work (reset --hard, restore of a
-// folder (checked on disk), a registry or PM file, clean -f) are asked about like checkout/switch (denied overnight).
-// Any session: a shell write onto a registry file (redirect, sed -i, perl -i, tee, cp/mv/rm) is asked (denied
-// overnight): registries are written by registry.mjs only (AGENTS.md hard rule 3).
+// folder (checked on disk), a registry or PM file, clean -f) are refused like checkout/switch, by day and overnight.
+// Any session: a shell write onto a registry file (redirect, sed -i, perl -i, tee, cp/mv/rm) is refused:
+// registries are written by registry.mjs only (AGENTS.md hard rule 3).
 //
 // Not covered (a seatbelt, not a boundary; the permission system and auto mode are the other layers):
 // `$VAR add -A` (program unknown), git inside `bash script.sh`, `node -e 'execSync("git ...")'`, `echo … | node`,
 // git aliases, shell functions, and what a script run by name does (`./up.sh` is not read; `bash up.sh` is: WHY.md).
 // What a program is handed outside its words (xargs input, a shell's standard input, a variable or BASH_ENV set for an
 // inner shell, `script`) is read where the command line holds it; where it does not (`curl ... | sh`, `cat x | xargs
-// env`) the command is asked about by day and refused overnight (inputs.mjs).
+// env`) the command is refused, by day and overnight (inputs.mjs).
 // Overnight, changing OVERNIGHT is refused in the shell forms (evaluate.mjs changesNight), not through node -e, a script,
 // exec -c, read, printf -v, a for loop or PowerShell.
 // guard-bash source: Hook entry: reads the input, runs evaluate and prints the decision. Built into plugin/templates/claude/hooks/guard-bash.mjs by dev/build.mjs.
@@ -66,9 +66,6 @@ export { OLD_DEFAULT_PATTERNS, configBroken, configOffloaded, configShapeError, 
 // ---------------------------------------------------------------- main
 function write(fd, text) { try { fs.writeSync(fd, text); } catch { (fd === 2 ? process.stderr : process.stdout).write(text); } }
 
-// Codex (CLOCKWORK_HOST=codex) has no "ask": an "ask" makes its hook fail and the command runs unchecked
-// (docs learn.chatgpt.com/docs/hooks, PreToolUse). There every ask becomes a deny that sends the agent to the user.
-const CODEX = process.env.CLOCKWORK_HOST === 'codex';
 // Overnight only, for the morning report (registry.mjs night): every call sets the night's activity marks, and a
 // refusal adds one line to the night's journal. Best effort: a mark or a line that cannot be written changes neither
 // the answer nor what is printed.
@@ -79,8 +76,11 @@ function nightSeen(input, dir, cwd) {
 function nightRefused(reason) {
   try { if (nightCall) REG.nightJournal(nightCall.root, { k: 'guard', tool: nightCall.input.tool_name || 'Bash', input: nightCall.input.tool_input, why: reason, agent: nightCall.input.agent_type }); } catch { /* best effort */ }
 }
+// No permission window, in any host. evaluate marks a finding { ask } when the user may overrule it and { deny } when
+// nobody may; both come out as a deny. Claude Code has its own permission setting, and an "ask" from a hook opens a
+// window on top of it. (In Codex an "ask" makes the hook fail and the command runs unchecked: learn.chatgpt.com/docs/hooks.)
 function emit(kind, reason, warnings = []) {
-  if (CODEX && kind === 'ask') { kind = 'deny'; reason = `Codex cannot pause for the user's OK, so Clockwork blocked this. Ask the user in chat; go ahead only on their explicit yes, by the route they choose. ${reason}`; }
+  if (kind === 'ask') { kind = 'deny'; if (!reason.startsWith('Blocked')) reason = `Blocked: ${reason}`; }
   nightRefused(reason);
   const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: kind, permissionDecisionReason: reason } };
   if (warnings.length) out.systemMessage = `clockwork guard-bash: ${warnings.join('; ')}`;
@@ -238,7 +238,7 @@ function forgedRecord(command, powershell = false, cwd = undefined) {
 
 // `isolate.mjs check` runs the project's checks for the record a hand-in rests on, with a short list of the caller's
 // variables (PATH among them). A variable set in front of it (`PATH=<dir>:$PATH node … check`, `env X=1 …`,
-// `export X=1; …`) could put another program in a check's place, unseen in the record: asked by day, refused overnight.
+// `export X=1; …`) could put another program in a check's place, unseen in the record: refused by day and overnight.
 // What a project's checks need is set in checks.env of clockwork.json, which the record and the row name.
 const CHECK_RUN = /isolate\.mjs["']?\s+check\b/;
 function bentCheck(command, powershell = false, cwd = undefined) {
@@ -287,7 +287,7 @@ async function main() {
   Object.assign(ctx, ctxFromConfig(cfg, ctx));
   let result;
   try { result = evaluate(command, ctx); } catch (err) { return failOpen(`internal error (${err && err.message})`); }
-  // A `git worktree remove` that is not refused: before it runs, the worktree-* branch of a folder it names gets a
+  // A `git worktree remove` that runs, or that the user may run after this refusal: the worktree-* branch of a folder it names gets a
   // copy if it holds commits not on the default branch (registry.mjs saveWork). The answer is already worked out
   // (result) and does not depend on it; the save prints nothing and gives up after 2 s in all, however git behaves.
   if (/\bworktree\b[\s\S]*\bremove\b/.test(command) && !result.findings.some((f) => f.deny)) { try { REG?.saveWork?.(cwd, { removing: command, deadline: 2000 }); } catch { /* best effort */ } }
@@ -324,7 +324,7 @@ function explain(command) {
     const ctx = ctxFromConfig(cfg, { cwd, projectDir: process.env.CLAUDE_PROJECT_DIR || cwd, overnight, powershell: false });
     const r = evaluate(command, ctx);
     const d = r.findings.find((f) => f.deny), a = r.findings.find((f) => f.ask);
-    lines.push(`${overnight ? 'overnight' : 'by day'}: ${d ? 'deny' : a ? 'ask' : 'allow'}${d || a ? ` — ${(d || a).deny || (d || a).ask}` : ''}`);
+    lines.push(`${overnight ? 'overnight' : 'by day'}: ${d || a ? 'deny' : 'allow'}${d || a ? ` — ${(d || a).deny || (d || a).ask}` : ''}`);
     if (overnight) for (const rule of [...new Set(r.rules)]) lines.push(`rule: ${rule}`);
     if (overnight && !r.rules.length) lines.push('rule: none matched');
   }
