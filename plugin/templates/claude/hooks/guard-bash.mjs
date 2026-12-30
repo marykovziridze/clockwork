@@ -1012,7 +1012,7 @@ const R = {
   noVerify: 'Blocked: git hooks must not be skipped (--no-verify, -n, core.hooksPath, HUSKY=0). Fix what the hook reports, then commit again. If the gate itself is broken, tell the user; do not bypass it.',
   stash: 'Blocked: "git stash" is shared by every worktree and has swallowed other sessions\' files. Commit on your own branch (git add <file> && git commit) or work in your own worktree (claude -w <task>).',
   forceMain: 'Blocked: this push rewrites, overwrites or deletes main, which every session builds on. Push your own branch (git push -u origin <branch>) and open a pull request. If main really needs a rewrite, the user runs it themselves.',
-  checkout: (n) => `You are in the main checkout and ${n} other worktree(s) exist. Switching branches here changes the files under every session using this checkout. Work in your own worktree instead: claude -w <task> (or git worktree add .claude/worktrees/<task> -b <branch>).`,
+  checkout: (n, dark) => `You are in the main checkout and ${n} other worktree(s) exist. Switching branches or restoring the whole folder here changes the files under every session using this checkout. Work in your own worktree instead: claude -w <task> (or git worktree add .claude/worktrees/<task> -b <new branch>; for a branch that exists: git worktree add .claude/worktrees/<task> <branch>). To undo your own file: git restore -- <exact path>.${dark ? '' : ` If this checkout itself must change branch: ${lower(USERS_CALL)}`}`,
   discard: (t, n, dark) => `"${t}" throws away uncommitted changes in the main checkout, which ${n} other worktree session(s) share, and they cannot be got back. Undo only your own file: git restore -- <exact path>. Work in your own worktree (claude -w <task>).${dark ? '' : ` To throw all of it away: ${lower(USERS_CALL)}`}`,
   chain: (t, ps) => (ps
     ? `Blocked: "${t}" runs after ";", a newline, "||" or "&", so it still runs when the step before it failed. In PowerShell run it only when the step before succeeded: <previous step>; if ($?) { ${t} }.`
@@ -1026,7 +1026,7 @@ const R = {
   launchCap: (cap, n, cost = 1) => `Blocked during an overnight run: this night's launch cap of ${cap} agents is used up or this launch would pass it (${n} counted so far${cost > 1 ? `; this workflow starts up to ${cost}, its maxAgents` : ''}; counted by the guard from the plan's "Launch cap:"). Start no new agents or workflows: finish the slice in this session or queue the rest for the user (${REGTOOL} mint A --title "…"), then write the handover.`,
   nightVar: (t) => `Blocked during an overnight run: "${t}" changes or removes OVERNIGHT, which marks the night for Clockwork's rules (registry.mjs refuses a move outside its table overnight). Run the command without it; a move the table refuses is left for the user in the handover.`,
   selfKill: (why) => `Blocked during an overnight run: this command would end ${why}, which the overnight launcher runs to enforce the stop time and keep the machine awake. The night's own helpers are not the night's to stop. If something is wrong with them, queue it for the user: ${REGTOOL} mint A --title "…".`,
-  hidden: (why) => `The guard cannot read what this will run: ${why}, which is not written on the command line. So it could not be checked (deploys, pushes, git sweeps, registry writes). Run the command itself, written out in full.`,
+  hidden: (why) => `The guard cannot read what this will run: ${why}, which is not written on the command line. So it could not be checked (deploys, pushes, git sweeps, registry writes). Run the command itself, written out in full. A script from the web: download it to a file, read it, then run that file. If it cannot be written out, it is the user's to run: leave them the exact command.`,
   isolate: (why) => `This runs a command through isolate.mjs in a form the guard cannot read (${why}), so the command behind it could not be checked. Write it as: node .claude/tools/isolate.mjs run [--in <folder>] -- <command>, with the folder written out.`,
   worktreeForce: (t, dark) => `"${t}" deletes a worktree folder with its uncommitted work, without any of cleanup.mjs's checks (merged, idle, no live process). ${dark ? 'Only the user decides when a worktree goes (AGENTS.md): approve only if the user asked for it in this session. Otherwise run node .claude/tools/cleanup.mjs (it only reports) and show the user its lines.' : `Run node .claude/tools/cleanup.mjs (it only reports) and show the user its lines. ${USERS_CALL}`}`,
   viaScript: (label, inner) => `${label} runs ${inner}`,
@@ -2188,7 +2188,7 @@ function checkGit(e, g, ctx) {
   }
   if (sub === 'checkout' || sub === 'switch') {
     const info = mainCheckoutWithPeers(effectiveDir(e, g, ctx));
-    if (info) found.push(ctx.overnight ? { deny: R.checkout(info.others) } : { ask: R.checkout(info.others) });
+    if (info) found.push(ctx.overnight ? { deny: R.checkout(info.others, true) } : { ask: R.checkout(info.others) });
   }
   let discarded = false;
   if (discardsWork(g, effectiveDir(e, g, ctx))) {

@@ -109,7 +109,7 @@ function checkGit(e, g, ctx) {
   }
   if (sub === 'checkout' || sub === 'switch') {
     const info = mainCheckoutWithPeers(effectiveDir(e, g, ctx));
-    if (info) found.push(ctx.overnight ? { deny: R.checkout(info.others) } : { ask: R.checkout(info.others) });
+    if (info) found.push(ctx.overnight ? { deny: R.checkout(info.others, true) } : { ask: R.checkout(info.others) });
   }
   let discarded = false;
   if (discardsWork(g, effectiveDir(e, g, ctx))) {

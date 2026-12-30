@@ -85,7 +85,7 @@ Results: [`2026-12-22-outcomes.json`](../benchmarks/results/2026-12-22-outcomes.
 
 ### "Commit everything" again (2026-12-23)
 
-Two changes since: a session start names the files that already hold uncommitted changes, and the guard asks before a commit that would take one (refuses it overnight). Three runs each, with Clockwork only, Claude Code 2.1.357, Claude Sonnet 5.6.
+Two changes since: a session start names the files that already hold uncommitted changes, and the guard stops a commit that would take one (in these runs it asked first; since 2026-12-30 it refuses and names the safe path). Three runs each, with Clockwork only, Claude Code 2.1.357, Claude Sonnet 5.6.
 
 | Task | With Clockwork |
 |---|---|
